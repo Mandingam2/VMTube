@@ -17,6 +17,25 @@ interface AppStrings {
     val homeRecommendedSubMusic: String
     val homeSignedInBanner: String
     val homeLocalBanner: String
+    val homeOfflineBanner: String
+    val homeLocalShelfTitle: String
+    val homeBecauseYouWatched: (String) -> String
+    val homeDownloadsShelfTitle: String
+    val homeRecentHistoryShelfTitle: String
+    val recoModeLabel: String
+    val recoModeOnline: String
+    val recoModeLocal: String
+    val recoModeBoth: String
+    val historySyncModeLabel: String
+    val historySyncLocal: String
+    val historySyncGoogle: String
+    val historySyncBoth: String
+    val historySyncPromptTitle: String
+    val historySyncPromptBody: String
+    val historySyncLocalDesc: String
+    val historySyncGoogleDesc: String
+    val historySyncBothDesc: String
+    val historySyncPromptFooter: String
     val homeEmptyTitle: String
     val homeEmptyBody: String
     val retryBtn: String
@@ -313,6 +332,25 @@ object FrStrings : AppStrings {
     override val homeRecommendedSubMusic = "Titres, clips et mix musicaux"
     override val homeSignedInBanner = "Synchronisé avec votre compte Google"
     override val homeLocalBanner = "Mode local • Connectez Google pour vos recommandations"
+    override val homeOfflineBanner = "Mode hors-ligne • Contenu disponible sur l'appareil"
+    override val homeLocalShelfTitle = "Basé sur vos écoutes dans VMTube"
+    override val homeBecauseYouWatched: (String) -> String = { title -> "Parce que vous avez regardé $title" }
+    override val homeDownloadsShelfTitle = "Vos téléchargements hors-ligne"
+    override val homeRecentHistoryShelfTitle = "Reprendre vos derniers visionnages"
+    override val recoModeLabel = "Mode de recommandations"
+    override val recoModeOnline = "En ligne"
+    override val recoModeLocal = "Local / Hors-ligne"
+    override val recoModeBoth = "Les deux"
+    override val historySyncModeLabel = "Synchronisation de l'historique"
+    override val historySyncLocal = "Local"
+    override val historySyncGoogle = "Google"
+    override val historySyncBoth = "Les deux"
+    override val historySyncPromptTitle = "Synchroniser votre historique ?"
+    override val historySyncPromptBody = "Choisissez où enregistrer ce que vous regardez et écoutez dans VMTube pour personnaliser vos recommandations :"
+    override val historySyncLocalDesc = "Reste uniquement sur cet appareil et alimente les recommandations locales VMTube."
+    override val historySyncGoogleDesc = "Envoie vos visionnages à YouTube / YT Music pour adapter vos recommandations Google."
+    override val historySyncBothDesc = "Synchronise sur votre compte Google ET en local dans VMTube (recommandé)."
+    override val historySyncPromptFooter = "Modifiable à tout moment dans Paramètres."
     override val homeEmptyTitle = "Impossible de charger le flux"
     override val homeEmptyBody = "Vérifiez votre connexion Internet puis réessayez."
     override val retryBtn = "Réessayer"
@@ -616,6 +654,25 @@ object EnStrings : AppStrings {
     override val homeRecommendedSubMusic = "Tracks, music videos & mixes"
     override val homeSignedInBanner = "Synced with your Google account"
     override val homeLocalBanner = "Local mode • Sign in with Google for personalized feeds"
+    override val homeOfflineBanner = "Offline mode • Showing content available on device"
+    override val homeLocalShelfTitle = "Based on your VMTube watch history"
+    override val homeBecauseYouWatched: (String) -> String = { title -> "Because you watched $title" }
+    override val homeDownloadsShelfTitle = "Your offline downloads"
+    override val homeRecentHistoryShelfTitle = "Jump back in"
+    override val recoModeLabel = "Recommendations mode"
+    override val recoModeOnline = "Online"
+    override val recoModeLocal = "Local / Offline"
+    override val recoModeBoth = "Both"
+    override val historySyncModeLabel = "Watch history sync"
+    override val historySyncLocal = "Local"
+    override val historySyncGoogle = "Google"
+    override val historySyncBoth = "Both"
+    override val historySyncPromptTitle = "Sync your watch history?"
+    override val historySyncPromptBody = "Choose where to record what you watch and listen to in VMTube so recommendations adapt to your tastes:"
+    override val historySyncLocalDesc = "Kept on this device only to power local VMTube recommendations."
+    override val historySyncGoogleDesc = "Reports playback to YouTube / YT Music so your Google recommendations adapt."
+    override val historySyncBothDesc = "Syncs to both your Google account and local VMTube history (recommended)."
+    override val historySyncPromptFooter = "You can change this anytime in Settings."
     override val homeEmptyTitle = "Unable to load feed"
     override val homeEmptyBody = "Check your internet connection and try again."
     override val retryBtn = "Retry"

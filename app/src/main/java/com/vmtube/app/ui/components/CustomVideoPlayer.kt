@@ -2,8 +2,11 @@ package com.vmtube.app.ui.components
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Outline
 import android.media.AudioManager
 import android.provider.Settings
+import android.view.View
+import android.view.ViewOutlineProvider
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
@@ -274,10 +277,13 @@ fun CustomVideoPlayer(
     val canSkipPrevious = state.queueIndex > 0 || state.positionMs > 4000L
     val canSkipNext = state.queueIndex >= 0 && state.queueIndex < state.queue.lastIndex
 
+    val cornerRadiusDp = if (isFullscreen) 0.dp else 18.dp
+    val cornerRadiusPx = with(density) { cornerRadiusDp.toPx() }
+
     Box(
         modifier = modifier
+            .clip(RoundedCornerShape(cornerRadiusDp))
             .background(Color.Black)
-            .clip(if (isFullscreen) RoundedCornerShape(0.dp) else RoundedCornerShape(18.dp))
     ) {
         // 1. Hardware Video Surface (ExoPlayer, no Media3 XML controls)
         AndroidView(
@@ -289,6 +295,12 @@ fun CustomVideoPlayer(
                     } else {
                         AspectRatioFrameLayout.RESIZE_MODE_FIT
                     }
+                    outlineProvider = object : ViewOutlineProvider() {
+                        override fun getOutline(view: View, outline: Outline) {
+                            outline.setRoundRect(0, 0, view.width, view.height, cornerRadiusPx)
+                        }
+                    }
+                    clipToOutline = !isFullscreen
                     player = exoPlayer
                 }
             },
@@ -302,6 +314,12 @@ fun CustomVideoPlayer(
                 if (view.resizeMode != targetResize) {
                     view.resizeMode = targetResize
                 }
+                view.outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(v: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, v.width, v.height, cornerRadiusPx)
+                    }
+                }
+                view.clipToOutline = !isFullscreen
             },
             modifier = Modifier.fillMaxSize()
         )

@@ -60,6 +60,8 @@ import com.vmtube.app.core.model.AppSettings
 import com.vmtube.app.core.model.AudioFormat
 import com.vmtube.app.core.model.DownloadMode
 import com.vmtube.app.core.model.EngineState
+import com.vmtube.app.core.model.HistorySyncMode
+import com.vmtube.app.core.model.RecommendationMode
 import com.vmtube.app.core.model.SponsorBlockCategory
 import com.vmtube.app.core.model.ThemePreference
 import com.vmtube.app.core.model.VideoContainer
@@ -76,6 +78,8 @@ fun SettingsScreen(
     onSignInGoogle: () -> Unit,
     onSignOutGoogle: () -> Unit,
     onSyncGoogleNow: () -> Unit,
+    onHistorySyncModeChange: (HistorySyncMode) -> Unit,
+    onRecommendationModeChange: (RecommendationMode) -> Unit,
     onPickDownloadFolder: () -> Unit,
     onAskLocationChange: (Boolean) -> Unit,
     onAskFormatQualityChange: (Boolean) -> Unit,
@@ -192,6 +196,47 @@ fun SettingsScreen(
                             Icon(Icons.Rounded.Login, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(strings.googleSignInBtn)
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Text(strings.historySyncModeLabel, style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            HistorySyncMode.BOTH to strings.historySyncBoth,
+                            HistorySyncMode.GOOGLE_ONLY to strings.historySyncGoogle,
+                            HistorySyncMode.LOCAL_ONLY to strings.historySyncLocal
+                        ).forEach { (mode, lbl) ->
+                            FilterChip(
+                                selected = settings.historySyncMode == mode,
+                                onClick = { onHistorySyncModeChange(mode) },
+                                label = { Text(lbl) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = when (settings.historySyncMode) {
+                            HistorySyncMode.BOTH -> strings.historySyncBothDesc
+                            HistorySyncMode.GOOGLE_ONLY -> strings.historySyncGoogleDesc
+                            HistorySyncMode.LOCAL_ONLY -> strings.historySyncLocalDesc
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Text(strings.recoModeLabel, style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            RecommendationMode.BOTH to strings.recoModeBoth,
+                            RecommendationMode.ONLINE_GOOGLE to strings.recoModeOnline,
+                            RecommendationMode.LOCAL_OFFLINE to strings.recoModeLocal
+                        ).forEach { (rMode, lbl) ->
+                            FilterChip(
+                                selected = settings.recommendationMode == rMode,
+                                onClick = { onRecommendationModeChange(rMode) },
+                                label = { Text(lbl) }
+                            )
                         }
                     }
                 }

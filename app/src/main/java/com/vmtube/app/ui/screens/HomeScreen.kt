@@ -22,11 +22,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +51,7 @@ import com.vmtube.app.core.model.DownloadedMedia
 import com.vmtube.app.core.model.FeedShelf
 import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.model.PlaybackMode
+import com.vmtube.app.core.model.RecommendationMode
 import com.vmtube.app.ui.components.ContentModeToggle
 import com.vmtube.app.ui.components.MediaCompactRow
 import com.vmtube.app.ui.components.MediaMusicSquareCard
@@ -63,9 +66,12 @@ fun HomeScreen(
     errorMessage: String?,
     isSignedIn: Boolean,
     accountName: String?,
+    recommendationMode: RecommendationMode,
+    isOfflineFallback: Boolean,
     downloadedMap: Map<String, DownloadedMedia>,
     bottomPadding: androidx.compose.ui.unit.Dp,
     onContentModeChange: (ContentMode) -> Unit,
+    onRecommendationModeChange: (RecommendationMode) -> Unit,
     onRefresh: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenGoogleSignIn: () -> Unit,
@@ -201,31 +207,53 @@ fun HomeScreen(
                                             modifier = Modifier.weight(1f)
                                         ) {
                                             Icon(
-                                                imageVector = if (isSignedIn) {
-                                                    Icons.Rounded.CloudDone
-                                                } else {
-                                                    Icons.Rounded.AccountCircle
+                                                imageVector = when {
+                                                    isOfflineFallback -> Icons.Rounded.CloudOff
+                                                    isSignedIn -> Icons.Rounded.CloudDone
+                                                    else -> Icons.Rounded.AccountCircle
                                                 },
                                                 contentDescription = null,
-                                                tint = if (isSignedIn) SuccessGreen else MaterialTheme.colorScheme.primary,
+                                                tint = when {
+                                                    isOfflineFallback -> MaterialTheme.colorScheme.tertiary
+                                                    isSignedIn -> SuccessGreen
+                                                    else -> MaterialTheme.colorScheme.primary
+                                                },
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Text(
-                                                text = if (isSignedIn) {
-                                                    "${strings.homeSignedInBanner} (${accountName.orEmpty()})"
-                                                } else {
-                                                    strings.homeLocalBanner
+                                                text = when {
+                                                    isOfflineFallback -> strings.homeOfflineBanner
+                                                    isSignedIn -> "${strings.homeSignedInBanner} (${accountName.orEmpty()})"
+                                                    else -> strings.homeLocalBanner
                                                 },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        if (!isSignedIn) {
+                                        if (!isSignedIn && !isOfflineFallback) {
                                             TextButton(onClick = onOpenGoogleSignIn) {
                                                 Text(strings.googleSignInBtn)
                                             }
                                         }
+                                    }
+                                }
+
+                                // Quick Online / Local-Offline / Both recommendation switcher
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(
+                                        RecommendationMode.BOTH to strings.recoModeBoth,
+                                        RecommendationMode.ONLINE_GOOGLE to strings.recoModeOnline,
+                                        RecommendationMode.LOCAL_OFFLINE to strings.recoModeLocal
+                                    ).forEach { (rMode, lbl) ->
+                                        FilterChip(
+                                            selected = recommendationMode == rMode,
+                                            onClick = { onRecommendationModeChange(rMode) },
+                                            label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+                                        )
                                     }
                                 }
                             }

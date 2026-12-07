@@ -12,6 +12,8 @@ import com.vmtube.app.core.model.AppSettings
 import com.vmtube.app.core.model.AudioFormat
 import com.vmtube.app.core.model.ContentMode
 import com.vmtube.app.core.model.DownloadMode
+import com.vmtube.app.core.model.HistorySyncMode
+import com.vmtube.app.core.model.RecommendationMode
 import com.vmtube.app.core.model.SavedPlaybackSession
 import com.vmtube.app.core.model.SponsorBlockCategory
 import com.vmtube.app.core.model.ThemePreference
@@ -65,6 +67,9 @@ class SettingsRepository(private val context: Context) {
         val GOOGLE_ACCOUNT_NAME = stringPreferencesKey("google_account_name")
         val GOOGLE_ACCOUNT_EMAIL = stringPreferencesKey("google_account_email")
         val GOOGLE_ACCOUNT_AVATAR = stringPreferencesKey("google_account_avatar")
+        val HISTORY_SYNC_MODE = stringPreferencesKey("history_sync_mode")
+        val HAS_CHOSEN_HISTORY_SYNC_MODE = booleanPreferencesKey("has_chosen_history_sync_mode")
+        val RECOMMENDATION_MODE = stringPreferencesKey("recommendation_mode")
         val MUSIXMATCH_API_KEY = stringPreferencesKey("musixmatch_api_key")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val UPDATE_SOURCE_URL = stringPreferencesKey("update_source_url")
@@ -122,6 +127,13 @@ class SettingsRepository(private val context: Context) {
             googleAccountName = prefs[Keys.GOOGLE_ACCOUNT_NAME]?.takeIf { it.isNotBlank() },
             googleAccountEmail = prefs[Keys.GOOGLE_ACCOUNT_EMAIL]?.takeIf { it.isNotBlank() },
             googleAccountAvatarUrl = prefs[Keys.GOOGLE_ACCOUNT_AVATAR]?.takeIf { it.isNotBlank() },
+            historySyncMode = prefs[Keys.HISTORY_SYNC_MODE]?.let {
+                runCatching { HistorySyncMode.valueOf(it) }.getOrNull()
+            } ?: HistorySyncMode.BOTH,
+            hasChosenHistorySyncMode = prefs[Keys.HAS_CHOSEN_HISTORY_SYNC_MODE] ?: false,
+            recommendationMode = prefs[Keys.RECOMMENDATION_MODE]?.let {
+                runCatching { RecommendationMode.valueOf(it) }.getOrNull()
+            } ?: RecommendationMode.BOTH,
             musixmatchApiKey = prefs[Keys.MUSIXMATCH_API_KEY]?.takeIf { it.isNotBlank() },
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             updateSourceUrl = prefs[Keys.UPDATE_SOURCE_URL]?.takeIf { it.isNotBlank() }
@@ -257,8 +269,24 @@ class SettingsRepository(private val context: Context) {
             it.remove(Keys.GOOGLE_ACCOUNT_NAME)
             it.remove(Keys.GOOGLE_ACCOUNT_EMAIL)
             it.remove(Keys.GOOGLE_ACCOUNT_AVATAR)
+            it[Keys.HAS_CHOSEN_HISTORY_SYNC_MODE] = false
         }
         runCatching { getCookieFile().delete() }
+    }
+
+    suspend fun setHistorySyncMode(mode: HistorySyncMode, markChosen: Boolean = true) {
+        context.dataStore.edit {
+            it[Keys.HISTORY_SYNC_MODE] = mode.name
+            if (markChosen) {
+                it[Keys.HAS_CHOSEN_HISTORY_SYNC_MODE] = true
+            }
+        }
+    }
+
+    suspend fun setRecommendationMode(mode: RecommendationMode) {
+        context.dataStore.edit {
+            it[Keys.RECOMMENDATION_MODE] = mode.name
+        }
     }
 
     suspend fun setMusixmatchApiKey(apiKey: String?) {

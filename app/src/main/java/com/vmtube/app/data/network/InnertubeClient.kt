@@ -231,6 +231,166 @@ class InnertubeClient(
         }.awaitAll().filterNotNull()
     }
 
+    /**
+     * Fetches related / up-next videos or tracks for a given [videoId] via Innertube `/next`,
+     * used to build personalized local-history recommendations.
+     */
+    suspend fun fetchRelatedItems(
+        videoId: String,
+        mode: ContentMode,
+        language: String,
+        cookieHeader: String? = null,
+        limit: Int = 14
+    ): List<MediaItem> = withContext(Dispatchers.IO) {
+        if (videoId.isBlank()) return@withContext emptyList()
+        runCatching {
+            val body = buildClientPayload(mode, language) {
+                put("videoId", videoId)
+                if (mode == ContentMode.YOUTUBE_MUSIC) {
+                    put("playlistId", "RDAMVM$videoId")
+                    put("isAudioOnly", true)
+                }
+            }
+            val root = postInnertube(
+                mode = mode,
+                endpoint = "next",
+                payload = body,
+                cookieHeader = cookieHeader,
+                language = language,
+                fallbackUnauthenticatedOn401 = true
+            )
+            val out = mutableListOf<MediaItem>()
+            val seen = hashSetOf(videoId)
+            if (mode == ContentMode.YOUTUBE_MUSIC) {
+                // Collect related tracks from the Automix / Up Next panel
+                val panelItems = mutableListOf<JsonObject>()
+                findObjectsByKey(root, "playlistPanelVideoRenderer", panelItems)
+                for (r in panelItems) {
+                    val vid = r["videoId"]?.strOrNull()?.trim().orEmpty()
+                    if (vid.isBlank() || !seen.add(vid)) continue
+                    val title = extractText(r["title"]).ifBlank { continue }
+                    val author = extractText(r["shortBylineText"]).ifBlank { extractText(r["longBylineText"]) }
+                    val durStr = extractText(r["lengthText"])
+                    val thumb = extractBestThumbnail(r["thumbnail"], vid)
+                    out.add(
+                        MediaItem(
+                            id = vid,
+                            title = title,
+                            author = author,
+                            durationSeconds = UrlParser.parseDurationText(durStr),
+                            durationText = durStr,
+                            thumbnailUrl = thumb,
+                            contentMode = ContentMode.YOUTUBE_MUSIC,
+                            mediaKind = MediaKind.SONG
+                        )
+                    )
+                    if (out.size >= limit) break
+                }
+                if (out.isEmpty()) {
+                    collectMusicListItems(root, out, seen, ContentMode.YOUTUBE_MUSIC, MediaKind.SONG)
+                    collectMusicTwoRowItems(root, out, seen, ContentMode.YOUTUBE_MUSIC, MediaKind.SONG)
+                }
+            } else {
+                collectYouTubeItems(root, out, seen, ContentMode.YOUTUBE)
+            }
+            out.filterNot { it.isPlaylist || it.id == videoId }.take(limit)
+        }.onFailure { err ->
+            logger.warn("InnertubeClient", "fetchRelatedItems failed for $videoId ($mode)", err)
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Officially reports playback to YouTube / YouTube Music watch history using the
+     * authenticated Innertube `/player` `playbackTracking` endpoints (`videostatsPlaybackUrl`
+     * + `videostatsWatchtimeUrl`) so Google recommendations adapt to videos watched in VMTube.
+     */
+    suspend fun reportWatchHistory(
+        videoId: String,
+        mode: ContentMode,
+        language: String,
+        cookieHeader: String?,
+        watchedSeconds: Long = 15L,
+        durationSeconds: Long? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanCookie = YouTubeCookieSanitizer.sanitize(cookieHeader).takeIf { it.isNotBlank() }
+            ?: return@withContext false
+        if (videoId.isBlank()) return@withContext false
+
+        runCatching {
+            val payload = buildClientPayload(mode, language) {
+                put("videoId", videoId)
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
+            }
+            val root = postInnertube(
+                mode = mode,
+                endpoint = "player",
+                payload = payload,
+                cookieHeader = cleanCookie,
+                language = language,
+                fallbackUnauthenticatedOn401 = false
+            )
+            val tracking = root["playbackTracking"]?.objOrNull() ?: return@runCatching false
+            val playbackBase = tracking["videostatsPlaybackUrl"]?.objOrNull()?.get("baseUrl")?.strOrNull().orEmpty()
+            val watchtimeBase = tracking["videostatsWatchtimeUrl"]?.objOrNull()?.get("baseUrl")?.strOrNull().orEmpty()
+            if (playbackBase.isBlank() && watchtimeBase.isBlank()) return@runCatching false
+
+            val origin = if (mode == ContentMode.YOUTUBE_MUSIC) "https://music.youtube.com" else "https://www.youtube.com"
+            val clientName = if (mode == ContentMode.YOUTUBE_MUSIC) "WEB_REMIX" else "WEB"
+            val clientVer = if (mode == ContentMode.YOUTUBE_MUSIC) YTM_CLIENT_VERSION else YT_CLIENT_VERSION
+            val cpn = buildClientPlaybackNonce()
+            val totalLen = (durationSeconds ?: root["videoDetails"]?.objOrNull()?.get("lengthSeconds")?.strOrNull()?.toLongOrNull() ?: 180L)
+                .coerceAtLeast(1L)
+            val etSec = watchedSeconds.coerceIn(5L, totalLen)
+
+            var anyOk = false
+            if (playbackBase.isNotBlank()) {
+                val sep = if ('?' in playbackBase) "&" else "?"
+                val url = "${playbackBase}${sep}ver=2&c=$clientName&cver=$clientVer&cpn=$cpn&hl=$language"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", DESKTOP_USER_AGENT)
+                    .header("Origin", origin)
+                    .header("Referer", "$origin/watch?v=$videoId")
+                    .header("Cookie", cleanCookie)
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful || resp.code == 204) anyOk = true
+                }
+            }
+            if (watchtimeBase.isNotBlank()) {
+                val sep = if ('?' in watchtimeBase) "&" else "?"
+                val url = "${watchtimeBase}${sep}ver=2&c=$clientName&cver=$clientVer&cpn=$cpn&st=0&et=$etSec&cmt=$etSec&len=$totalLen&state=playing&final=1&hl=$language"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", DESKTOP_USER_AGENT)
+                    .header("Origin", origin)
+                    .header("Referer", "$origin/watch?v=$videoId")
+                    .header("Cookie", cleanCookie)
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful || resp.code == 204) anyOk = true
+                }
+            }
+            if (anyOk) {
+                logger.info("InnertubeClient", "Synced watch history to Google for $videoId ($mode, ${etSec}s)")
+            }
+            anyOk
+        }.onFailure { err ->
+            logger.warn("InnertubeClient", "reportWatchHistory failed for $videoId", err)
+        }.getOrDefault(false)
+    }
+
+    private fun buildClientPlaybackNonce(): String {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        val rnd = java.security.SecureRandom()
+        return buildString(16) {
+            repeat(16) { append(alphabet[rnd.nextInt(alphabet.length)]) }
+        }
+    }
+
     suspend fun search(
         query: String,
         mode: ContentMode,
@@ -1484,10 +1644,47 @@ class InnertubeClient(
             if (shelves.isNotEmpty()) return shelves
         }
 
+        // For standard YouTube Home (`FEwhat_to_watch`), extract ONLY genuine personalized
+        // `richItemRenderer` entries from `richGridRenderer.contents` so generic promo sections
+        // (Shorts, Breaking News, "Latest music releases" album dumps, Playables, ads) do NOT
+        // pollute the user's personalized recommendations feed.
+        val richGrids = mutableListOf<JsonObject>()
+        findObjectsByKey(root, "richGridRenderer", richGrids)
+        if (richGrids.isNotEmpty()) {
+            val personalizedItems = mutableListOf<MediaItem>()
+            val seenPersonalized = hashSetOf<String>()
+            for (grid in richGrids) {
+                val contents = grid["contents"]?.arrOrNull().orEmpty()
+                for (entry in contents) {
+                    val obj = entry.objOrNull() ?: continue
+                    val richItem = obj["richItemRenderer"]?.objOrNull() ?: continue
+                    val itemContent = richItem["content"]?.objOrNull() ?: continue
+                    // Skip inline ads, Shorts, posts, and radio/mix promos
+                    if (itemContent.keys.any { it in IGNORED_AD_KEYS || it in IGNORED_HOME_CONTENT_KEYS }) {
+                        continue
+                    }
+                    collectYouTubeItems(itemContent, personalizedItems, seenPersonalized, mode)
+                }
+            }
+            if (personalizedItems.isNotEmpty()) {
+                shelves.add(
+                    FeedShelf(
+                        id = "yt_main_feed",
+                        title = if (mode == ContentMode.YOUTUBE_MUSIC) "Titres recommandés" else "Recommandations",
+                        items = personalizedItems,
+                        isHorizontal = false
+                    )
+                )
+                return shelves
+            }
+        }
+
         val richShelves = mutableListOf<JsonObject>()
         findObjectsByKey(root, "richShelfRenderer", richShelves)
         for ((idx, shelf) in richShelves.withIndex()) {
             val title = extractText(shelf["title"]).ifBlank { "Sélection" }
+            val lowerTitle = title.lowercase()
+            if (IGNORED_SHELF_TITLES.any { it in lowerTitle }) continue
             val items = mutableListOf<MediaItem>()
             val seen = hashSetOf<String>()
             collectYouTubeItems(shelf, items, seen, mode)
@@ -2208,7 +2405,25 @@ class InnertubeClient(
             "searchPyvRenderer",
             "adSlotRenderer",
             "promotedVideoRenderer",
-            "displayAdRenderer"
+            "displayAdRenderer",
+            "inFeedAdLayoutRenderer",
+            "brandVideoSingletonRenderer",
+            "statementBannerRenderer",
+            "feedNudgeRenderer",
+            "reelShelfRenderer",
+            "shortsLockupViewModel",
+            "reelItemRenderer"
+        )
+        private val IGNORED_HOME_CONTENT_KEYS = setOf(
+            "reelItemRenderer",
+            "shortsLockupViewModel",
+            "backstagePostThreadRenderer",
+            "sharedPostRenderer",
+            "miniGameCardViewModel"
+        )
+        private val IGNORED_SHELF_TITLES = listOf(
+            "shorts", "breaking news", "dernières actualités", "playables", "jeux",
+            "nouveautés musicales", "latest music", "promoted", "sponsorisé"
         )
         private val SEPARATOR_TOKENS = setOf("•", "·", "&", ",", "-")
         private val SONG_TYPE_LABELS = setOf("song", "titre", "chanson", "single", "ep")

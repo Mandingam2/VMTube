@@ -1,0 +1,4 @@
+• Clean rounded corners on portrait video player
+• Filtered generic promo / Shorts / album dump blocks out of personalized YouTube Home recommendations
+• Watch history sync modes (Google / Local / Both) with first-watch prompt after Google sign-in & Settings toggle
+• Online / Local (Offline) / Both recommendation modes right on Home & in Settings

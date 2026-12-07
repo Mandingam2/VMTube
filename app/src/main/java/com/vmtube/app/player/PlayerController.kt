@@ -25,6 +25,7 @@ import com.vmtube.app.core.log.AppLogger
 import com.vmtube.app.core.model.AudioStreamOption
 import com.vmtube.app.core.model.AudioTrackOption
 import com.vmtube.app.core.model.ContentMode
+import com.vmtube.app.core.model.HistorySyncMode
 import com.vmtube.app.core.model.LikeRating
 import com.vmtube.app.core.model.LyricsCandidate
 import com.vmtube.app.core.model.MediaItem
@@ -83,6 +84,7 @@ data class PlayerUiState(
     val hasLocalVideo: Boolean = false,
     val hasLocalAudio: Boolean = false,
     val isPlaying: Boolean = false,
+    val hasUserStartedPlayback: Boolean = false,
     val isBuffering: Boolean = false,
     val isLoadingStream: Boolean = false,
     val positionMs: Long = 0L,
@@ -151,6 +153,7 @@ class PlayerController(
     private var lyricsCandidatesJob: Job? = null
     private var likeStatusJob: Job? = null
     private var subtitleJob: Job? = null
+    private var watchHistorySyncJob: Job? = null
     @Volatile
     private var activeSubtitleCues: List<SubtitleCue> = emptyList()
     private val skippedSegmentIds = hashSetOf<String>()
@@ -171,7 +174,12 @@ class PlayerController(
                 } else {
                     persistCurrentSessionNow()
                 }
-                _uiState.update { it.copy(isPlaying = isPlaying) }
+                _uiState.update {
+                    it.copy(
+                        isPlaying = isPlaying,
+                        hasUserStartedPlayback = it.hasUserStartedPlayback || isPlaying
+                    )
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -293,6 +301,85 @@ class PlayerController(
         }.onFailure {
             mediaControllerFutureStarted = false
             logger.warn("PlayerController", "Failed to bind PlaybackService", it)
+        }
+    }
+
+    /**
+     * Applies the newly chosen [HistorySyncMode] immediately to the currently playing item
+     * (used right after the first-watch prompt dialog when signed in with Google).
+     */
+    fun applyHistorySyncForCurrentItem() {
+        val cur = _uiState.value
+        val item = cur.currentItem ?: return
+        scope.launch {
+            recordWatchAccordingToSettings(item, cur.playbackMode)
+        }
+    }
+
+    private suspend fun recordWatchAccordingToSettings(item: MediaItem, playbackMode: PlaybackMode) {
+        if (item.id.isBlank() || item.isPlaylist) return
+        val settings = settingsRepository.current()
+        val isSignedIn = settings.isGoogleSignedIn
+
+        // If signed in with Google and user hasn't chosen their history sync preference yet,
+        // wait for the first-watch dialog choice before syncing to Google/local.
+        if (isSignedIn && !settings.hasChosenHistorySyncMode) {
+            return
+        }
+
+        val saveLocal = !isSignedIn ||
+            settings.historySyncMode == HistorySyncMode.LOCAL_ONLY ||
+            settings.historySyncMode == HistorySyncMode.BOTH
+        val syncGoogle = isSignedIn && (
+            settings.historySyncMode == HistorySyncMode.GOOGLE_ONLY ||
+                settings.historySyncMode == HistorySyncMode.BOTH
+            )
+
+        if (saveLocal) {
+            withContext(Dispatchers.IO) {
+                database.recordWatch(item)
+            }
+        }
+
+        watchHistorySyncJob?.cancel()
+        if (syncGoogle) {
+            val targetId = when (playbackMode) {
+                PlaybackMode.AUDIO -> item.counterpartAudioId ?: item.id
+                PlaybackMode.VIDEO -> item.counterpartVideoId ?: item.id
+            }
+            val targetContentMode = if (playbackMode == PlaybackMode.AUDIO && item.contentMode == ContentMode.YOUTUBE_MUSIC) {
+                ContentMode.YOUTUBE_MUSIC
+            } else {
+                item.contentMode
+            }
+            watchHistorySyncJob = scope.launch(Dispatchers.IO) {
+                // Report initial playback after 4s so accidental clicks don't pollute Google history
+                delay(4_000L)
+                val live = _uiState.value
+                if (live.currentItem?.id != item.id) return@launch
+                val watchedSec = (live.positionMs / 1000L).coerceAtLeast(10L)
+                innertubeClient.reportWatchHistory(
+                    videoId = targetId,
+                    mode = targetContentMode,
+                    language = settings.language,
+                    cookieHeader = settings.googleCookieHeader,
+                    watchedSeconds = watchedSec,
+                    durationSeconds = item.durationSeconds
+                )
+                // Follow-up watchtime ping after 20s to strengthen YouTube recommendation signals
+                delay(16_000L)
+                val live2 = _uiState.value
+                if (live2.currentItem?.id != item.id || !live2.isPlaying) return@launch
+                val watchedSec2 = (live2.positionMs / 1000L).coerceAtLeast(25L)
+                innertubeClient.reportWatchHistory(
+                    videoId = targetId,
+                    mode = targetContentMode,
+                    language = settings.language,
+                    cookieHeader = settings.googleCookieHeader,
+                    watchedSeconds = watchedSec2,
+                    durationSeconds = item.durationSeconds
+                )
+            }
         }
     }
 
@@ -481,9 +568,7 @@ class PlayerController(
 
         loadJob = scope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    database.recordWatch(normalizedItem)
-                }
+                recordWatchAccordingToSettings(normalizedItem, resolvedInitialMode)
                 startSponsorBlockFetch(normalizedItem.id)
 
                 val localUri = when (resolvedInitialMode) {

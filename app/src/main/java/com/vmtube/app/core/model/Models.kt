@@ -30,6 +30,18 @@ enum class LikeRating {
     INDIFFERENT
 }
 
+enum class HistorySyncMode {
+    LOCAL_ONLY,
+    GOOGLE_ONLY,
+    BOTH
+}
+
+enum class RecommendationMode {
+    ONLINE_GOOGLE,
+    LOCAL_OFFLINE,
+    BOTH
+}
+
 enum class ThemePreference {
     SYSTEM,
     DARK,
@@ -459,6 +471,9 @@ data class AppSettings(
     val googleAccountName: String? = null,
     val googleAccountEmail: String? = null,
     val googleAccountAvatarUrl: String? = null,
+    val historySyncMode: HistorySyncMode = HistorySyncMode.BOTH,
+    val hasChosenHistorySyncMode: Boolean = false,
+    val recommendationMode: RecommendationMode = RecommendationMode.BOTH,
     val musixmatchApiKey: String? = null,
     val autoCheckUpdates: Boolean = true,
     val updateSourceUrl: String = DEFAULT_UPDATE_SOURCE_URL,

@@ -1,0 +1,4 @@
+• Coins arrondis propres sur le lecteur vidéo portrait
+• Nettoyage du flux d'accueil YouTube (suppression des blocs promos / Shorts / sorties génériques)
+• Synchronisation d'historique Google / Local / Les deux avec choix au 1er visionnage connecté et réglage dans Paramètres
+• Modes de recommandations En ligne / Local (Hors-ligne) / Les deux sur l'accueil et dans Paramètres
