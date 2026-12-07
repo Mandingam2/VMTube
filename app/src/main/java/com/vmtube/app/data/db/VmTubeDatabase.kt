@@ -1,0 +1,590 @@
+package com.vmtube.app.data.db
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import com.vmtube.app.core.model.ContentMode
+import com.vmtube.app.core.model.DownloadedMedia
+import com.vmtube.app.core.model.LocalPlaylist
+import com.vmtube.app.core.model.MediaItem
+import com.vmtube.app.core.model.SubtitleCue
+import com.vmtube.app.core.model.SubtitleTrackOption
+import com.vmtube.app.core.model.SyncedLyrics
+import com.vmtube.app.core.model.WatchHistoryEntry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.util.UUID
+
+class VmTubeDatabase(context: Context) :
+    SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+
+    private val writeLock = Any()
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private val _downloads = MutableStateFlow<List<DownloadedMedia>>(emptyList())
+    val downloads: StateFlow<List<DownloadedMedia>> = _downloads.asStateFlow()
+
+    private val _history = MutableStateFlow<List<WatchHistoryEntry>>(emptyList())
+    val history: StateFlow<List<WatchHistoryEntry>> = _history.asStateFlow()
+
+    private val _playlists = MutableStateFlow<List<LocalPlaylist>>(emptyList())
+    val playlists: StateFlow<List<LocalPlaylist>> = _playlists.asStateFlow()
+
+    init {
+        refreshAllSync()
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE downloaded_media (
+                media_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                author TEXT NOT NULL,
+                album TEXT,
+                duration_seconds INTEGER,
+                thumbnail_url TEXT NOT NULL,
+                content_mode TEXT NOT NULL,
+                video_uri TEXT,
+                video_format_label TEXT,
+                video_size_bytes INTEGER NOT NULL DEFAULT 0,
+                audio_uri TEXT,
+                audio_format_label TEXT,
+                audio_size_bytes INTEGER NOT NULL DEFAULT 0,
+                downloaded_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE watch_history (
+                media_id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                author TEXT NOT NULL,
+                album TEXT,
+                duration_seconds INTEGER,
+                thumbnail_url TEXT NOT NULL,
+                content_mode TEXT NOT NULL,
+                watched_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE local_playlists (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE local_playlist_items (
+                playlist_id TEXT NOT NULL,
+                media_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                author TEXT NOT NULL,
+                album TEXT,
+                duration_seconds INTEGER,
+                thumbnail_url TEXT NOT NULL,
+                content_mode TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                added_at INTEGER NOT NULL,
+                PRIMARY KEY (playlist_id, media_id)
+            )
+            """.trimIndent()
+        )
+        createLyricsAndSubtitlesTables(db)
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            createLyricsAndSubtitlesTables(db)
+        }
+    }
+
+    private fun createLyricsAndSubtitlesTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS saved_lyrics (
+                media_id TEXT PRIMARY KEY,
+                lyrics_json TEXT NOT NULL,
+                saved_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS saved_subtitles (
+                media_id TEXT NOT NULL,
+                lang_code TEXT NOT NULL,
+                label TEXT NOT NULL,
+                is_auto INTEGER NOT NULL DEFAULT 0,
+                cues_json TEXT NOT NULL,
+                saved_at INTEGER NOT NULL,
+                PRIMARY KEY (media_id, lang_code)
+            )
+            """.trimIndent()
+        )
+    }
+
+    private fun refreshAllSync() {
+        synchronized(writeLock) {
+            _downloads.value = queryDownloadsSync()
+            _history.value = queryHistorySync()
+            _playlists.value = queryPlaylistsSync()
+        }
+    }
+
+    fun getDownloadedMediaSync(mediaId: String): DownloadedMedia? {
+        synchronized(writeLock) {
+            readableDatabase.rawQuery(
+                "SELECT * FROM downloaded_media WHERE media_id = ? LIMIT 1",
+                arrayOf(mediaId)
+            ).use { c ->
+                return if (c.moveToFirst()) readDownloadedRow(c) else null
+            }
+        }
+    }
+
+    suspend fun upsertDownloadedVersion(
+        item: MediaItem,
+        isVideo: Boolean,
+        uriString: String,
+        formatLabel: String,
+        sizeBytes: Long
+    ) = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            val existing = getDownloadedMediaSync(item.id)
+            val now = System.currentTimeMillis()
+            val values = ContentValues().apply {
+                put("media_id", item.id)
+                put("title", item.title.ifBlank { existing?.title ?: item.id })
+                put("author", item.author.ifBlank { existing?.author ?: "" })
+                put("album", item.album ?: existing?.album)
+                if (item.durationSeconds != null) {
+                    put("duration_seconds", item.durationSeconds)
+                } else if (existing?.durationSeconds != null) {
+                    put("duration_seconds", existing.durationSeconds)
+                }
+                put("thumbnail_url", item.thumbnailUrl.ifBlank { existing?.thumbnailUrl ?: "" })
+                put("content_mode", item.contentMode.name)
+                if (isVideo) {
+                    put("video_uri", uriString)
+                    put("video_format_label", formatLabel)
+                    put("video_size_bytes", sizeBytes)
+                    put("audio_uri", existing?.audioUri)
+                    put("audio_format_label", existing?.audioFormatLabel)
+                    put("audio_size_bytes", existing?.audioSizeBytes ?: 0L)
+                } else {
+                    put("video_uri", existing?.videoUri)
+                    put("video_format_label", existing?.videoFormatLabel)
+                    put("video_size_bytes", existing?.videoSizeBytes ?: 0L)
+                    put("audio_uri", uriString)
+                    put("audio_format_label", formatLabel)
+                    put("audio_size_bytes", sizeBytes)
+                }
+                put("downloaded_at", now)
+            }
+            writableDatabase.insertWithOnConflict(
+                "downloaded_media",
+                null,
+                values,
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+            _downloads.value = queryDownloadsSync()
+        }
+    }
+
+    suspend fun deleteDownloadedMedia(mediaId: String) = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            writableDatabase.delete("downloaded_media", "media_id = ?", arrayOf(mediaId))
+            _downloads.value = queryDownloadsSync()
+        }
+    }
+
+    suspend fun removeDownloadedVersion(mediaId: String, isVideo: Boolean) = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            val existing = getDownloadedMediaSync(mediaId) ?: return@withContext
+            val keepsOther = if (isVideo) existing.hasAudio else existing.hasVideo
+            if (!keepsOther) {
+                writableDatabase.delete("downloaded_media", "media_id = ?", arrayOf(mediaId))
+            } else {
+                val values = ContentValues().apply {
+                    if (isVideo) {
+                        putNull("video_uri")
+                        putNull("video_format_label")
+                        put("video_size_bytes", 0L)
+                    } else {
+                        putNull("audio_uri")
+                        putNull("audio_format_label")
+                        put("audio_size_bytes", 0L)
+                    }
+                }
+                writableDatabase.update("downloaded_media", values, "media_id = ?", arrayOf(mediaId))
+            }
+            _downloads.value = queryDownloadsSync()
+        }
+    }
+
+    suspend fun recordWatch(item: MediaItem) = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            val values = ContentValues().apply {
+                put("media_id", item.id)
+                put("title", item.title)
+                put("author", item.author)
+                put("album", item.album)
+                if (item.durationSeconds != null) {
+                    put("duration_seconds", item.durationSeconds)
+                }
+                put("thumbnail_url", item.thumbnailUrl)
+                put("content_mode", item.contentMode.name)
+                put("watched_at", System.currentTimeMillis())
+            }
+            writableDatabase.insertWithOnConflict(
+                "watch_history",
+                null,
+                values,
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+            _history.value = queryHistorySync()
+        }
+    }
+
+    suspend fun removeWatchHistoryItem(mediaId: String) = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            writableDatabase.delete("watch_history", "media_id = ?", arrayOf(mediaId))
+            _history.value = queryHistorySync()
+        }
+    }
+
+    suspend fun clearWatchHistory() = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            writableDatabase.delete("watch_history", null, null)
+            _history.value = emptyList()
+        }
+    }
+
+    suspend fun createPlaylist(title: String): LocalPlaylist = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            val id = "local_${UUID.randomUUID().toString().take(8)}"
+            val now = System.currentTimeMillis()
+            val clean = title.trim().ifBlank { "Playlist" }
+            val values = ContentValues().apply {
+                put("id", id)
+                put("title", clean)
+                put("created_at", now)
+            }
+            writableDatabase.insertOrThrow("local_playlists", null, values)
+            _playlists.value = queryPlaylistsSync()
+            LocalPlaylist(id = id, title = clean, itemCount = 0, thumbnailUrl = "", createdAt = now)
+        }
+    }
+
+    suspend fun renamePlaylist(playlistId: String, newTitle: String) = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            val clean = newTitle.trim()
+            if (clean.isEmpty()) return@withContext
+            val values = ContentValues().apply { put("title", clean) }
+            writableDatabase.update("local_playlists", values, "id = ?", arrayOf(playlistId))
+            _playlists.value = queryPlaylistsSync()
+        }
+    }
+
+    suspend fun deletePlaylist(playlistId: String) = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            writableDatabase.delete("local_playlist_items", "playlist_id = ?", arrayOf(playlistId))
+            writableDatabase.delete("local_playlists", "id = ?", arrayOf(playlistId))
+            _playlists.value = queryPlaylistsSync()
+        }
+    }
+
+    suspend fun addTrackToPlaylist(playlistId: String, item: MediaItem) = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            val nextPos = readableDatabase.rawQuery(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM local_playlist_items WHERE playlist_id = ?",
+                arrayOf(playlistId)
+            ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+            val values = ContentValues().apply {
+                put("playlist_id", playlistId)
+                put("media_id", item.id)
+                put("title", item.title)
+                put("author", item.author)
+                put("album", item.album)
+                if (item.durationSeconds != null) {
+                    put("duration_seconds", item.durationSeconds)
+                }
+                put("thumbnail_url", item.thumbnailUrl)
+                put("content_mode", item.contentMode.name)
+                put("position", nextPos)
+                put("added_at", System.currentTimeMillis())
+            }
+            writableDatabase.insertWithOnConflict(
+                "local_playlist_items",
+                null,
+                values,
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+            _playlists.value = queryPlaylistsSync()
+        }
+    }
+
+    suspend fun removeTrackFromPlaylist(playlistId: String, mediaId: String) = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            writableDatabase.delete(
+                "local_playlist_items",
+                "playlist_id = ? AND media_id = ?",
+                arrayOf(playlistId, mediaId)
+            )
+            _playlists.value = queryPlaylistsSync()
+        }
+    }
+
+    suspend fun getPlaylistTracks(playlistId: String): List<MediaItem> = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            val out = mutableListOf<MediaItem>()
+            readableDatabase.rawQuery(
+                "SELECT * FROM local_playlist_items WHERE playlist_id = ? ORDER BY position ASC, added_at ASC",
+                arrayOf(playlistId)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val mediaId = c.getString(c.getColumnIndexOrThrow("media_id"))
+                    val mode = runCatching {
+                        ContentMode.valueOf(c.getString(c.getColumnIndexOrThrow("content_mode")))
+                    }.getOrDefault(ContentMode.YOUTUBE)
+                    val durIdx = c.getColumnIndexOrThrow("duration_seconds")
+                    val duration = if (c.isNull(durIdx)) null else c.getLong(durIdx)
+                    out.add(
+                        MediaItem(
+                            id = mediaId,
+                            title = c.getString(c.getColumnIndexOrThrow("title")),
+                            author = c.getString(c.getColumnIndexOrThrow("author")),
+                            album = c.getString(c.getColumnIndexOrThrow("album")),
+                            durationSeconds = duration,
+                            thumbnailUrl = c.getString(c.getColumnIndexOrThrow("thumbnail_url")),
+                            contentMode = mode
+                        )
+                    )
+                }
+            }
+            out
+        }
+    }
+
+    private fun queryDownloadsSync(): List<DownloadedMedia> {
+        val out = mutableListOf<DownloadedMedia>()
+        readableDatabase.rawQuery(
+            "SELECT * FROM downloaded_media ORDER BY downloaded_at DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(readDownloadedRow(c))
+            }
+        }
+        return out
+    }
+
+    private fun readDownloadedRow(c: android.database.Cursor): DownloadedMedia {
+        val durIdx = c.getColumnIndexOrThrow("duration_seconds")
+        val duration = if (c.isNull(durIdx)) null else c.getLong(durIdx)
+        val mode = runCatching {
+            ContentMode.valueOf(c.getString(c.getColumnIndexOrThrow("content_mode")))
+        }.getOrDefault(ContentMode.YOUTUBE)
+        return DownloadedMedia(
+            mediaId = c.getString(c.getColumnIndexOrThrow("media_id")),
+            title = c.getString(c.getColumnIndexOrThrow("title")),
+            author = c.getString(c.getColumnIndexOrThrow("author")),
+            album = c.getString(c.getColumnIndexOrThrow("album")),
+            durationSeconds = duration,
+            thumbnailUrl = c.getString(c.getColumnIndexOrThrow("thumbnail_url")),
+            contentMode = mode,
+            videoUri = c.getString(c.getColumnIndexOrThrow("video_uri")),
+            videoFormatLabel = c.getString(c.getColumnIndexOrThrow("video_format_label")),
+            videoSizeBytes = c.getLong(c.getColumnIndexOrThrow("video_size_bytes")),
+            audioUri = c.getString(c.getColumnIndexOrThrow("audio_uri")),
+            audioFormatLabel = c.getString(c.getColumnIndexOrThrow("audio_format_label")),
+            audioSizeBytes = c.getLong(c.getColumnIndexOrThrow("audio_size_bytes")),
+            downloadedAt = c.getLong(c.getColumnIndexOrThrow("downloaded_at"))
+        )
+    }
+
+    private fun queryHistorySync(): List<WatchHistoryEntry> {
+        val out = mutableListOf<WatchHistoryEntry>()
+        readableDatabase.rawQuery(
+            "SELECT * FROM watch_history ORDER BY watched_at DESC LIMIT 200",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val durIdx = c.getColumnIndexOrThrow("duration_seconds")
+                val duration = if (c.isNull(durIdx)) null else c.getLong(durIdx)
+                val mode = runCatching {
+                    ContentMode.valueOf(c.getString(c.getColumnIndexOrThrow("content_mode")))
+                }.getOrDefault(ContentMode.YOUTUBE)
+                out.add(
+                    WatchHistoryEntry(
+                        mediaId = c.getString(c.getColumnIndexOrThrow("media_id")),
+                        title = c.getString(c.getColumnIndexOrThrow("title")),
+                        author = c.getString(c.getColumnIndexOrThrow("author")),
+                        album = c.getString(c.getColumnIndexOrThrow("album")),
+                        durationSeconds = duration,
+                        thumbnailUrl = c.getString(c.getColumnIndexOrThrow("thumbnail_url")),
+                        contentMode = mode,
+                        watchedAt = c.getLong(c.getColumnIndexOrThrow("watched_at"))
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    private fun queryPlaylistsSync(): List<LocalPlaylist> {
+        val out = mutableListOf<LocalPlaylist>()
+        readableDatabase.rawQuery(
+            """
+            SELECT p.id, p.title, p.created_at,
+                   (SELECT COUNT(*) FROM local_playlist_items i WHERE i.playlist_id = p.id) AS item_count,
+                   (SELECT i.thumbnail_url FROM local_playlist_items i WHERE i.playlist_id = p.id ORDER BY i.position ASC LIMIT 1) AS thumb
+            FROM local_playlists p
+            ORDER BY p.created_at DESC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    LocalPlaylist(
+                        id = c.getString(c.getColumnIndexOrThrow("id")),
+                        title = c.getString(c.getColumnIndexOrThrow("title")),
+                        itemCount = c.getInt(c.getColumnIndexOrThrow("item_count")),
+                        thumbnailUrl = c.getString(c.getColumnIndexOrThrow("thumb")) ?: "",
+                        createdAt = c.getLong(c.getColumnIndexOrThrow("created_at"))
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    suspend fun saveLyrics(mediaId: String, lyrics: SyncedLyrics) = withContext(Dispatchers.IO) {
+        if (mediaId.isBlank()) return@withContext
+        val stored = lyrics.copy(mediaId = mediaId, isOfflineSaved = true)
+        val encoded = json.encodeToString(stored)
+        synchronized(writeLock) {
+            val values = ContentValues().apply {
+                put("media_id", mediaId)
+                put("lyrics_json", encoded)
+                put("saved_at", System.currentTimeMillis())
+            }
+            writableDatabase.insertWithOnConflict(
+                "saved_lyrics",
+                null,
+                values,
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+        }
+    }
+
+    suspend fun getSavedLyrics(mediaId: String): SyncedLyrics? = withContext(Dispatchers.IO) {
+        if (mediaId.isBlank()) return@withContext null
+        synchronized(writeLock) {
+            readableDatabase.rawQuery(
+                "SELECT lyrics_json FROM saved_lyrics WHERE media_id = ? LIMIT 1",
+                arrayOf(mediaId)
+            ).use { c ->
+                if (!c.moveToFirst()) return@withContext null
+                val raw = c.getString(0)
+                runCatching {
+                    json.decodeFromString<SyncedLyrics>(raw).copy(isOfflineSaved = true)
+                }.getOrNull()
+            }
+        }
+    }
+
+    suspend fun deleteSavedLyrics(mediaId: String) = withContext(Dispatchers.IO) {
+        if (mediaId.isBlank()) return@withContext
+        synchronized(writeLock) {
+            writableDatabase.delete("saved_lyrics", "media_id = ?", arrayOf(mediaId))
+        }
+    }
+
+    suspend fun saveSubtitles(
+        mediaId: String,
+        track: SubtitleTrackOption,
+        cues: List<SubtitleCue>
+    ) = withContext(Dispatchers.IO) {
+        if (mediaId.isBlank() || track.languageCode.isBlank() || cues.isEmpty()) return@withContext
+        val encoded = json.encodeToString(cues)
+        synchronized(writeLock) {
+            val values = ContentValues().apply {
+                put("media_id", mediaId)
+                put("lang_code", track.languageCode)
+                put("label", track.label)
+                put("is_auto", if (track.isAutoGenerated) 1 else 0)
+                put("cues_json", encoded)
+                put("saved_at", System.currentTimeMillis())
+            }
+            writableDatabase.insertWithOnConflict(
+                "saved_subtitles",
+                null,
+                values,
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+        }
+    }
+
+    suspend fun getSavedSubtitleTracks(mediaId: String): List<SubtitleTrackOption> = withContext(Dispatchers.IO) {
+        if (mediaId.isBlank()) return@withContext emptyList()
+        synchronized(writeLock) {
+            val out = mutableListOf<SubtitleTrackOption>()
+            readableDatabase.rawQuery(
+                "SELECT lang_code, label, is_auto FROM saved_subtitles WHERE media_id = ? ORDER BY is_auto ASC, lang_code ASC",
+                arrayOf(mediaId)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out.add(
+                        SubtitleTrackOption(
+                            languageCode = c.getString(0),
+                            label = c.getString(1),
+                            baseUrl = "",
+                            isAutoGenerated = c.getInt(2) != 0
+                        )
+                    )
+                }
+            }
+            out
+        }
+    }
+
+    suspend fun getSavedSubtitleCues(mediaId: String, langCode: String): List<SubtitleCue> = withContext(Dispatchers.IO) {
+        if (mediaId.isBlank() || langCode.isBlank()) return@withContext emptyList()
+        synchronized(writeLock) {
+            readableDatabase.rawQuery(
+                "SELECT cues_json FROM saved_subtitles WHERE media_id = ? AND lang_code = ? LIMIT 1",
+                arrayOf(mediaId, langCode)
+            ).use { c ->
+                if (!c.moveToFirst()) return@withContext emptyList()
+                val raw = c.getString(0)
+                runCatching { json.decodeFromString<List<SubtitleCue>>(raw) }.getOrDefault(emptyList())
+            }
+        }
+    }
+
+    suspend fun deleteSavedSubtitles(mediaId: String) = withContext(Dispatchers.IO) {
+        if (mediaId.isBlank()) return@withContext
+        synchronized(writeLock) {
+            writableDatabase.delete("saved_subtitles", "media_id = ?", arrayOf(mediaId))
+        }
+    }
+
+    companion object {
+        private const val DB_NAME = "vmtube.db"
+        private const val DB_VERSION = 2
+    }
+}

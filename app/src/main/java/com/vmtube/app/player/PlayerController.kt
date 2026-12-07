@@ -1,0 +1,1538 @@
+@file:OptIn(UnstableApi::class)
+
+package com.vmtube.app.player
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.vmtube.app.core.log.AppLogger
+import com.vmtube.app.core.model.AudioStreamOption
+import com.vmtube.app.core.model.AudioTrackOption
+import com.vmtube.app.core.model.ContentMode
+import com.vmtube.app.core.model.LikeRating
+import com.vmtube.app.core.model.LyricsCandidate
+import com.vmtube.app.core.model.MediaItem
+import com.vmtube.app.core.model.MediaKind
+import com.vmtube.app.core.model.PlaybackMode
+import com.vmtube.app.core.model.ResolvedMediaInfo
+import com.vmtube.app.core.model.SavedPlaybackSession
+import com.vmtube.app.core.model.SponsorBlockCategory
+import com.vmtube.app.core.model.SponsorBlockSegment
+import com.vmtube.app.core.model.SubtitleCue
+import com.vmtube.app.core.model.SubtitleTrackOption
+import com.vmtube.app.core.model.SyncedLyrics
+import com.vmtube.app.core.model.VideoQualityOption
+import com.vmtube.app.core.model.VideoStreamOption
+import com.vmtube.app.core.storage.StorageManager
+import com.vmtube.app.core.util.CounterpartMatcher
+import com.vmtube.app.core.util.QueueEditor
+import com.vmtube.app.core.util.SubtitleParser
+import com.vmtube.app.data.db.VmTubeDatabase
+import com.vmtube.app.data.engine.YtDlpEngine
+import com.vmtube.app.data.network.InnertubeClient
+import com.vmtube.app.data.network.LyricsRepository
+import com.vmtube.app.data.network.SponsorBlockClient
+import com.vmtube.app.data.settings.SettingsRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import java.util.concurrent.atomic.AtomicLong
+import androidx.media3.common.MediaItem as Media3Item
+
+data class SkippedSponsorNotice(
+    val segmentId: String,
+    val category: SponsorBlockCategory,
+    val previousPositionMs: Long
+)
+
+data class PlayerUiState(
+    val currentItem: MediaItem? = null,
+    val resolvedInfo: ResolvedMediaInfo? = null,
+    val queue: List<MediaItem> = emptyList(),
+    val queueIndex: Int = -1,
+    val isQueueLocked: Boolean = true,
+    val playbackMode: PlaybackMode = PlaybackMode.VIDEO,
+    val isOffline: Boolean = false,
+    val hasLocalVideo: Boolean = false,
+    val hasLocalAudio: Boolean = false,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val isLoadingStream: Boolean = false,
+    val positionMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val playbackSpeed: Float = 1.0f,
+    val repeatMode: Int = Player.REPEAT_MODE_OFF,
+    val shuffleEnabled: Boolean = false,
+    val availableVideoQualities: List<VideoQualityOption> = emptyList(),
+    val selectedVideoHeight: Int? = null,
+    val availableAudioTracks: List<AudioTrackOption> = emptyList(),
+    val selectedAudioLanguage: String? = null,
+    val sponsorSegments: List<SponsorBlockSegment> = emptyList(),
+    val lastSkippedSponsor: SkippedSponsorNotice? = null,
+    val displayThumbnailUrl: String = "",
+    val isResolvingCounterpart: Boolean = false,
+    val lyrics: SyncedLyrics? = null,
+    val isLoadingLyrics: Boolean = false,
+    val lyricsCandidates: List<LyricsCandidate> = emptyList(),
+    val isLoadingLyricsCandidates: Boolean = false,
+    val showRomaji: Boolean = true,
+    val likeRating: LikeRating = LikeRating.INDIFFERENT,
+    val isUpdatingLike: Boolean = false,
+    val availableSubtitles: List<SubtitleTrackOption> = emptyList(),
+    val selectedSubtitleLang: String? = null,
+    val currentSubtitleText: String? = null,
+    val errorMessage: String? = null
+) {
+    val hasActiveSession: Boolean get() = currentItem != null
+    val canSwitchOfflineDual: Boolean get() = hasLocalVideo && hasLocalAudio
+}
+
+class PlayerController(
+    private val context: Context,
+    private val okHttpClient: OkHttpClient,
+    private val database: VmTubeDatabase,
+    private val storageManager: StorageManager,
+    private val settingsRepository: SettingsRepository,
+    private val ytDlpEngine: YtDlpEngine,
+    private val innertubeClient: InnertubeClient,
+    private val lyricsRepository: LyricsRepository,
+    private val sponsorBlockClient: SponsorBlockClient,
+    private val logger: AppLogger
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    val exoPlayer: ExoPlayer = ExoPlayer.Builder(context)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build(),
+            true
+        )
+        .setHandleAudioBecomingNoisy(true)
+        .build()
+
+    private val _uiState = MutableStateFlow(PlayerUiState())
+    val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
+
+    private var mediaControllerFutureStarted = false
+    private var loadJob: Job? = null
+    private var sponsorJob: Job? = null
+    private var counterpartJob: Job? = null
+    private var lyricsJob: Job? = null
+    private var lyricsCandidatesJob: Job? = null
+    private var likeStatusJob: Job? = null
+    private var subtitleJob: Job? = null
+    @Volatile
+    private var activeSubtitleCues: List<SubtitleCue> = emptyList()
+    private val skippedSegmentIds = hashSetOf<String>()
+    private val suppressedSegmentIds = hashSetOf<String>()
+
+    private var cachedAudioInfo: ResolvedMediaInfo? = null
+    private var cachedVideoInfo: ResolvedMediaInfo? = null
+    private var streamRetryCount = 0
+    private val playGeneration = AtomicLong(0L)
+    private var lastSessionSavedMs = 0L
+    private var restoredInitialSession = false
+
+    init {
+        exoPlayer.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) {
+                    streamRetryCount = 0
+                } else {
+                    persistCurrentSessionNow()
+                }
+                _uiState.update { it.copy(isPlaying = isPlaying) }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                val dur = exoPlayer.duration.takeIf { it > 0 && it != C.TIME_UNSET }
+                    ?: _uiState.value.durationMs
+                _uiState.update {
+                    it.copy(
+                        isBuffering = playbackState == Player.STATE_BUFFERING,
+                        durationMs = dur
+                    )
+                }
+                if (playbackState == Player.STATE_READY) {
+                    streamRetryCount = 0
+                }
+                if (playbackState == Player.STATE_ENDED) {
+                    handlePlaybackEnded()
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val state = _uiState.value
+                val item = state.currentItem
+                if (!state.isOffline && item != null && streamRetryCount < 2) {
+                    streamRetryCount += 1
+                    val attempt = streamRetryCount
+                    val resumePos = exoPlayer.currentPosition.coerceAtLeast(state.positionMs)
+                    val shouldPlay = exoPlayer.playWhenReady || state.isPlaying
+                    logger.warn(
+                        "PlayerController",
+                        "ExoPlayer playback error (attempt $attempt/2), retrying stream extraction for ${item.id}",
+                        error
+                    )
+                    loadJob?.cancel()
+                    cachedAudioInfo = null
+                    cachedVideoInfo = null
+                    _uiState.update { it.copy(isLoadingStream = true, isBuffering = false, errorMessage = null) }
+                    loadJob = scope.launch {
+                        try {
+                            loadOnlineAndPlay(
+                                item = item,
+                                mode = state.playbackMode,
+                                startPositionMs = resumePos,
+                                autoPlay = shouldPlay,
+                                requestedHeight = state.selectedVideoHeight,
+                                requestedAudioLang = state.selectedAudioLanguage,
+                                forceRefresh = true,
+                                useFallbackClients = attempt >= 2,
+                                preferProgressiveFallback = false,
+                                forceYtDlp = attempt >= 2
+                            )
+                        } catch (_: CancellationException) {
+                        } catch (t: Throwable) {
+                            logger.error("PlayerController", "Recovery retry #$attempt failed", t)
+                            _uiState.update {
+                                it.copy(
+                                    isLoadingStream = false,
+                                    isBuffering = false,
+                                    errorMessage = t.message ?: error.localizedMessage ?: "Playback error"
+                                )
+                            }
+                        }
+                    }
+                    return
+                }
+
+                logger.error("PlayerController", "ExoPlayer playback error", error)
+                _uiState.update {
+                    it.copy(
+                        isBuffering = false,
+                        isLoadingStream = false,
+                        errorMessage = error.localizedMessage ?: "Playback error"
+                    )
+                }
+            }
+        })
+
+        // Ticker for progress bar, live subtitles & SponsorBlock skip
+        scope.launch {
+            while (isActive) {
+                val state = _uiState.value
+                val item = state.currentItem
+                if (item != null) {
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val bufPos = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+                    val dur = exoPlayer.duration.takeIf { it > 0 && it != C.TIME_UNSET }
+                        ?: state.durationMs
+                    val effectivePos = if (state.isLoadingStream && pos == 0L && state.positionMs > 0L) {
+                        state.positionMs
+                    } else {
+                        pos
+                    }
+                    val subText = SubtitleParser.findActiveCueText(activeSubtitleCues, effectivePos)
+                    _uiState.update {
+                        it.copy(
+                            positionMs = effectivePos,
+                            bufferedPositionMs = bufPos,
+                            durationMs = dur,
+                            currentSubtitleText = subText
+                        )
+                    }
+                    checkSponsorBlockAutoSkip(effectivePos)
+                    val nowMs = System.currentTimeMillis()
+                    if (state.isPlaying && !state.isLoadingStream && nowMs - lastSessionSavedMs >= 5000L) {
+                        lastSessionSavedMs = nowMs
+                        persistCurrentSessionNow(positionOverrideMs = effectivePos)
+                    }
+                }
+                delay(if (state.isPlaying) 80L else 350L)
+            }
+        }
+    }
+
+    private fun ensureServiceConnected() {
+        if (mediaControllerFutureStarted) return
+        mediaControllerFutureStarted = true
+        runCatching {
+            val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+            MediaController.Builder(context, token).buildAsync()
+        }.onFailure {
+            mediaControllerFutureStarted = false
+            logger.warn("PlayerController", "Failed to bind PlaybackService", it)
+        }
+    }
+
+    fun persistCurrentSessionNow(positionOverrideMs: Long? = null) {
+        val state = _uiState.value
+        val item = state.currentItem ?: return
+        if (item.isPlaylist) return
+        val livePos = positionOverrideMs ?: run {
+            val exoPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (state.isLoadingStream && exoPos == 0L) state.positionMs else exoPos
+        }
+        val session = SavedPlaybackSession(
+            currentItem = item,
+            queue = state.queue.ifEmpty { listOf(item) },
+            queueIndex = state.queueIndex.coerceAtLeast(0),
+            positionMs = livePos,
+            playbackMode = state.playbackMode,
+            savedAtMs = System.currentTimeMillis()
+        )
+        scope.launch(Dispatchers.IO) {
+            runCatching { settingsRepository.saveLastPlaybackSession(session) }
+        }
+    }
+
+    suspend fun restoreLastPlaybackSessionIfNeeded() {
+        if (restoredInitialSession || _uiState.value.currentItem != null) return
+        restoredInitialSession = true
+        val saved = runCatching { settingsRepository.getLastPlaybackSession() }.getOrNull() ?: return
+        if (saved.currentItem.id.isBlank()) return
+        withContext(Dispatchers.Main.immediate) {
+            if (_uiState.value.currentItem != null) return@withContext
+            val queue = saved.queue.ifEmpty { listOf(saved.currentItem) }
+            val safeIdx = saved.queueIndex.coerceIn(0, (queue.size - 1).coerceAtLeast(0))
+            playItem(
+                item = saved.currentItem,
+                preferredMode = saved.playbackMode,
+                queue = queue,
+                startIndex = safeIdx,
+                startPositionMs = saved.positionMs.coerceAtLeast(0L),
+                autoPlay = false
+            )
+        }
+    }
+
+    fun playItem(
+        item: MediaItem,
+        preferredMode: PlaybackMode? = null,
+        queue: List<MediaItem> = listOf(item),
+        startIndex: Int = queue.indexOfFirst { it.id == item.id }.coerceAtLeast(0),
+        startPositionMs: Long = 0L,
+        autoPlay: Boolean = true
+    ) {
+        val token = playGeneration.incrementAndGet()
+        ensureServiceConnected()
+        loadJob?.cancel()
+        sponsorJob?.cancel()
+        counterpartJob?.cancel()
+        lyricsJob?.cancel()
+        lyricsCandidatesJob?.cancel()
+        likeStatusJob?.cancel()
+        subtitleJob?.cancel()
+        activeSubtitleCues = emptyList()
+        skippedSegmentIds.clear()
+        suppressedSegmentIds.clear()
+        cachedAudioInfo = null
+        cachedVideoInfo = null
+        streamRetryCount = 0
+
+        val normalizedItem = item.copy(
+            thumbnailUrl = CounterpartMatcher.normalizeHighResThumbnail(item.thumbnailUrl, item.id),
+            counterpartAudioThumbnailUrl = item.counterpartAudioThumbnailUrl?.let {
+                CounterpartMatcher.normalizeHighResThumbnail(it, item.counterpartAudioId ?: item.id)
+            },
+            counterpartVideoThumbnailUrl = item.counterpartVideoThumbnailUrl?.let {
+                CounterpartMatcher.normalizeHighResThumbnail(it, item.counterpartVideoId ?: item.id)
+            }
+        )
+        val normalizedQueue = (if (queue.isEmpty()) listOf(normalizedItem) else queue).map { q ->
+            if (q.id == normalizedItem.id) normalizedItem
+            else q.copy(thumbnailUrl = CounterpartMatcher.normalizeHighResThumbnail(q.thumbnailUrl, q.id))
+        }
+
+        val downloaded = database.getDownloadedMediaSync(normalizedItem.id)
+        val hasLocalVideo = downloaded?.hasVideo == true && storageManager.exists(downloaded.videoUri)
+        val hasLocalAudio = downloaded?.hasAudio == true && storageManager.exists(downloaded.audioUri)
+
+        val resolvedInitialMode = preferredMode ?: when {
+            normalizedItem.mediaKind == MediaKind.SONG && !hasLocalVideo -> PlaybackMode.AUDIO
+            normalizedItem.mediaKind == MediaKind.VIDEO -> PlaybackMode.VIDEO
+            normalizedItem.contentMode == ContentMode.YOUTUBE_MUSIC && hasLocalAudio -> PlaybackMode.AUDIO
+            normalizedItem.contentMode == ContentMode.YOUTUBE_MUSIC && !hasLocalVideo -> PlaybackMode.AUDIO
+            hasLocalVideo -> PlaybackMode.VIDEO
+            hasLocalAudio -> PlaybackMode.AUDIO
+            else -> PlaybackMode.VIDEO
+        }
+
+        val initialThumb = computeDisplayThumbnail(normalizedItem, resolvedInitialMode)
+
+        _uiState.update {
+            it.copy(
+                currentItem = normalizedItem,
+                resolvedInfo = null,
+                queue = normalizedQueue,
+                queueIndex = startIndex.coerceIn(0, (normalizedQueue.size - 1).coerceAtLeast(0)),
+                playbackMode = resolvedInitialMode,
+                isOffline = false,
+                hasLocalVideo = hasLocalVideo,
+                hasLocalAudio = hasLocalAudio,
+                isLoadingStream = true,
+                positionMs = startPositionMs.coerceAtLeast(0L),
+                durationMs = (normalizedItem.durationSeconds ?: 0L) * 1000L,
+                availableVideoQualities = emptyList(),
+                selectedVideoHeight = null,
+                availableAudioTracks = emptyList(),
+                selectedAudioLanguage = null,
+                sponsorSegments = emptyList(),
+                lastSkippedSponsor = null,
+                displayThumbnailUrl = initialThumb,
+                isResolvingCounterpart = !normalizedItem.isPlaylist,
+                lyrics = null,
+                isLoadingLyrics = !normalizedItem.isPlaylist,
+                lyricsCandidates = emptyList(),
+                isLoadingLyricsCandidates = false,
+                likeRating = LikeRating.INDIFFERENT,
+                isUpdatingLike = false,
+                availableSubtitles = emptyList(),
+                selectedSubtitleLang = null,
+                currentSubtitleText = null,
+                errorMessage = null
+            )
+        }
+
+        if (!normalizedItem.isPlaylist) {
+            if (normalizedItem.title.isNotBlank() && normalizedItem.title != normalizedItem.id) {
+                startLyricsFetch(normalizedItem)
+            }
+            likeStatusJob = scope.launch {
+                val settings = settingsRepository.current()
+                val cookie = settings.googleCookieHeader ?: return@launch
+                val rating = runCatching {
+                    innertubeClient.fetchLikeStatus(
+                        videoId = normalizedItem.id,
+                        mode = normalizedItem.contentMode,
+                        language = settings.language,
+                        cookieHeader = cookie
+                    )
+                }.getOrDefault(LikeRating.INDIFFERENT)
+                _uiState.update { cur ->
+                    if (cur.currentItem?.id == normalizedItem.id) cur.copy(likeRating = rating) else cur
+                }
+            }
+            counterpartJob = scope.launch {
+                val settings = settingsRepository.current()
+                val match = runCatching {
+                    innertubeClient.resolveCounterparts(normalizedItem, settings.language, settings.googleCookieHeader)
+                }.getOrNull()
+
+                _uiState.update { cur ->
+                    val active = cur.currentItem
+                    if (active == null || active.id != normalizedItem.id) {
+                        cur
+                    } else if (match == null) {
+                        cur.copy(isResolvingCounterpart = false)
+                    } else {
+                        val enriched = active.copy(
+                            counterpartAudioId = active.counterpartAudioId ?: match.audioId,
+                            counterpartAudioThumbnailUrl = active.counterpartAudioThumbnailUrl ?: match.audioThumbnailUrl,
+                            counterpartVideoId = active.counterpartVideoId ?: match.videoId,
+                            counterpartVideoThumbnailUrl = active.counterpartVideoThumbnailUrl ?: match.videoThumbnailUrl
+                        )
+                        val updatedQueue = if (cur.queueIndex in cur.queue.indices && cur.queue[cur.queueIndex].id == enriched.id) {
+                            cur.queue.toMutableList().apply { this[cur.queueIndex] = enriched }
+                        } else {
+                            cur.queue
+                        }
+                        cur.copy(
+                            currentItem = enriched,
+                            queue = updatedQueue,
+                            displayThumbnailUrl = computeDisplayThumbnail(enriched, cur.playbackMode),
+                            isResolvingCounterpart = false
+                        )
+                    }
+                }
+            }
+        }
+
+        loadJob = scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    database.recordWatch(normalizedItem)
+                }
+                startSponsorBlockFetch(normalizedItem.id)
+
+                val localUri = when (resolvedInitialMode) {
+                    PlaybackMode.VIDEO -> downloaded?.videoUri?.takeIf { hasLocalVideo }
+                    PlaybackMode.AUDIO -> downloaded?.audioUri?.takeIf { hasLocalAudio }
+                }
+
+                if (!localUri.isNullOrBlank()) {
+                    prepareLocalUri(
+                        item = normalizedItem,
+                        uri = Uri.parse(localUri),
+                        startPositionMs = startPositionMs.coerceAtLeast(0L),
+                        autoPlay = autoPlay,
+                        displayThumb = initialThumb
+                    )
+                    _uiState.update { cur ->
+                        if (token != playGeneration.get() || cur.currentItem?.id != normalizedItem.id) cur
+                        else cur.copy(isOffline = true, isLoadingStream = false)
+                    }
+                    persistCurrentSessionNow(positionOverrideMs = startPositionMs.coerceAtLeast(0L))
+                    return@launch
+                }
+
+                loadOnlineAndPlay(
+                    item = normalizedItem,
+                    mode = resolvedInitialMode,
+                    startPositionMs = startPositionMs.coerceAtLeast(0L),
+                    autoPlay = autoPlay,
+                    requestedHeight = null,
+                    requestedAudioLang = null,
+                    expectedPlayToken = token
+                )
+                persistCurrentSessionNow(positionOverrideMs = startPositionMs.coerceAtLeast(0L))
+            } catch (_: CancellationException) {
+                // Normal cancellation when user picks another item
+            } catch (t: Throwable) {
+                logger.error("PlayerController", "Failed to start playback for ${normalizedItem.id}", t)
+                _uiState.update {
+                    it.copy(
+                        isLoadingStream = false,
+                        errorMessage = t.message ?: "Unable to extract media stream"
+                    )
+                }
+            }
+        }
+    }
+
+    fun switchPlaybackMode(targetMode: PlaybackMode) {
+        val state = _uiState.value
+        val item = state.currentItem ?: return
+        if (state.playbackMode == targetMode && !state.isLoadingStream) return
+
+        val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = exoPlayer.playWhenReady || state.isPlaying
+
+        val downloaded = database.getDownloadedMediaSync(item.id)
+        val hasLocalVideo = downloaded?.hasVideo == true && storageManager.exists(downloaded.videoUri)
+        val hasLocalAudio = downloaded?.hasAudio == true && storageManager.exists(downloaded.audioUri)
+
+        val localUri = when (targetMode) {
+            PlaybackMode.VIDEO -> downloaded?.videoUri?.takeIf { hasLocalVideo }
+            PlaybackMode.AUDIO -> downloaded?.audioUri?.takeIf { hasLocalAudio }
+        }
+
+        loadJob?.cancel()
+        streamRetryCount = 0
+        val switchToken = playGeneration.get()
+        val previewThumb = computeDisplayThumbnail(item, targetMode)
+        _uiState.update {
+            it.copy(
+                playbackMode = targetMode,
+                hasLocalVideo = hasLocalVideo,
+                hasLocalAudio = hasLocalAudio,
+                displayThumbnailUrl = previewThumb,
+                errorMessage = null
+            )
+        }
+
+        if (!localUri.isNullOrBlank()) {
+            prepareLocalUri(
+                item = item,
+                uri = Uri.parse(localUri),
+                startPositionMs = resumePos,
+                autoPlay = shouldPlay,
+                displayThumb = previewThumb
+            )
+            _uiState.update { it.copy(isOffline = true, isLoadingStream = false) }
+            return
+        }
+
+        // Switch online (resolving official YT Music Song <-> Music Video counterpart when available)
+        val needsCounterpartResolve = (targetMode == PlaybackMode.VIDEO && item.counterpartVideoId == null) ||
+            (targetMode == PlaybackMode.AUDIO && item.counterpartAudioId == null)
+
+        _uiState.update {
+            it.copy(
+                isLoadingStream = true,
+                isResolvingCounterpart = needsCounterpartResolve,
+                isOffline = false
+            )
+        }
+        loadJob = scope.launch {
+            try {
+                // Reuse in-flight background lookup from playItem before making a fresh query
+                if (counterpartJob?.isActive == true) {
+                    counterpartJob?.join()
+                }
+                var workingItem = _uiState.value.currentItem?.takeIf { it.id == item.id } ?: item
+                val missingRequestedSide = (targetMode == PlaybackMode.VIDEO && workingItem.counterpartVideoId == null) ||
+                    (targetMode == PlaybackMode.AUDIO && workingItem.counterpartAudioId == null)
+                if (missingRequestedSide && !workingItem.isPlaylist) {
+                    val settings = settingsRepository.current()
+                    val match = runCatching {
+                        innertubeClient.resolveCounterparts(workingItem, settings.language, settings.googleCookieHeader)
+                    }.getOrNull()
+                    if (match != null) {
+                        workingItem = workingItem.copy(
+                            counterpartAudioId = workingItem.counterpartAudioId ?: match.audioId,
+                            counterpartAudioThumbnailUrl = workingItem.counterpartAudioThumbnailUrl ?: match.audioThumbnailUrl,
+                            counterpartVideoId = workingItem.counterpartVideoId ?: match.videoId,
+                            counterpartVideoThumbnailUrl = workingItem.counterpartVideoThumbnailUrl ?: match.videoThumbnailUrl
+                        )
+                    }
+                }
+
+                val resolvedThumb = computeDisplayThumbnail(workingItem, targetMode)
+                if (switchToken != playGeneration.get()) return@launch
+                _uiState.update { cur ->
+                    if (switchToken != playGeneration.get() || cur.currentItem?.id != item.id) {
+                        cur
+                    } else {
+                        cur.copy(
+                            currentItem = workingItem,
+                            displayThumbnailUrl = resolvedThumb,
+                            isResolvingCounterpart = false
+                        )
+                    }
+                }
+
+                loadOnlineAndPlay(
+                    item = workingItem,
+                    mode = targetMode,
+                    startPositionMs = resumePos,
+                    autoPlay = shouldPlay,
+                    requestedHeight = state.selectedVideoHeight,
+                    requestedAudioLang = state.selectedAudioLanguage,
+                    expectedPlayToken = switchToken
+                )
+                persistCurrentSessionNow(positionOverrideMs = resumePos)
+            } catch (_: CancellationException) {
+            } catch (t: Throwable) {
+                logger.error("PlayerController", "Mode switch failed", t)
+                _uiState.update {
+                    it.copy(
+                        isLoadingStream = false,
+                        isResolvingCounterpart = false,
+                        errorMessage = t.message ?: "Mode switch failed"
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectVideoQuality(height: Int) {
+        val state = _uiState.value
+        val item = state.currentItem ?: return
+        if (state.isOffline || state.playbackMode != PlaybackMode.VIDEO) return
+
+        // Seamless instant track switch on active HLS streams
+        if (state.resolvedInfo?.hlsManifestUrl != null) {
+            applyHlsTrackConstraints(
+                mode = PlaybackMode.VIDEO,
+                requestedHeight = height,
+                defaultPref = "best",
+                requestedAudioLang = state.selectedAudioLanguage
+            )
+            _uiState.update { it.copy(selectedVideoHeight = height) }
+            return
+        }
+
+        val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = exoPlayer.playWhenReady || state.isPlaying
+
+        loadJob?.cancel()
+        streamRetryCount = 0
+        _uiState.update { it.copy(selectedVideoHeight = height, isLoadingStream = true, errorMessage = null) }
+        loadJob = scope.launch {
+            try {
+                loadOnlineAndPlay(
+                    item = item,
+                    mode = PlaybackMode.VIDEO,
+                    startPositionMs = resumePos,
+                    autoPlay = shouldPlay,
+                    requestedHeight = height,
+                    requestedAudioLang = state.selectedAudioLanguage
+                )
+            } catch (_: CancellationException) {
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(isLoadingStream = false, errorMessage = t.message) }
+            }
+        }
+    }
+
+    fun selectAudioTrack(language: String) {
+        val state = _uiState.value
+        val item = state.currentItem ?: return
+        if (state.isOffline) return
+
+        if (state.resolvedInfo?.hlsManifestUrl != null) {
+            applyHlsTrackConstraints(
+                mode = state.playbackMode,
+                requestedHeight = state.selectedVideoHeight,
+                defaultPref = "best",
+                requestedAudioLang = language
+            )
+            _uiState.update { it.copy(selectedAudioLanguage = language) }
+            return
+        }
+
+        val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = exoPlayer.playWhenReady || state.isPlaying
+
+        loadJob?.cancel()
+        streamRetryCount = 0
+        _uiState.update { it.copy(selectedAudioLanguage = language, isLoadingStream = true, errorMessage = null) }
+        loadJob = scope.launch {
+            try {
+                loadOnlineAndPlay(
+                    item = item,
+                    mode = state.playbackMode,
+                    startPositionMs = resumePos,
+                    autoPlay = shouldPlay,
+                    requestedHeight = state.selectedVideoHeight,
+                    requestedAudioLang = language
+                )
+            } catch (_: CancellationException) {
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(isLoadingStream = false, errorMessage = t.message) }
+            }
+        }
+    }
+
+    fun toggleRomaji() {
+        _uiState.update { it.copy(showRomaji = !it.showRomaji) }
+    }
+
+    fun saveCurrentLyricsOffline() {
+        val item = _uiState.value.currentItem ?: return
+        val currentLyrics = _uiState.value.lyrics ?: return
+        scope.launch {
+            val saved = runCatching {
+                lyricsRepository.saveLyricsOffline(item.id, currentLyrics)
+            }.getOrNull() ?: return@launch
+            _uiState.update { cur ->
+                if (cur.currentItem?.id == item.id) cur.copy(lyrics = saved) else cur
+            }
+        }
+    }
+
+    fun deleteCurrentLyricsOffline() {
+        val item = _uiState.value.currentItem ?: return
+        scope.launch {
+            runCatching {
+                lyricsRepository.deleteLyricsOffline(item.id, item.counterpartAudioId)
+            }
+            _uiState.update { cur ->
+                if (cur.currentItem?.id == item.id) {
+                    cur.copy(lyrics = cur.lyrics?.copy(isOfflineSaved = false))
+                } else {
+                    cur
+                }
+            }
+        }
+    }
+
+    fun toggleQueueLock() {
+        _uiState.update { it.copy(isQueueLocked = !it.isQueueLocked) }
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val state = _uiState.value
+        if (state.isQueueLocked) return
+        val result = QueueEditor.moveItem(state.queue, state.queueIndex, fromIndex, toIndex) ?: return
+        _uiState.update {
+            it.copy(
+                queue = result.queue,
+                queueIndex = result.queueIndex
+            )
+        }
+    }
+
+    fun removeQueueItem(index: Int) {
+        val state = _uiState.value
+        if (state.isQueueLocked) return
+        val result = QueueEditor.removeItem(state.queue, state.queueIndex, index) ?: return
+        if (result.activeItemChanged) {
+            val nextTarget = result.queue.getOrNull(result.queueIndex) ?: return
+            playItem(
+                item = nextTarget,
+                preferredMode = state.playbackMode,
+                queue = result.queue,
+                startIndex = result.queueIndex
+            )
+        } else {
+            _uiState.update {
+                it.copy(
+                    queue = result.queue,
+                    queueIndex = result.queueIndex
+                )
+            }
+        }
+    }
+
+    fun retryLyrics() {
+        val item = _uiState.value.currentItem ?: return
+        startLyricsFetch(item, forceRefresh = true)
+    }
+
+    fun loadLyricsCandidates(customQuery: String? = null) {
+        val item = _uiState.value.currentItem ?: return
+        lyricsCandidatesJob?.cancel()
+        _uiState.update { it.copy(isLoadingLyricsCandidates = true) }
+        lyricsCandidatesJob = scope.launch {
+            val settings = settingsRepository.current()
+            val list = runCatching {
+                lyricsRepository.fetchAllLyricsCandidates(
+                    item = item,
+                    language = settings.language,
+                    cookieHeader = settings.googleCookieHeader,
+                    customQuery = customQuery?.trim()?.takeIf { it.isNotEmpty() },
+                    maxPerProvider = 4,
+                    musixmatchApiKey = settings.musixmatchApiKey
+                )
+            }.getOrDefault(emptyList())
+            _uiState.update { cur ->
+                if (cur.currentItem?.id == item.id) {
+                    cur.copy(lyricsCandidates = list, isLoadingLyricsCandidates = false)
+                } else cur
+            }
+        }
+    }
+
+    fun selectLyricsCandidate(candidate: LyricsCandidate) {
+        val item = _uiState.value.currentItem ?: return
+        scope.launch {
+            val chosen = runCatching {
+                lyricsRepository.selectLyricsCandidate(item.id, candidate)
+            }.getOrNull() ?: return@launch
+            _uiState.update { cur ->
+                if (cur.currentItem?.id == item.id) {
+                    cur.copy(lyrics = chosen, isLoadingLyrics = false)
+                } else cur
+            }
+        }
+    }
+
+    fun setLikeRating(
+        requested: LikeRating,
+        onResult: (ok: Boolean, applied: LikeRating, needsSignIn: Boolean) -> Unit = { _, _, _ -> }
+    ) {
+        val state = _uiState.value
+        val item = state.currentItem ?: return
+        val previous = state.likeRating
+        val nextRating = if (previous == requested) LikeRating.INDIFFERENT else requested
+        scope.launch {
+            val settings = settingsRepository.current()
+            val cookie = settings.googleCookieHeader
+            if (cookie.isNullOrBlank()) {
+                onResult(false, previous, true)
+                return@launch
+            }
+            _uiState.update { it.copy(likeRating = nextRating, isUpdatingLike = true) }
+            val targetId = if (state.playbackMode == PlaybackMode.AUDIO) {
+                item.counterpartAudioId ?: item.id
+            } else {
+                item.counterpartVideoId ?: item.id
+            }
+            val ok = innertubeClient.rateVideo(
+                videoId = targetId,
+                rating = nextRating,
+                mode = item.contentMode,
+                cookieHeader = cookie
+            )
+            _uiState.update { cur ->
+                if (cur.currentItem?.id == item.id) {
+                    cur.copy(
+                        likeRating = if (ok) nextRating else previous,
+                        isUpdatingLike = false
+                    )
+                } else cur
+            }
+            onResult(ok, if (ok) nextRating else previous, false)
+        }
+    }
+
+    fun playNextInQueue(items: List<MediaItem>) {
+        val normalized = items.filter { it.id.isNotBlank() && !it.isPlaylist }.map { m ->
+            m.copy(thumbnailUrl = CounterpartMatcher.normalizeHighResThumbnail(m.thumbnailUrl, m.id))
+        }
+        if (normalized.isEmpty()) return
+        val state = _uiState.value
+        if (state.currentItem == null || state.queue.isEmpty()) {
+            playItem(normalized.first(), queue = normalized, startIndex = 0)
+            return
+        }
+        val res = QueueEditor.insertNext(state.queue, state.queueIndex, normalized)
+        _uiState.update {
+            it.copy(queue = res.queue, queueIndex = res.queueIndex)
+        }
+    }
+
+    fun addToQueue(items: List<MediaItem>) {
+        val normalized = items.filter { it.id.isNotBlank() && !it.isPlaylist }.map { m ->
+            m.copy(thumbnailUrl = CounterpartMatcher.normalizeHighResThumbnail(m.thumbnailUrl, m.id))
+        }
+        if (normalized.isEmpty()) return
+        val state = _uiState.value
+        if (state.currentItem == null || state.queue.isEmpty()) {
+            playItem(normalized.first(), queue = normalized, startIndex = 0)
+            return
+        }
+        val res = QueueEditor.appendToEnd(state.queue, state.queueIndex, normalized)
+        _uiState.update {
+            it.copy(queue = res.queue, queueIndex = res.queueIndex)
+        }
+    }
+
+    fun selectSubtitleTrack(languageCode: String?) {
+        val item = _uiState.value.currentItem ?: return
+        subtitleJob?.cancel()
+        if (languageCode.isNullOrBlank()) {
+            activeSubtitleCues = emptyList()
+            _uiState.update {
+                it.copy(selectedSubtitleLang = null, currentSubtitleText = null)
+            }
+            return
+        }
+
+        _uiState.update { it.copy(selectedSubtitleLang = languageCode, currentSubtitleText = null) }
+        subtitleJob = scope.launch {
+            val offlineCues = database.getSavedSubtitleCues(item.id, languageCode)
+            val cues = if (offlineCues.isNotEmpty()) {
+                offlineCues
+            } else {
+                val track = _uiState.value.availableSubtitles
+                    .firstOrNull { it.languageCode == languageCode }
+                    ?: return@launch
+                innertubeClient.fetchSubtitleCues(track)
+            }
+            if (_uiState.value.currentItem?.id == item.id && _uiState.value.selectedSubtitleLang == languageCode) {
+                activeSubtitleCues = cues
+                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                _uiState.update {
+                    it.copy(currentSubtitleText = SubtitleParser.findActiveCueText(cues, pos))
+                }
+            }
+        }
+    }
+
+    private fun startLyricsFetch(item: MediaItem, forceRefresh: Boolean = false) {
+        lyricsJob?.cancel()
+        _uiState.update {
+            if (it.currentItem?.id == item.id) it.copy(isLoadingLyrics = true) else it
+        }
+        lyricsJob = scope.launch {
+            val settings = settingsRepository.current()
+            val fetched = runCatching {
+                lyricsRepository.getLyrics(
+                    item = item,
+                    language = settings.language,
+                    cookieHeader = settings.googleCookieHeader,
+                    forceRefresh = forceRefresh,
+                    musixmatchApiKey = settings.musixmatchApiKey
+                )
+            }.getOrNull()
+            _uiState.update { cur ->
+                if (cur.currentItem?.id == item.id) {
+                    cur.copy(lyrics = fetched, isLoadingLyrics = false)
+                } else {
+                    cur
+                }
+            }
+        }
+    }
+
+    private fun applyHlsTrackConstraints(
+        mode: PlaybackMode,
+        requestedHeight: Int?,
+        defaultPref: String,
+        requestedAudioLang: String?
+    ) {
+        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+        if (mode == PlaybackMode.AUDIO) {
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+            builder.clearVideoSizeConstraints()
+        } else {
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+            val targetHeight = requestedHeight ?: defaultPref.toIntOrNull()
+            if (targetHeight != null) {
+                builder.setMaxVideoSize(Int.MAX_VALUE, targetHeight)
+            } else if (defaultPref == "best") {
+                builder.setMaxVideoSize(Int.MAX_VALUE, 1080)
+            } else {
+                builder.clearVideoSizeConstraints()
+            }
+        }
+        builder.setPreferredAudioLanguage(requestedAudioLang)
+        exoPlayer.trackSelectionParameters = builder.build()
+    }
+
+    private suspend fun loadOnlineAndPlay(
+        item: MediaItem,
+        mode: PlaybackMode,
+        startPositionMs: Long,
+        autoPlay: Boolean,
+        requestedHeight: Int?,
+        requestedAudioLang: String?,
+        forceRefresh: Boolean = false,
+        useFallbackClients: Boolean = false,
+        preferProgressiveFallback: Boolean = false,
+        forceYtDlp: Boolean = false,
+        expectedPlayToken: Long = playGeneration.get()
+    ) {
+        if (expectedPlayToken != playGeneration.get()) return
+        val settings = settingsRepository.current()
+        val cookieFile = settingsRepository.getActiveCookieFileOrNull(settings.googleCookieHeader)
+
+        val latestItem = _uiState.value.currentItem?.takeIf { it.id == item.id } ?: item
+        val cpAudioId = latestItem.counterpartAudioId ?: item.counterpartAudioId
+        val cpVideoId = latestItem.counterpartVideoId ?: item.counterpartVideoId
+
+        val targetId = when (mode) {
+            PlaybackMode.AUDIO -> cpAudioId ?: latestItem.id
+            PlaybackMode.VIDEO -> cpVideoId ?: latestItem.id
+        }
+        val targetUrl = MediaItem.buildWatchUrl(targetId, latestItem.contentMode)
+
+        val info = when {
+            !forceRefresh && !useFallbackClients && !forceYtDlp && mode == PlaybackMode.AUDIO && cachedAudioInfo?.id == targetId -> cachedAudioInfo!!
+            !forceRefresh && !useFallbackClients && !forceYtDlp && mode == PlaybackMode.VIDEO && cachedVideoInfo?.id == targetId -> cachedVideoInfo!!
+            !forceYtDlp && !useFallbackClients -> {
+                innertubeClient.fetchPlayerStreamsFast(
+                    videoId = targetId,
+                    language = settings.language,
+                    contentMode = latestItem.contentMode,
+                    forceRefresh = forceRefresh
+                ) ?: ytDlpEngine.resolveMediaInfo(
+                    url = targetUrl,
+                    cookieFile = cookieFile,
+                    forceRefresh = forceRefresh,
+                    useFallbackClients = useFallbackClients
+                )
+            }
+            else -> ytDlpEngine.resolveMediaInfo(
+                url = targetUrl,
+                cookieFile = cookieFile,
+                forceRefresh = forceRefresh,
+                useFallbackClients = useFallbackClients
+            )
+        }.also { resolved ->
+            if (mode == PlaybackMode.AUDIO) cachedAudioInfo = resolved else cachedVideoInfo = resolved
+        }
+
+        val freshStateItem = _uiState.value.currentItem?.takeIf { it.id == item.id } ?: latestItem
+        val updatedItem = freshStateItem.copy(
+            title = if (freshStateItem.title.isBlank() || freshStateItem.title == freshStateItem.id) info.title.ifBlank { freshStateItem.title } else freshStateItem.title,
+            author = freshStateItem.author.ifBlank { info.author },
+            album = freshStateItem.album ?: info.album,
+            durationSeconds = freshStateItem.durationSeconds ?: info.durationSeconds,
+            thumbnailUrl = pickHigherResThumb(freshStateItem.thumbnailUrl, info.thumbnailUrl, freshStateItem.id),
+            counterpartAudioId = freshStateItem.counterpartAudioId ?: cpAudioId,
+            counterpartVideoId = freshStateItem.counterpartVideoId ?: cpVideoId
+        )
+
+        val pickedAudio = pickAudioStream(
+            options = info.audioOptions,
+            qualityPref = settings.previewAudioQuality,
+            requestedLanguage = requestedAudioLang
+        )
+
+        val displayThumb = computeDisplayThumbnail(updatedItem, mode)
+        val metadata = buildMediaMetadata(updatedItem, displayThumb)
+
+        // If item originally lacked real title/author (pasted link), now fetch lyrics with resolved title/author
+        if (!updatedItem.isPlaylist && _uiState.value.lyrics == null &&
+            (freshStateItem.title.isBlank() || freshStateItem.title == freshStateItem.id)
+        ) {
+            startLyricsFetch(updatedItem)
+        }
+
+        if (expectedPlayToken != playGeneration.get()) return
+        val infoDurMs = (info.durationSeconds ?: 0L) * 1000L
+        val safeStartPositionMs = if (infoDurMs > 2500L && startPositionMs >= infoDurMs - 1500L) {
+            (infoDurMs - 2000L).coerceAtLeast(0L)
+        } else {
+            startPositionMs.coerceAtLeast(0L)
+        }
+
+        val useFastHls = !forceYtDlp && !info.hlsManifestUrl.isNullOrBlank()
+        if (useFastHls) {
+            val hlsUrl = info.hlsManifestUrl!!
+            logger.info(
+                "PlayerController",
+                "Playing HLS $mode id=$targetId height=${requestedHeight ?: settings.previewVideoQuality} subs=${info.subtitleTracks.size}"
+            )
+            val source = buildHttpMediaSource(hlsUrl, "m3u8_native", info.hlsHeaders, metadata)
+            withContext(Dispatchers.Main.immediate) {
+                if (expectedPlayToken != playGeneration.get()) return@withContext
+                applyHlsTrackConstraints(
+                    mode = mode,
+                    requestedHeight = requestedHeight,
+                    defaultPref = settings.previewVideoQuality,
+                    requestedAudioLang = requestedAudioLang
+                )
+                exoPlayer.setMediaSource(source, safeStartPositionMs)
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = autoPlay
+            }
+        } else if (mode == PlaybackMode.AUDIO) {
+            val audioOpt = pickedAudio ?: info.progressiveVideoOptions.firstOrNull()?.let {
+                AudioStreamOption(
+                    id = it.id,
+                    abrKbps = null,
+                    codec = it.codec,
+                    ext = it.ext,
+                    protocol = it.protocol,
+                    label = it.label,
+                    url = it.url,
+                    headers = it.headers
+                )
+            } ?: throw IllegalStateException("No audio stream available")
+
+            logger.info(
+                "PlayerController",
+                "Playing AUDIO id=${audioOpt.id} protocol=${audioOpt.protocol} ext=${audioOpt.ext} abr=${audioOpt.abrKbps}"
+            )
+            val source = buildHttpMediaSource(audioOpt.url, audioOpt.protocol, audioOpt.headers, metadata)
+            withContext(Dispatchers.Main.immediate) {
+                if (expectedPlayToken != playGeneration.get()) return@withContext
+                applyHlsTrackConstraints(PlaybackMode.VIDEO, null, "best", null)
+                exoPlayer.setMediaSource(source, safeStartPositionMs)
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = autoPlay
+            }
+        } else {
+            val pickedVideo = pickVideoStream(
+                videoOnly = info.videoOptions,
+                progressive = info.progressiveVideoOptions,
+                requestedHeight = requestedHeight,
+                defaultPref = settings.previewVideoQuality,
+                preferProgressive = preferProgressiveFallback
+            ) ?: throw IllegalStateException("No video stream available")
+
+            logger.info(
+                "PlayerController",
+                "Playing VIDEO id=${pickedVideo.id} protocol=${pickedVideo.protocol} ext=${pickedVideo.ext} height=${pickedVideo.height} hasAudio=${pickedVideo.hasAudio} audioId=${pickedAudio?.id}"
+            )
+            val mediaSource: MediaSource = if (!pickedVideo.hasAudio && pickedAudio != null) {
+                val videoSrc = buildHttpMediaSource(pickedVideo.url, pickedVideo.protocol, pickedVideo.headers, metadata)
+                val audioSrc = buildHttpMediaSource(pickedAudio.url, pickedAudio.protocol, pickedAudio.headers, metadata)
+                MergingMediaSource(videoSrc, audioSrc)
+            } else {
+                buildHttpMediaSource(pickedVideo.url, pickedVideo.protocol, pickedVideo.headers, metadata)
+            }
+
+            withContext(Dispatchers.Main.immediate) {
+                if (expectedPlayToken != playGeneration.get()) return@withContext
+                applyHlsTrackConstraints(PlaybackMode.VIDEO, null, "best", null)
+                exoPlayer.setMediaSource(mediaSource, safeStartPositionMs)
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = autoPlay
+            }
+        }
+
+        if (expectedPlayToken != playGeneration.get()) return
+
+        val qualities = info.distinctVideoQualities()
+        val activeHeight = requestedHeight
+            ?: settings.previewVideoQuality.toIntOrNull()
+            ?: qualities.firstOrNull { it.height <= 1080 }?.height
+            ?: qualities.firstOrNull()?.height
+
+        _uiState.update { cur ->
+            // Critical guard: never overwrite UI state if the user/queue moved to another track
+            if (expectedPlayToken != playGeneration.get() || cur.currentItem?.id != item.id) {
+                return@update cur
+            }
+            val keepSubLang = cur.selectedSubtitleLang?.takeIf { sel ->
+                info.subtitleTracks.any { it.languageCode == sel }
+            }
+            if (keepSubLang == null && cur.selectedSubtitleLang != null) {
+                activeSubtitleCues = emptyList()
+            }
+            // Merge with latest cur.currentItem so concurrent counterpartJob results are never overwritten
+            val latestCur = cur.currentItem
+            val mergedItem = latestCur.copy(
+                title = if (latestCur.title.isBlank() || latestCur.title == latestCur.id) updatedItem.title else latestCur.title,
+                author = latestCur.author.ifBlank { updatedItem.author },
+                album = latestCur.album ?: updatedItem.album,
+                durationSeconds = latestCur.durationSeconds ?: updatedItem.durationSeconds,
+                thumbnailUrl = pickHigherResThumb(latestCur.thumbnailUrl, info.thumbnailUrl, latestCur.id),
+                counterpartAudioId = latestCur.counterpartAudioId ?: updatedItem.counterpartAudioId,
+                counterpartAudioThumbnailUrl = latestCur.counterpartAudioThumbnailUrl ?: updatedItem.counterpartAudioThumbnailUrl,
+                counterpartVideoId = latestCur.counterpartVideoId ?: updatedItem.counterpartVideoId,
+                counterpartVideoThumbnailUrl = latestCur.counterpartVideoThumbnailUrl ?: updatedItem.counterpartVideoThumbnailUrl
+            )
+            val mergedThumb = computeDisplayThumbnail(mergedItem, cur.playbackMode)
+            cur.copy(
+                currentItem = mergedItem,
+                resolvedInfo = info,
+                isOffline = false,
+                isLoadingStream = false,
+                durationMs = (info.durationSeconds ?: mergedItem.durationSeconds ?: 0L) * 1000L,
+                availableVideoQualities = qualities,
+                selectedVideoHeight = activeHeight,
+                availableAudioTracks = info.audioTracks,
+                selectedAudioLanguage = pickedAudio?.language ?: requestedAudioLang,
+                availableSubtitles = info.subtitleTracks,
+                selectedSubtitleLang = keepSubLang,
+                currentSubtitleText = if (keepSubLang != null) cur.currentSubtitleText else null,
+                displayThumbnailUrl = mergedThumb,
+                errorMessage = null
+            )
+        }
+    }
+
+    private fun prepareLocalUri(
+        item: MediaItem,
+        uri: Uri,
+        startPositionMs: Long,
+        autoPlay: Boolean,
+        displayThumb: String = computeDisplayThumbnail(item, _uiState.value.playbackMode)
+    ) {
+        applyHlsTrackConstraints(PlaybackMode.VIDEO, null, "best", null)
+        val metadata = buildMediaMetadata(item, displayThumb)
+        val mediaItem = Media3Item.Builder()
+            .setUri(uri)
+            .setMediaMetadata(metadata)
+            .build()
+        val factory = DefaultDataSource.Factory(context)
+        val source = ProgressiveMediaSource.Factory(factory).createMediaSource(mediaItem)
+        exoPlayer.setMediaSource(source, startPositionMs)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = autoPlay
+
+        scope.launch {
+            val savedSubs = database.getSavedSubtitleTracks(item.id)
+            if (savedSubs.isNotEmpty()) {
+                _uiState.update { cur ->
+                    if (cur.currentItem?.id == item.id) cur.copy(availableSubtitles = savedSubs) else cur
+                }
+            }
+        }
+    }
+
+    private fun pickHigherResThumb(currentThumb: String, infoThumb: String, videoId: String): String {
+        val normCurrent = CounterpartMatcher.normalizeHighResThumbnail(currentThumb, "")
+        val normInfo = CounterpartMatcher.normalizeHighResThumbnail(infoThumb, videoId)
+        val lowerCurrent = normCurrent.lowercase()
+        // Never overwrite Google square album art with standard 16:9 YouTube thumbnails
+        if ("googleusercontent.com" in lowerCurrent || "ggpht.com" in lowerCurrent) {
+            return normCurrent
+        }
+        return normCurrent.ifBlank { normInfo }
+    }
+
+    private fun computeDisplayThumbnail(item: MediaItem, mode: PlaybackMode): String {
+        return when (mode) {
+            PlaybackMode.AUDIO -> {
+                val art = item.counterpartAudioThumbnailUrl?.takeIf { it.isNotBlank() }
+                    ?: item.thumbnailUrl
+                CounterpartMatcher.normalizeHighResThumbnail(art, item.counterpartAudioId ?: item.id)
+            }
+            PlaybackMode.VIDEO -> {
+                val art = item.counterpartVideoThumbnailUrl?.takeIf { it.isNotBlank() }
+                    ?: item.thumbnailUrl
+                CounterpartMatcher.normalizeHighResThumbnail(art, item.counterpartVideoId ?: item.id)
+            }
+        }
+    }
+
+    private fun buildHttpMediaSource(
+        url: String,
+        protocol: String,
+        headers: Map<String, String>,
+        metadata: MediaMetadata
+    ): MediaSource {
+        val safeHeaders = headers.filterKeys { key ->
+            key.lowercase() !in IGNORED_HTTP_HEADERS
+        }
+        val httpFactory = OkHttpDataSource.Factory(okHttpClient).apply {
+            if (safeHeaders.isNotEmpty()) {
+                setDefaultRequestProperties(safeHeaders)
+            }
+        }
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
+        val mediaItem = Media3Item.Builder()
+            .setUri(url)
+            .setMediaMetadata(metadata)
+            .build()
+        val isHlsStream = protocol.contains("m3u8", ignoreCase = true) ||
+            url.contains(".m3u8", ignoreCase = true) ||
+            url.contains("hls_playlist", ignoreCase = true)
+        return if (isHlsStream) {
+            HlsMediaSource.Factory(dataSourceFactory)
+                .setAllowChunklessPreparation(true)
+                .createMediaSource(mediaItem)
+        } else {
+            ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
+        }
+    }
+
+    private fun buildMediaMetadata(
+        item: MediaItem,
+        displayThumb: String = item.thumbnailUrl
+    ): MediaMetadata {
+        return MediaMetadata.Builder()
+            .setTitle(item.title)
+            .setArtist(item.author)
+            .setAlbumTitle(item.album)
+            .setArtworkUri(displayThumb.takeIf { it.isNotBlank() }?.let(Uri::parse))
+            .build()
+    }
+
+    private fun pickVideoStream(
+        videoOnly: List<VideoStreamOption>,
+        progressive: List<VideoStreamOption>,
+        requestedHeight: Int?,
+        defaultPref: String,
+        preferProgressive: Boolean = false
+    ): VideoStreamOption? {
+        val targetHeight = requestedHeight ?: defaultPref.toIntOrNull()
+        val allCombined = (videoOnly + progressive).filter { it.height > 0 }
+        if (allCombined.isEmpty()) return progressive.firstOrNull() ?: videoOnly.firstOrNull()
+
+        if (preferProgressive) {
+            val progDirect = progressive.filter { it.height > 0 && it.isDirectHttp }
+            if (progDirect.isNotEmpty()) {
+                return progDirect.maxByOrNull { it.height }
+            }
+            val hlsFallback = allCombined.filter { it.isHls }
+            if (hlsFallback.isNotEmpty()) {
+                return hlsFallback.firstOrNull { it.height <= (targetHeight ?: 1080) }
+                    ?: hlsFallback.first()
+            }
+        }
+
+        val directCombined = allCombined.filter { it.isDirectHttp }
+        val pool = directCombined.ifEmpty { allCombined }
+
+        if (targetHeight != null) {
+            val matching = pool
+                .filter { it.height <= targetHeight }
+                .sortedWith(
+                    compareByDescending<VideoStreamOption> { it.isDirectHttp }
+                        .thenByDescending { it.height }
+                        .thenBy { it.hasAudio }
+                        .thenByDescending { it.fps ?: 0 }
+                )
+            if (matching.isNotEmpty()) return matching.first()
+        }
+
+        // Default "best": cap at 1080p for smooth mobile playback unless user specifically picked 4K/2K
+        val bestPool = if (requestedHeight == null && defaultPref == "best") {
+            pool.filter { it.height <= 1080 }.ifEmpty { pool }
+        } else {
+            pool
+        }
+        return bestPool.maxWithOrNull(
+            compareBy<VideoStreamOption> { it.isDirectHttp }
+                .thenBy { it.height }
+                .thenBy { it.fps ?: 0 }
+        )
+    }
+
+    private fun pickAudioStream(
+        options: List<AudioStreamOption>,
+        qualityPref: String,
+        requestedLanguage: String?
+    ): AudioStreamOption? {
+        if (options.isEmpty()) return null
+        val directPool = options.filter { it.isDirectHttp }.ifEmpty { options }
+        val langPool = if (!requestedLanguage.isNullOrBlank()) {
+            directPool.filter {
+                it.language.equals(requestedLanguage, ignoreCase = true) ||
+                    it.language?.startsWith(requestedLanguage, ignoreCase = true) == true
+            }.ifEmpty { directPool }
+        } else {
+            val defaultLang = directPool.filter { it.isDefaultAudio }
+            defaultLang.ifEmpty { directPool }
+        }
+        val sorted = langPool.sortedByDescending { it.abrKbps ?: 0 }
+        return when (qualityPref.lowercase()) {
+            "low" -> sorted.lastOrNull()
+            "medium" -> sorted[sorted.size / 2]
+            else -> sorted.firstOrNull()
+        }
+    }
+
+    companion object {
+        private val IGNORED_HTTP_HEADERS = setOf(
+            "host",
+            "range",
+            "connection",
+            "accept-encoding",
+            "content-length",
+            "transfer-encoding"
+        )
+    }
+
+    private fun startSponsorBlockFetch(videoId: String) {
+        sponsorJob = scope.launch {
+            val settings = settingsRepository.current()
+            if (!settings.sponsorBlockEnabled) {
+                _uiState.update { it.copy(sponsorSegments = emptyList()) }
+                return@launch
+            }
+            val segments = sponsorBlockClient.fetchSkipSegments(videoId, settings.sponsorBlockCategories)
+            _uiState.update { it.copy(sponsorSegments = segments) }
+        }
+    }
+
+    private fun checkSponsorBlockAutoSkip(positionMs: Long) {
+        val state = _uiState.value
+        if (!state.isPlaying || state.sponsorSegments.isEmpty()) return
+        val posSec = positionMs / 1000.0
+        val hit = state.sponsorSegments.firstOrNull { seg ->
+            seg.enabled &&
+                seg.id !in skippedSegmentIds &&
+                seg.id !in suppressedSegmentIds &&
+                posSec >= seg.startSec &&
+                posSec < (seg.endSec - 0.35)
+        } ?: return
+
+        skippedSegmentIds.add(hit.id)
+        val targetMs = (hit.endSec * 1000.0).toLong()
+        exoPlayer.seekTo(targetMs)
+        _uiState.update {
+            it.copy(
+                lastSkippedSponsor = SkippedSponsorNotice(
+                    segmentId = hit.id,
+                    category = hit.category,
+                    previousPositionMs = positionMs
+                )
+            )
+        }
+    }
+
+    fun undoLastSponsorSkip() {
+        val notice = _uiState.value.lastSkippedSponsor ?: return
+        suppressedSegmentIds.add(notice.segmentId)
+        exoPlayer.seekTo(notice.previousPositionMs)
+        _uiState.update { it.copy(lastSkippedSponsor = null) }
+    }
+
+    fun togglePlayPause() {
+        if (exoPlayer.isPlaying) {
+            exoPlayer.pause()
+        } else {
+            if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                exoPlayer.seekTo(0L)
+            }
+            exoPlayer.play()
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        val clamped = positionMs.coerceAtLeast(0L)
+        exoPlayer.seekTo(clamped)
+        _uiState.update { it.copy(positionMs = clamped) }
+        persistCurrentSessionNow(positionOverrideMs = clamped)
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.25f, 2.5f)
+        exoPlayer.setPlaybackSpeed(clamped)
+        _uiState.update { it.copy(playbackSpeed = clamped) }
+    }
+
+    fun toggleShuffle() {
+        _uiState.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
+    }
+
+    fun cycleRepeatMode() {
+        val next = when (_uiState.value.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+        exoPlayer.repeatMode = next
+        _uiState.update { it.copy(repeatMode = next) }
+    }
+
+    fun skipNext() {
+        val state = _uiState.value
+        if (state.queue.isEmpty()) return
+        val nextIdx = if (state.shuffleEnabled && state.queue.size > 1) {
+            val candidates = state.queue.indices.filter { it != state.queueIndex }
+            candidates.random()
+        } else {
+            val candidate = state.queueIndex + 1
+            if (candidate < state.queue.size) candidate
+            else if (state.repeatMode == Player.REPEAT_MODE_ALL) 0
+            else return
+        }
+        playItem(state.queue[nextIdx], preferredMode = state.playbackMode, queue = state.queue, startIndex = nextIdx)
+    }
+
+    fun skipPrevious() {
+        val state = _uiState.value
+        if (exoPlayer.currentPosition > 3500L || state.queue.isEmpty()) {
+            seekTo(0L)
+            return
+        }
+        val prevIdx = (state.queueIndex - 1).coerceAtLeast(0)
+        if (prevIdx == state.queueIndex) {
+            seekTo(0L)
+        } else {
+            playItem(state.queue[prevIdx], preferredMode = state.playbackMode, queue = state.queue, startIndex = prevIdx)
+        }
+    }
+
+    private fun handlePlaybackEnded() {
+        val state = _uiState.value
+        if (state.repeatMode == Player.REPEAT_MODE_ONE) {
+            exoPlayer.seekTo(0L)
+            exoPlayer.play()
+            return
+        }
+        val hasNext = state.queueIndex + 1 < state.queue.size || state.repeatMode == Player.REPEAT_MODE_ALL || state.shuffleEnabled
+        if (hasNext && state.queue.size > 1) {
+            skipNext()
+        }
+    }
+
+    fun stopAndClear() {
+        playGeneration.incrementAndGet()
+        loadJob?.cancel()
+        sponsorJob?.cancel()
+        counterpartJob?.cancel()
+        lyricsJob?.cancel()
+        lyricsCandidatesJob?.cancel()
+        likeStatusJob?.cancel()
+        subtitleJob?.cancel()
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+        _uiState.value = PlayerUiState()
+        scope.launch(Dispatchers.IO) {
+            runCatching { settingsRepository.saveLastPlaybackSession(null) }
+        }
+    }
+}

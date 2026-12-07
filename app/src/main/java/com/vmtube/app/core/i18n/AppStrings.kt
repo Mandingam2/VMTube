@@ -1,0 +1,911 @@
+package com.vmtube.app.core.i18n
+
+import androidx.compose.runtime.staticCompositionLocalOf
+import com.vmtube.app.core.model.SponsorBlockCategory
+
+interface AppStrings {
+    val appName: String
+    val navHome: String
+    val navSearch: String
+    val navLibrary: String
+    val navSettings: String
+
+    val modeYouTube: String
+    val modeYouTubeMusic: String
+    val homeRecommendedTitle: String
+    val homeRecommendedSubYouTube: String
+    val homeRecommendedSubMusic: String
+    val homeSignedInBanner: String
+    val homeLocalBanner: String
+    val homeEmptyTitle: String
+    val homeEmptyBody: String
+    val retryBtn: String
+    val refreshBtn: String
+
+    val searchHint: String
+    val pasteLinkBtn: String
+    val clearBtn: String
+    val searchBtn: String
+    val recentSearchesTitle: String
+    val detectedVideoChip: String
+    val detectedPlaylistChip: String
+    val detectedMixChip: String
+    val openLinkDirectlyBtn: String
+    val inspectDownloadBtn: String
+    val searchEmptyTitle: String
+    val searchEmptySub: String
+    val noResultsTitle: String
+    val searchFilterAll: String
+    val searchFilterSongs: String
+    val searchFilterVideos: String
+    val badgeMusicSong: String
+    val badgeMusicVideo: String
+
+    val playlistMixBadge: String
+    val playlistBadge: String
+    val localPlaylistBadge: String
+    val trackCountFormat: (Int) -> String
+    val playAllBtn: String
+    val shufflePlayBtn: String
+    val selectAllBtn: String
+    val deselectAllBtn: String
+    val downloadSelectedBtn: (Int) -> String
+    val renamePlaylistBtn: String
+    val deletePlaylistBtn: String
+
+    val libraryDownloadsTab: String
+    val libraryQueueTab: String
+    val libraryHistoryTab: String
+    val libraryPlaylistsTab: String
+    val downloadsEmptyTitle: String
+    val downloadsEmptySub: String
+    val badgeAudioAndVideo: String
+    val badgeVideoOnly: String
+    val badgeAudioOnly: String
+    val playVideoBtn: String
+    val playAudioBtn: String
+    val downloadMissingAudio: String
+    val downloadMissingVideo: String
+    val deleteFilesBtn: String
+    val deleteConfirmTitle: String
+    val deleteConfirmBody: String
+
+    val queueEmptyTitle: String
+    val queueEmptySub: String
+    val queueClearFinishedBtn: String
+    val statusQueued: String
+    val statusDownloading: String
+    val statusProcessing: String
+    val statusDone: String
+    val statusError: String
+    val statusCancelled: String
+    val cancelBtn: String
+    val retryDownloadBtn: String
+
+    val historyLocalTab: String
+    val historyGoogleTab: String
+    val historyEmptyTitle: String
+    val historyEmptySub: String
+    val clearHistoryBtn: String
+    val playlistsLocalHeader: String
+    val playlistsGoogleHeader: String
+    val googleLibraryEmptyHint: String
+    val likedVideosTitle: String
+    val watchLaterTitle: String
+    val likedMusicTitle: String
+    val newPlaylistBtn: String
+    val playlistNameHint: String
+    val createBtn: String
+    val saveBtn: String
+    val addToPlaylistTitle: String
+    val addedToPlaylistMsg: (String) -> String
+
+    val playerAudioMode: String
+    val playerVideoMode: String
+    val playerOfflineBadge: String
+    val playerOnlineBadge: String
+    val playerLoadingStream: String
+    val playerSearchingCounterpart: String
+    val playerSwitchingMode: String
+    val playerNoDualOfflineHint: String
+    val playerQualityBtn: String
+    val playerAudioTrackBtn: String
+    val playerSpeedBtn: String
+    val playerQueueBtn: String
+    val playerDownloadBtn: String
+    val playerSponsorSkippedMsg: (String) -> String
+    val playerUndoSkipBtn: String
+    val playerSelectQualityTitle: String
+    val playerSelectAudioTrackTitle: String
+    val playerSelectSpeedTitle: String
+    val playerUpNextTitle: String
+    val playerLyricsBtn: String
+    val lyricsLoading: String
+    val lyricsUnavailable: String
+    val lyricsRomajiToggle: String
+    val lyricsSaveOffline: String
+    val lyricsSavedOffline: String
+    val lyricsDeleteOffline: String
+    val lyricsDeleteConfirmTitle: String
+    val lyricsDeleteConfirmBody: String
+    val lyricsSyncSyllable: String
+    val lyricsSyncWord: String
+    val lyricsSyncLine: String
+    val lyricsSyncPlain: String
+    val lyricsSelectSourceTitle: String
+    val lyricsSearchHint: String
+    val lyricsSearchingAll: String
+    val lyricsNoCandidates: String
+    val lyricsChooseSourceBtn: String
+    val likeBtn: String
+    val dislikeBtn: String
+    val likedAddedToast: String
+    val likedRemovedToast: String
+    val dislikedToast: String
+    val signInToRateToast: String
+    val playlistTabLocal: String
+    val playlistTabYouTube: String
+    val playlistTabYtMusic: String
+    val signInToUseRemotePlaylists: String
+    val noRemotePlaylistsHint: String
+    val playlistAddFailedToast: String
+    val playNextBtn: String
+    val addToQueueBtn: String
+    val addedToQueueNextToast: String
+    val addedToQueueEndToast: String
+    val playlistAddedToQueueToast: (Int) -> String
+    val shareLinkBtn: String
+    val swipeToQueueLabel: String
+    val pipBtnDesc: String
+    val playerLockScreenDesc: String
+    val playerScreenLocked: String
+    val playerUnlockScreen: String
+    val playerSpeed2xBadge: String
+    val playerZoomFill: String
+    val playerZoomFit: String
+    val playerBrightnessLabel: String
+    val playerVolumeLabel: String
+    val queueLockedLabel: String
+    val queueUnlockedLabel: String
+    val queueLockedHint: String
+    val queueUnlockedHint: String
+    val queueMoveUpDesc: String
+    val queueMoveDownDesc: String
+    val queueRemoveItemDesc: String
+    val googleSessionExpiredHint: String
+    val playerSubtitlesBtn: String
+    val subtitlesOff: String
+    val subtitlesAutoSuffix: String
+    val subtitlesNoneAvailable: String
+
+    val downloadSheetTitle: String
+    val downloadSheetBatchTitle: (Int) -> String
+    val downloadModeVideo: String
+    val downloadModeAudio: String
+    val downloadModeBoth: String
+    val videoSettingsHeader: String
+    val audioSettingsHeader: String
+    val resolutionLabel: String
+    val containerLabel: String
+    val audioFormatLabel: String
+    val audioBitrateLabel: String
+    val losslessLabel: String
+    val embedMetadataLabel: String
+    val embedThumbnailLabel: String
+    val embedSubsLabel: String
+    val downloadLyricsLabel: String
+    val audioTrackLanguageLabel: String
+    val audioTrackAuto: String
+    val customFileNameLabel: String
+    val sponsorBlockCutDownloadLabel: String
+    val downloadLocationLabel: String
+    val chooseFolderBtn: String
+    val dontAskLocationAgain: String
+    val dontAskFormatQualityAgain: String
+    val startDownloadBtn: String
+    val startBothDownloadsBtn: String
+    val downloadQueuedToast: String
+
+    val settingsTitle: String
+    val settingsGoogleSection: String
+    val googleSignedInAs: (String) -> String
+    val googleLocalModeTitle: String
+    val googleLocalModeDesc: String
+    val googleSignInBtn: String
+    val googleSignOutBtn: String
+    val googleSyncNowBtn: String
+    val googleLoginTitle: String
+    val googleLoginHint: String
+    val googleLoginDoneBtn: String
+
+    val settingsDownloadLocationSection: String
+    val currentFolderLabel: String
+    val askLocationEveryTime: String
+    val askFormatQualityEveryTime: String
+    val defaultDownloadPrefsTitle: String
+    val defaultDownloadModeLabel: String
+
+    val settingsAppearanceSection: String
+    val languageLabel: String
+    val languageFr: String
+    val languageEn: String
+    val themeLabel: String
+    val themeSystem: String
+    val themeDark: String
+    val themeLight: String
+    val dynamicColorLabel: String
+
+    val settingsEngineSection: String
+    val maxConcurrentDownloadsLabel: String
+    val concurrentFragmentsLabel: String
+    val concurrentFragmentsHint: String
+    val previewVideoQualityLabel: String
+    val previewAudioQualityLabel: String
+    val qualityBest: String
+    val qualityMedium: String
+    val qualityLow: String
+
+    val settingsSponsorBlockSection: String
+    val sponsorBlockEnableLabel: String
+    val sponsorBlockAccurateCutLabel: String
+    val sponsorBlockCategoriesLabel: String
+
+    val settingsLyricsSection: String
+    val musixmatchApiKeyLabel: String
+    val musixmatchApiKeyHint: String
+    val musixmatchApiKeyDesc: String
+    val musixmatchApiKeySaved: String
+
+    val settingsUpdatesSection: String
+    val currentVersionLabel: String
+    val autoCheckUpdatesLabel: String
+    val updateSourceUrlLabel: String
+    val updateSourceUrlHint: String
+    val updateSourceSavedToast: String
+    val updateSourceDesc: String
+    val checkUpdatesNowBtn: String
+    val checkingUpdatesMsg: String
+    val appUpToDateMsg: String
+    val updateAvailableTitle: String
+    val updateAvailableBanner: (String) -> String
+    val updateChangelogHeader: String
+    val updateNoChangelog: String
+    val updateDownloadInstallBtn: String
+    val updateInstallNowBtn: String
+    val updateDownloadingMsg: String
+    val updateVerifyingMsg: String
+    val updateLaterBtn: String
+    val updateIgnoreVersionBtn: String
+    val updateOpenReleasePageBtn: String
+    val updateInstallPermissionHint: String
+
+    val settingsMaintenanceSection: String
+    val ytdlpStatusLabel: String
+    val ffmpegStatusLabel: String
+    val statusReady: String
+    val statusInitializing: String
+    val statusUnavailable: String
+    val updateYtdlpBtn: String
+    val updatingYtdlpMsg: String
+    val viewLogsBtn: String
+
+    val logsTitle: String
+    val logsAppTab: String
+    val logsCrashTab: String
+    val logsEmpty: String
+    val copyBtn: String
+    val copiedToast: String
+
+    fun sponsorCategoryLabel(category: SponsorBlockCategory): String
+}
+
+object FrStrings : AppStrings {
+    override val appName = "VMTube"
+    override val navHome = "Accueil"
+    override val navSearch = "Recherche"
+    override val navLibrary = "Bibliothèque"
+    override val navSettings = "Paramètres"
+
+    override val modeYouTube = "YouTube"
+    override val modeYouTubeMusic = "YT Music"
+    override val homeRecommendedTitle = "Recommandés pour vous"
+    override val homeRecommendedSubYouTube = "Tendances et suggestions vidéo"
+    override val homeRecommendedSubMusic = "Titres, clips et mix musicaux"
+    override val homeSignedInBanner = "Synchronisé avec votre compte Google"
+    override val homeLocalBanner = "Mode local • Connectez Google pour vos recommandations"
+    override val homeEmptyTitle = "Impossible de charger le flux"
+    override val homeEmptyBody = "Vérifiez votre connexion Internet puis réessayez."
+    override val retryBtn = "Réessayer"
+    override val refreshBtn = "Actualiser"
+
+    override val searchHint = "Rechercher ou coller un lien (vidéo, playlist, mix)..."
+    override val pasteLinkBtn = "Coller"
+    override val clearBtn = "Effacer"
+    override val searchBtn = "Rechercher"
+    override val recentSearchesTitle = "Recherches récentes"
+    override val detectedVideoChip = "Lien vidéo détecté"
+    override val detectedPlaylistChip = "Lien playlist détecté"
+    override val detectedMixChip = "Lien Mix YouTube détecté"
+    override val openLinkDirectlyBtn = "Ouvrir directement"
+    override val inspectDownloadBtn = "Télécharger"
+    override val searchEmptyTitle = "Recherche YouTube & YT Music"
+    override val searchEmptySub = "Tapez des mots-clés ou collez directement un lien vers une vidéo, une playlist ou un mix."
+    override val noResultsTitle = "Aucun résultat trouvé"
+    override val searchFilterAll = "Tous"
+    override val searchFilterSongs = "Musiques"
+    override val searchFilterVideos = "Vidéos"
+    override val badgeMusicSong = "Musique"
+    override val badgeMusicVideo = "Vidéo"
+
+    override val playlistMixBadge = "Mix YouTube"
+    override val playlistBadge = "Playlist"
+    override val localPlaylistBadge = "Playlist locale"
+    override val trackCountFormat: (Int) -> String = { count -> "$count élément(s)" }
+    override val playAllBtn = "Tout lire"
+    override val shufflePlayBtn = "Aléatoire"
+    override val selectAllBtn = "Tout cocher"
+    override val deselectAllBtn = "Tout décocher"
+    override val downloadSelectedBtn: (Int) -> String = { n -> "Télécharger ($n)" }
+    override val renamePlaylistBtn = "Renommer"
+    override val deletePlaylistBtn = "Supprimer"
+
+    override val libraryDownloadsTab = "Téléchargements"
+    override val libraryQueueTab = "File"
+    override val libraryHistoryTab = "Historique"
+    override val libraryPlaylistsTab = "Playlists"
+    override val downloadsEmptyTitle = "Aucun téléchargement"
+    override val downloadsEmptySub = "Téléchargez des vidéos ou musiques pour les lire hors ligne dans le lecteur intégré."
+    override val badgeAudioAndVideo = "Audio + Vidéo"
+    override val badgeVideoOnly = "Vidéo"
+    override val badgeAudioOnly = "Audio"
+    override val playVideoBtn = "Lire vidéo"
+    override val playAudioBtn = "Lire audio"
+    override val downloadMissingAudio = "+ Télécharger Audio"
+    override val downloadMissingVideo = "+ Télécharger Vidéo"
+    override val deleteFilesBtn = "Supprimer"
+    override val deleteConfirmTitle = "Supprimer ce média ?"
+    override val deleteConfirmBody = "Les fichiers téléchargés associés seront retirés de la bibliothèque et du stockage."
+
+    override val queueEmptyTitle = "File d'attente vide"
+    override val queueEmptySub = "Les téléchargements en cours et terminés apparaîtront ici."
+    override val queueClearFinishedBtn = "Nettoyer terminés"
+    override val statusQueued = "En file"
+    override val statusDownloading = "Téléchargement"
+    override val statusProcessing = "Conversion / Métadonnées"
+    override val statusDone = "Terminé"
+    override val statusError = "Erreur"
+    override val statusCancelled = "Annulé"
+    override val cancelBtn = "Annuler"
+    override val retryDownloadBtn = "Relancer"
+
+    override val historyLocalTab = "Local"
+    override val historyGoogleTab = "Compte Google"
+    override val historyEmptyTitle = "Historique vide"
+    override val historyEmptySub = "Les vidéos et musiques lues dans VMTube seront enregistrées ici."
+    override val clearHistoryBtn = "Vider l'historique"
+    override val playlistsLocalHeader = "Playlists locales"
+    override val playlistsGoogleHeader = "Playlists Google / YouTube"
+    override val googleLibraryEmptyHint = "Aucune playlist synchronisée — appuyez sur Actualiser ou reconnectez votre compte."
+    override val likedVideosTitle = "Vidéos \"J'aime\""
+    override val watchLaterTitle = "À regarder plus tard"
+    override val likedMusicTitle = "Titres \"J'aime\""
+    override val newPlaylistBtn = "Nouvelle playlist"
+    override val playlistNameHint = "Nom de la playlist"
+    override val createBtn = "Créer"
+    override val saveBtn = "Enregistrer"
+    override val addToPlaylistTitle = "Ajouter à une playlist"
+    override val addedToPlaylistMsg: (String) -> String = { name -> "Ajouté à \"$name\"" }
+
+    override val playerAudioMode = "Audio"
+    override val playerVideoMode = "Vidéo"
+    override val playerOfflineBadge = "Hors ligne"
+    override val playerOnlineBadge = "Streaming"
+    override val playerLoadingStream = "Extraction du flux..."
+    override val playerSearchingCounterpart = "Recherche du clip / titre officiel..."
+    override val playerSwitchingMode = "Bascule Audio / Vidéo..."
+    override val playerNoDualOfflineHint = "Téléchargez l'autre version pour basculer hors ligne"
+    override val playerQualityBtn = "Qualité"
+    override val playerAudioTrackBtn = "Piste audio"
+    override val playerSpeedBtn = "Vitesse"
+    override val playerQueueBtn = "File"
+    override val playerDownloadBtn = "Télécharger"
+    override val playerSponsorSkippedMsg: (String) -> String = { cat -> "Segment $cat ignoré" }
+    override val playerUndoSkipBtn = "Annuler le saut"
+    override val playerSelectQualityTitle = "Qualité vidéo"
+    override val playerSelectAudioTrackTitle = "Piste / Langue audio"
+    override val playerSelectSpeedTitle = "Vitesse de lecture"
+    override val playerUpNextTitle = "À suivre"
+    override val playerLyricsBtn = "Paroles"
+    override val lyricsLoading = "Recherche des paroles..."
+    override val lyricsUnavailable = "Aucune parole trouvée"
+    override val lyricsRomajiToggle = "Romaji"
+    override val lyricsSaveOffline = "Enregistrer hors-ligne"
+    override val lyricsSavedOffline = "Paroles hors-ligne"
+    override val lyricsDeleteOffline = "Supprimer les paroles hors-ligne"
+    override val lyricsDeleteConfirmTitle = "Supprimer les paroles hors-ligne ?"
+    override val lyricsDeleteConfirmBody = "Les paroles enregistrées sur l'appareil pour ce titre seront supprimées."
+    override val lyricsSyncSyllable = "Syllabe"
+    override val lyricsSyncWord = "Mot"
+    override val lyricsSyncLine = "Synchronisé"
+    override val lyricsSyncPlain = "Texte"
+    override val lyricsSelectSourceTitle = "Sources de paroles"
+    override val lyricsSearchHint = "Rechercher un titre ou artiste..."
+    override val lyricsSearchingAll = "Recherche dans les bases de paroles..."
+    override val lyricsNoCandidates = "Aucune autre version trouvée"
+    override val lyricsChooseSourceBtn = "Choisir source"
+    override val likeBtn = "J'aime"
+    override val dislikeBtn = "Je n'aime pas"
+    override val likedAddedToast = "Ajouté à vos \"J'aime\""
+    override val likedRemovedToast = "Retiré de vos \"J'aime\""
+    override val dislikedToast = "Marqué \"Je n'aime pas\""
+    override val signInToRateToast = "Connectez votre compte Google pour aimer"
+    override val playlistTabLocal = "Local"
+    override val playlistTabYouTube = "YouTube"
+    override val playlistTabYtMusic = "YT Music"
+    override val signInToUseRemotePlaylists = "Connectez votre compte Google pour accéder à vos playlists YouTube et YT Music."
+    override val noRemotePlaylistsHint = "Aucune playlist modifiable trouvée sur ce compte."
+    override val playlistAddFailedToast = "Impossible d'ajouter à cette playlist"
+    override val playNextBtn = "Lire ensuite"
+    override val addToQueueBtn = "Ajouter à la file d'attente"
+    override val addedToQueueNextToast = "Sera lu ensuite"
+    override val addedToQueueEndToast = "Ajouté à la file d'attente"
+    override val playlistAddedToQueueToast: (Int) -> String = { n -> "$n titres ajoutés à la file" }
+    override val shareLinkBtn = "Partager le lien"
+    override val swipeToQueueLabel = "Lire ensuite"
+    override val pipBtnDesc = "Image dans l'image (PiP)"
+    override val playerLockScreenDesc = "Verrouiller l'écran"
+    override val playerScreenLocked = "Écran verrouillé"
+    override val playerUnlockScreen = "Déverrouiller"
+    override val playerSpeed2xBadge = "2x"
+    override val playerZoomFill = "Rempli"
+    override val playerZoomFit = "Format original"
+    override val playerBrightnessLabel = "Luminosité"
+    override val playerVolumeLabel = "Volume"
+    override val queueLockedLabel = "Verrouillée"
+    override val queueUnlockedLabel = "Déverrouillée"
+    override val queueLockedHint = "Déverrouillez pour réorganiser ou retirer des titres"
+    override val queueUnlockedHint = "Déplacez ou retirez des titres de la file"
+    override val queueMoveUpDesc = "Monter dans la file"
+    override val queueMoveDownDesc = "Descendre dans la file"
+    override val queueRemoveItemDesc = "Retirer de la file"
+    override val googleSessionExpiredHint = "Session Google expirée — reconnectez votre compte dans Paramètres."
+    override val playerSubtitlesBtn = "Sous-titres"
+    override val subtitlesOff = "Désactivés"
+    override val subtitlesAutoSuffix = "(auto)"
+    override val subtitlesNoneAvailable = "Aucun sous-titre disponible"
+
+    override val downloadSheetTitle = "Options de téléchargement"
+    override val downloadSheetBatchTitle: (Int) -> String = { n -> "Téléchargement groupé ($n éléments)" }
+    override val downloadModeVideo = "Vidéo"
+    override val downloadModeAudio = "Audio"
+    override val downloadModeBoth = "Les deux (Audio + Vidéo)"
+    override val videoSettingsHeader = "Paramètres Vidéo"
+    override val audioSettingsHeader = "Paramètres Audio"
+    override val resolutionLabel = "Résolution vidéo"
+    override val containerLabel = "Format conteneur"
+    override val audioFormatLabel = "Format audio"
+    override val audioBitrateLabel = "Qualité / Débit audio"
+    override val losslessLabel = "Sans perte (Lossless)"
+    override val embedMetadataLabel = "Métadonnées (Titre, Artiste, Album, Année)"
+    override val embedThumbnailLabel = "Miniature / Pochette d'album HD"
+    override val embedSubsLabel = "Intégrer les sous-titres (FR/EN)"
+    override val downloadLyricsLabel = "Télécharger les paroles (hors-ligne)"
+    override val audioTrackLanguageLabel = "Langue audio préférée"
+    override val audioTrackAuto = "Par défaut / Automatique"
+    override val customFileNameLabel = "Nom de fichier personnalisé (optionnel)"
+    override val sponsorBlockCutDownloadLabel = "Couper les segments SponsorBlock"
+    override val downloadLocationLabel = "Emplacement d'enregistrement"
+    override val chooseFolderBtn = "Choisir un dossier"
+    override val dontAskLocationAgain = "Ne plus me demander l'emplacement"
+    override val dontAskFormatQualityAgain = "Ne plus me demander le format et la qualité"
+    override val startDownloadBtn = "Lancer le téléchargement"
+    override val startBothDownloadsBtn = "Télécharger Audio + Vidéo"
+    override val downloadQueuedToast = "Ajouté à la file de téléchargement"
+
+    override val settingsTitle = "Paramètres"
+    override val settingsGoogleSection = "Compte Google & Synchronisation"
+    override val googleSignedInAs: (String) -> String = { name -> "Connecté en tant que $name" }
+    override val googleLocalModeTitle = "Mode local actif (non connecté)"
+    override val googleLocalModeDesc = "Connectez votre compte Google pour synchroniser recommandations, historique et playlists YouTube sans gérer de cookies."
+    override val googleSignInBtn = "Se connecter avec Google"
+    override val googleSignOutBtn = "Se déconnecter"
+    override val googleSyncNowBtn = "Synchroniser"
+    override val googleLoginTitle = "Connexion Google"
+    override val googleLoginHint = "Connectez-vous à Google / YouTube puis patientez un instant."
+    override val googleLoginDoneBtn = "Valider"
+
+    override val settingsDownloadLocationSection = "Emplacement, Format & Qualité"
+    override val currentFolderLabel = "Dossier de téléchargement"
+    override val askLocationEveryTime = "Toujours demander l'emplacement"
+    override val askFormatQualityEveryTime = "Toujours demander le format et la qualité"
+    override val defaultDownloadPrefsTitle = "Valeurs par défaut (quand la demande est désactivée)"
+    override val defaultDownloadModeLabel = "Mode par défaut"
+
+    override val settingsAppearanceSection = "Apparence & Langue"
+    override val languageLabel = "Langue de l'interface"
+    override val languageFr = "Français"
+    override val languageEn = "English"
+    override val themeLabel = "Thème"
+    override val themeSystem = "Système"
+    override val themeDark = "Sombre"
+    override val themeLight = "Clair"
+    override val dynamicColorLabel = "Couleurs dynamiques Material You"
+
+    override val settingsEngineSection = "Moteur & Lecture en streaming"
+    override val maxConcurrentDownloadsLabel = "Téléchargements simultanés"
+    override val concurrentFragmentsLabel = "Fragments parallèles"
+    override val concurrentFragmentsHint = "4 recommandé pour éviter les blocages HTTP 429."
+    override val previewVideoQualityLabel = "Qualité vidéo par défaut (lecteur)"
+    override val previewAudioQualityLabel = "Qualité audio par défaut (lecteur)"
+    override val qualityBest = "Meilleure disponible"
+    override val qualityMedium = "Moyenne"
+    override val qualityLow = "Économie de données"
+
+    override val settingsSponsorBlockSection = "SponsorBlock"
+    override val sponsorBlockEnableLabel = "Activer SponsorBlock (lecteur & téléchargements)"
+    override val sponsorBlockAccurateCutLabel = "Coupe précise lors du téléchargement (ré-encodage)"
+    override val sponsorBlockCategoriesLabel = "Catégories à ignorer / couper"
+
+    override val settingsLyricsSection = "Paroles & API Musixmatch"
+    override val musixmatchApiKeyLabel = "Clé API Musixmatch (optionnelle)"
+    override val musixmatchApiKeyHint = "Collez votre clé developer.musixmatch.com"
+    override val musixmatchApiKeyDesc = "Ajoute l'API officielle Musixmatch (RichSync mot-à-mot, LRC et texte) en plus de LyricsPlus, Kugou, NetEase, LRCLIB et YouTube Music."
+    override val musixmatchApiKeySaved = "Clé API Musixmatch enregistrée"
+
+    override val settingsUpdatesSection = "Mises à jour de l'application"
+    override val currentVersionLabel = "Version installée"
+    override val autoCheckUpdatesLabel = "Vérifier automatiquement au lancement"
+    override val updateSourceUrlLabel = "Source des mises à jour"
+    override val updateSourceUrlHint = "https://apt.izzysoft.de/fdroid/repo ou URL GitHub/Codeberg"
+    override val updateSourceSavedToast = "Source de mise à jour enregistrée"
+    override val updateSourceDesc = "Compatible IzzyOnDroid / F-Droid, Codeberg Releases, GitHub Releases (et GitHub Store / Obtainium) ou manifeste JSON."
+    override val checkUpdatesNowBtn = "Vérifier maintenant"
+    override val checkingUpdatesMsg = "Vérification en cours..."
+    override val appUpToDateMsg = "VMTube est à jour"
+    override val updateAvailableTitle = "Mise à jour disponible"
+    override val updateAvailableBanner: (String) -> String = { v -> "Nouvelle version v$v disponible" }
+    override val updateChangelogHeader = "Nouveautés"
+    override val updateNoChangelog = "Aucune note de version fournie."
+    override val updateDownloadInstallBtn = "Télécharger et installer"
+    override val updateInstallNowBtn = "Installer maintenant"
+    override val updateDownloadingMsg = "Téléchargement de l'APK..."
+    override val updateVerifyingMsg = "Vérification de l'intégrité (SHA-256)..."
+    override val updateLaterBtn = "Plus tard"
+    override val updateIgnoreVersionBtn = "Ignorer cette version"
+    override val updateOpenReleasePageBtn = "Page de release"
+    override val updateInstallPermissionHint = "Autorisez « Installer des applications inconnues » pour VMTube dans les paramètres Android, puis appuyez sur Installer."
+
+    override val settingsMaintenanceSection = "Moteur yt-dlp, FFmpeg & Journaux"
+    override val ytdlpStatusLabel = "Moteur yt-dlp"
+    override val ffmpegStatusLabel = "FFmpeg"
+    override val statusReady = "Prêt"
+    override val statusInitializing = "Initialisation..."
+    override val statusUnavailable = "Indisponible"
+    override val updateYtdlpBtn = "Mettre à jour yt-dlp"
+    override val updatingYtdlpMsg = "Mise à jour de yt-dlp en cours..."
+    override val viewLogsBtn = "Voir les journaux (Logs)"
+
+    override val logsTitle = "Journaux & Diagnostics"
+    override val logsAppTab = "Application"
+    override val logsCrashTab = "Crashs"
+    override val logsEmpty = "Aucune entrée dans ce journal."
+    override val copyBtn = "Copier"
+    override val copiedToast = "Copié dans le presse-papiers"
+
+    override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
+        SponsorBlockCategory.SPONSOR -> "Sponsor"
+        SponsorBlockCategory.INTRO -> "Intro"
+        SponsorBlockCategory.OUTRO -> "Outro"
+        SponsorBlockCategory.SELFPROMO -> "Auto-promo"
+        SponsorBlockCategory.INTERACTION -> "Rappel d'abonnement"
+        SponsorBlockCategory.MUSIC_OFFTOPIC -> "Hors-musique (Clips)"
+    }
+}
+
+object EnStrings : AppStrings {
+    override val appName = "VMTube"
+    override val navHome = "Home"
+    override val navSearch = "Search"
+    override val navLibrary = "Library"
+    override val navSettings = "Settings"
+
+    override val modeYouTube = "YouTube"
+    override val modeYouTubeMusic = "YT Music"
+    override val homeRecommendedTitle = "Recommended for you"
+    override val homeRecommendedSubYouTube = "Trending & video picks"
+    override val homeRecommendedSubMusic = "Tracks, music videos & mixes"
+    override val homeSignedInBanner = "Synced with your Google account"
+    override val homeLocalBanner = "Local mode • Sign in with Google for personalized feeds"
+    override val homeEmptyTitle = "Unable to load feed"
+    override val homeEmptyBody = "Check your internet connection and try again."
+    override val retryBtn = "Retry"
+    override val refreshBtn = "Refresh"
+
+    override val searchHint = "Search or paste a link (video, playlist, mix)..."
+    override val pasteLinkBtn = "Paste"
+    override val clearBtn = "Clear"
+    override val searchBtn = "Search"
+    override val recentSearchesTitle = "Recent searches"
+    override val detectedVideoChip = "Video link detected"
+    override val detectedPlaylistChip = "Playlist link detected"
+    override val detectedMixChip = "YouTube Mix link detected"
+    override val openLinkDirectlyBtn = "Open directly"
+    override val inspectDownloadBtn = "Download"
+    override val searchEmptyTitle = "Search YouTube & YT Music"
+    override val searchEmptySub = "Enter keywords or paste any video, playlist, or mix link."
+    override val noResultsTitle = "No results found"
+    override val searchFilterAll = "All"
+    override val searchFilterSongs = "Songs"
+    override val searchFilterVideos = "Videos"
+    override val badgeMusicSong = "Song"
+    override val badgeMusicVideo = "Video"
+
+    override val playlistMixBadge = "YouTube Mix"
+    override val playlistBadge = "Playlist"
+    override val localPlaylistBadge = "Local playlist"
+    override val trackCountFormat: (Int) -> String = { count -> "$count item(s)" }
+    override val playAllBtn = "Play all"
+    override val shufflePlayBtn = "Shuffle"
+    override val selectAllBtn = "Select all"
+    override val deselectAllBtn = "Deselect all"
+    override val downloadSelectedBtn: (Int) -> String = { n -> "Download ($n)" }
+    override val renamePlaylistBtn = "Rename"
+    override val deletePlaylistBtn = "Delete"
+
+    override val libraryDownloadsTab = "Downloads"
+    override val libraryQueueTab = "Queue"
+    override val libraryHistoryTab = "History"
+    override val libraryPlaylistsTab = "Playlists"
+    override val downloadsEmptyTitle = "No downloads yet"
+    override val downloadsEmptySub = "Download videos or tracks to play them offline in the built-in player."
+    override val badgeAudioAndVideo = "Audio + Video"
+    override val badgeVideoOnly = "Video"
+    override val badgeAudioOnly = "Audio"
+    override val playVideoBtn = "Play video"
+    override val playAudioBtn = "Play audio"
+    override val downloadMissingAudio = "+ Download Audio"
+    override val downloadMissingVideo = "+ Download Video"
+    override val deleteFilesBtn = "Delete"
+    override val deleteConfirmTitle = "Delete this item?"
+    override val deleteConfirmBody = "Downloaded files will be removed from your library and storage."
+
+    override val queueEmptyTitle = "Queue is empty"
+    override val queueEmptySub = "Active and finished downloads will appear here."
+    override val queueClearFinishedBtn = "Clear finished"
+    override val statusQueued = "Queued"
+    override val statusDownloading = "Downloading"
+    override val statusProcessing = "Converting / Tagging"
+    override val statusDone = "Done"
+    override val statusError = "Error"
+    override val statusCancelled = "Cancelled"
+    override val cancelBtn = "Cancel"
+    override val retryDownloadBtn = "Retry"
+
+    override val historyLocalTab = "Local"
+    override val historyGoogleTab = "Google Account"
+    override val historyEmptyTitle = "History is empty"
+    override val historyEmptySub = "Items you play in VMTube will be saved here."
+    override val clearHistoryBtn = "Clear history"
+    override val playlistsLocalHeader = "Local playlists"
+    override val playlistsGoogleHeader = "Google / YouTube playlists"
+    override val googleLibraryEmptyHint = "No synced playlists — tap Refresh or reconnect your account."
+    override val likedVideosTitle = "Liked videos"
+    override val watchLaterTitle = "Watch later"
+    override val likedMusicTitle = "Liked songs"
+    override val newPlaylistBtn = "New playlist"
+    override val playlistNameHint = "Playlist name"
+    override val createBtn = "Create"
+    override val saveBtn = "Save"
+    override val addToPlaylistTitle = "Add to playlist"
+    override val addedToPlaylistMsg: (String) -> String = { name -> "Added to \"$name\"" }
+
+    override val playerAudioMode = "Audio"
+    override val playerVideoMode = "Video"
+    override val playerOfflineBadge = "Offline"
+    override val playerOnlineBadge = "Streaming"
+    override val playerLoadingStream = "Extracting stream..."
+    override val playerSearchingCounterpart = "Finding official clip / song..."
+    override val playerSwitchingMode = "Switching Audio / Video..."
+    override val playerNoDualOfflineHint = "Download the other version to switch offline"
+    override val playerQualityBtn = "Quality"
+    override val playerAudioTrackBtn = "Audio track"
+    override val playerSpeedBtn = "Speed"
+    override val playerQueueBtn = "Queue"
+    override val playerDownloadBtn = "Download"
+    override val playerSponsorSkippedMsg: (String) -> String = { cat -> "Skipped $cat segment" }
+    override val playerUndoSkipBtn = "Undo skip"
+    override val playerSelectQualityTitle = "Video quality"
+    override val playerSelectAudioTrackTitle = "Audio track / language"
+    override val playerSelectSpeedTitle = "Playback speed"
+    override val playerUpNextTitle = "Up next"
+    override val playerLyricsBtn = "Lyrics"
+    override val lyricsLoading = "Finding lyrics..."
+    override val lyricsUnavailable = "No lyrics found"
+    override val lyricsRomajiToggle = "Romaji"
+    override val lyricsSaveOffline = "Save offline"
+    override val lyricsSavedOffline = "Offline lyrics"
+    override val lyricsDeleteOffline = "Delete offline lyrics"
+    override val lyricsDeleteConfirmTitle = "Delete offline lyrics?"
+    override val lyricsDeleteConfirmBody = "Saved offline lyrics on this device for this track will be removed."
+    override val lyricsSyncSyllable = "Syllable"
+    override val lyricsSyncWord = "Word"
+    override val lyricsSyncLine = "Synced"
+    override val lyricsSyncPlain = "Plain"
+    override val lyricsSelectSourceTitle = "Lyrics sources"
+    override val lyricsSearchHint = "Search title or artist..."
+    override val lyricsSearchingAll = "Searching lyrics databases..."
+    override val lyricsNoCandidates = "No other versions found"
+    override val lyricsChooseSourceBtn = "Choose source"
+    override val likeBtn = "Like"
+    override val dislikeBtn = "Dislike"
+    override val likedAddedToast = "Added to Liked"
+    override val likedRemovedToast = "Removed from Liked"
+    override val dislikedToast = "Marked as Disliked"
+    override val signInToRateToast = "Sign in with Google to rate"
+    override val playlistTabLocal = "Local"
+    override val playlistTabYouTube = "YouTube"
+    override val playlistTabYtMusic = "YT Music"
+    override val signInToUseRemotePlaylists = "Sign in with Google to access your YouTube and YT Music playlists."
+    override val noRemotePlaylistsHint = "No writable playlists found on this account."
+    override val playlistAddFailedToast = "Failed to add to playlist"
+    override val playNextBtn = "Play next"
+    override val addToQueueBtn = "Add to queue"
+    override val addedToQueueNextToast = "Playing next"
+    override val addedToQueueEndToast = "Added to queue"
+    override val playlistAddedToQueueToast: (Int) -> String = { n -> "$n tracks added to queue" }
+    override val shareLinkBtn = "Share link"
+    override val swipeToQueueLabel = "Play next"
+    override val pipBtnDesc = "Picture-in-Picture (PiP)"
+    override val playerLockScreenDesc = "Lock screen"
+    override val playerScreenLocked = "Screen locked"
+    override val playerUnlockScreen = "Unlock"
+    override val playerSpeed2xBadge = "2x"
+    override val playerZoomFill = "Zoomed to fill"
+    override val playerZoomFit = "Original fit"
+    override val playerBrightnessLabel = "Brightness"
+    override val playerVolumeLabel = "Volume"
+    override val queueLockedLabel = "Locked"
+    override val queueUnlockedLabel = "Unlocked"
+    override val queueLockedHint = "Unlock to reorder or remove tracks"
+    override val queueUnlockedHint = "Move or remove tracks in the queue"
+    override val queueMoveUpDesc = "Move up"
+    override val queueMoveDownDesc = "Move down"
+    override val queueRemoveItemDesc = "Remove from queue"
+    override val googleSessionExpiredHint = "Google session expired — sign in again in Settings."
+    override val playerSubtitlesBtn = "Subtitles"
+    override val subtitlesOff = "Off"
+    override val subtitlesAutoSuffix = "(auto)"
+    override val subtitlesNoneAvailable = "No subtitles available"
+
+    override val downloadSheetTitle = "Download options"
+    override val downloadSheetBatchTitle: (Int) -> String = { n -> "Batch download ($n items)" }
+    override val downloadModeVideo = "Video"
+    override val downloadModeAudio = "Audio"
+    override val downloadModeBoth = "Both (Audio + Video)"
+    override val videoSettingsHeader = "Video settings"
+    override val audioSettingsHeader = "Audio settings"
+    override val resolutionLabel = "Video resolution"
+    override val containerLabel = "Container format"
+    override val audioFormatLabel = "Audio format"
+    override val audioBitrateLabel = "Audio quality / bitrate"
+    override val losslessLabel = "Lossless"
+    override val embedMetadataLabel = "Metadata (Title, Artist, Album, Year)"
+    override val embedThumbnailLabel = "HD Thumbnail / Album Cover Art"
+    override val embedSubsLabel = "Embed subtitles (FR/EN)"
+    override val downloadLyricsLabel = "Download lyrics (offline)"
+    override val audioTrackLanguageLabel = "Preferred audio language"
+    override val audioTrackAuto = "Default / Auto"
+    override val customFileNameLabel = "Custom filename (optional)"
+    override val sponsorBlockCutDownloadLabel = "Cut SponsorBlock segments"
+    override val downloadLocationLabel = "Save location"
+    override val chooseFolderBtn = "Choose folder"
+    override val dontAskLocationAgain = "Don't ask location again"
+    override val dontAskFormatQualityAgain = "Don't ask format and quality again"
+    override val startDownloadBtn = "Start download"
+    override val startBothDownloadsBtn = "Download Audio + Video"
+    override val downloadQueuedToast = "Added to download queue"
+
+    override val settingsTitle = "Settings"
+    override val settingsGoogleSection = "Google Account & Sync"
+    override val googleSignedInAs: (String) -> String = { name -> "Signed in as $name" }
+    override val googleLocalModeTitle = "Local mode active (signed out)"
+    override val googleLocalModeDesc = "Sign in with Google to sync recommendations, history, and YouTube playlists without manual cookie files."
+    override val googleSignInBtn = "Sign in with Google"
+    override val googleSignOutBtn = "Sign out"
+    override val googleSyncNowBtn = "Sync now"
+    override val googleLoginTitle = "Google Sign-In"
+    override val googleLoginHint = "Sign in to Google / YouTube, then wait a moment."
+    override val googleLoginDoneBtn = "Done"
+
+    override val settingsDownloadLocationSection = "Location, Format & Quality"
+    override val currentFolderLabel = "Download folder"
+    override val askLocationEveryTime = "Always ask location"
+    override val askFormatQualityEveryTime = "Always ask format and quality"
+    override val defaultDownloadPrefsTitle = "Default values (when prompts are disabled)"
+    override val defaultDownloadModeLabel = "Default mode"
+
+    override val settingsAppearanceSection = "Appearance & Language"
+    override val languageLabel = "Interface language"
+    override val languageFr = "Français"
+    override val languageEn = "English"
+    override val themeLabel = "Theme"
+    override val themeSystem = "System"
+    override val themeDark = "Dark"
+    override val themeLight = "Light"
+    override val dynamicColorLabel = "Material You dynamic colors"
+
+    override val settingsEngineSection = "Engine & Streaming Player"
+    override val maxConcurrentDownloadsLabel = "Concurrent downloads"
+    override val concurrentFragmentsLabel = "Concurrent fragments"
+    override val concurrentFragmentsHint = "4 recommended to avoid HTTP 429 rate limits."
+    override val previewVideoQualityLabel = "Default player video quality"
+    override val previewAudioQualityLabel = "Default player audio quality"
+    override val qualityBest = "Best available"
+    override val qualityMedium = "Medium"
+    override val qualityLow = "Data saver"
+
+    override val settingsSponsorBlockSection = "SponsorBlock"
+    override val sponsorBlockEnableLabel = "Enable SponsorBlock (player & downloads)"
+    override val sponsorBlockAccurateCutLabel = "Accurate cut when downloading (re-encode)"
+    override val sponsorBlockCategoriesLabel = "Categories to skip / cut"
+
+    override val settingsLyricsSection = "Lyrics & Musixmatch API"
+    override val musixmatchApiKeyLabel = "Musixmatch API key (optional)"
+    override val musixmatchApiKeyHint = "Paste your developer.musixmatch.com key"
+    override val musixmatchApiKeyDesc = "Enables the official Musixmatch API (word-by-word RichSync, synced LRC & plain lyrics) alongside LyricsPlus, Kugou, NetEase, LRCLIB & YouTube Music."
+    override val musixmatchApiKeySaved = "Musixmatch API key saved"
+
+    override val settingsUpdatesSection = "App Updates"
+    override val currentVersionLabel = "Installed version"
+    override val autoCheckUpdatesLabel = "Check automatically on startup"
+    override val updateSourceUrlLabel = "Update source"
+    override val updateSourceUrlHint = "https://apt.izzysoft.de/fdroid/repo or GitHub/Codeberg URL"
+    override val updateSourceSavedToast = "Update source saved"
+    override val updateSourceDesc = "Supports IzzyOnDroid / F-Droid, Codeberg Releases, GitHub Releases (and GitHub Store / Obtainium), or custom JSON manifests."
+    override val checkUpdatesNowBtn = "Check now"
+    override val checkingUpdatesMsg = "Checking for updates..."
+    override val appUpToDateMsg = "VMTube is up to date"
+    override val updateAvailableTitle = "Update available"
+    override val updateAvailableBanner: (String) -> String = { v -> "New version v$v available" }
+    override val updateChangelogHeader = "What's new"
+    override val updateNoChangelog = "No release notes provided."
+    override val updateDownloadInstallBtn = "Download & install"
+    override val updateInstallNowBtn = "Install now"
+    override val updateDownloadingMsg = "Downloading APK..."
+    override val updateVerifyingMsg = "Verifying integrity (SHA-256)..."
+    override val updateLaterBtn = "Later"
+    override val updateIgnoreVersionBtn = "Skip this version"
+    override val updateOpenReleasePageBtn = "Release page"
+    override val updateInstallPermissionHint = "Allow \"Install unknown apps\" for VMTube in Android settings, then tap Install now."
+
+    override val settingsMaintenanceSection = "yt-dlp Engine, FFmpeg & Logs"
+    override val ytdlpStatusLabel = "yt-dlp engine"
+    override val ffmpegStatusLabel = "FFmpeg"
+    override val statusReady = "Ready"
+    override val statusInitializing = "Initializing..."
+    override val statusUnavailable = "Unavailable"
+    override val updateYtdlpBtn = "Update yt-dlp"
+    override val updatingYtdlpMsg = "Updating yt-dlp..."
+    override val viewLogsBtn = "View logs"
+
+    override val logsTitle = "Logs & Diagnostics"
+    override val logsAppTab = "Application"
+    override val logsCrashTab = "Crashes"
+    override val logsEmpty = "No entries in this log."
+    override val copyBtn = "Copy"
+    override val copiedToast = "Copied to clipboard"
+
+    override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
+        SponsorBlockCategory.SPONSOR -> "Sponsor"
+        SponsorBlockCategory.INTRO -> "Intro"
+        SponsorBlockCategory.OUTRO -> "Outro"
+        SponsorBlockCategory.SELFPROMO -> "Self-promo"
+        SponsorBlockCategory.INTERACTION -> "Interaction reminder"
+        SponsorBlockCategory.MUSIC_OFFTOPIC -> "Non-music section"
+    }
+}
+
+fun stringsForLanguage(languageCode: String): AppStrings =
+    if (languageCode.equals("en", ignoreCase = true)) EnStrings else FrStrings
+
+val LocalAppStrings = staticCompositionLocalOf<AppStrings> { FrStrings }

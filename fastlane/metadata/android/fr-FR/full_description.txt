@@ -1,0 +1,10 @@
+VMTube est un lecteur Android moderne combinant YouTube et YouTube Music dans une interface épurée Material You.
+
+Fonctionnalités principales :
+• Bascule instantanée Audio ↔ Vidéo synchronisée sur le même passage
+• Lecteur vidéo custom style YouTube moderne (double-tap ±10 s, appui long 2x, luminosité/volume au glissement, pinch-to-zoom, verrouillage d'écran, Picture-in-Picture)
+• Paroles en temps réel multi-sources (Syllabe, Mot, Synchronisé, Texte) avec conversion Japonais → Romaji hors-ligne et téléchargement hors-ligne
+• Sous-titres vidéo intégrés et SponsorBlock (lecteur + téléchargements)
+• Téléchargement vidéo et audio (MP4/MKV/WEBM, MP3/M4A/FLAC/WAV/OPUS) avec métadonnées et pochettes HD
+• File d'attente interactive réorganisable, playlists locales et synchronisation Google (recommandations, historique, playlists, J'aime)
+• Système de mise à jour intégré compatible IzzyOnDroid / F-Droid, Codeberg et GitHub Releases

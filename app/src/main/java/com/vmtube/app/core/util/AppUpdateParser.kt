@@ -1,0 +1,412 @@
+package com.vmtube.app.core.util
+
+import com.vmtube.app.core.model.AppUpdateInfo
+import com.vmtube.app.core.model.UpdateProviderKind
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+
+data class ResolvedUpdateEndpoint(
+    val apiUrl: String,
+    val baseRepoUrl: String,
+    val providerKind: UpdateProviderKind,
+    val providerLabel: String
+)
+
+data class ReleaseApkAsset(
+    val name: String,
+    val downloadUrl: String,
+    val sizeBytes: Long? = null,
+    val sha256: String? = null
+)
+
+/**
+ * Pure multi-source update parser supporting:
+ * - IzzyOnDroid / F-Droid `index-v2.json` repositories
+ * - Codeberg / Forgejo / Gitea Releases API
+ * - GitHub Releases API (also compatible with GitHub Store / Obtainium)
+ * - Custom `version.json` manifests
+ */
+object AppUpdateParser {
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val GITHUB_REPO_REGEX = Regex("""^https?://(?:www\.)?github\.com/([^/\s]+)/([^/\s#?]+).*$""", RegexOption.IGNORE_CASE)
+    private val GITHUB_API_REGEX = Regex("""^https?://api\.github\.com/repos/([^/\s]+)/([^/\s/]+)/releases.*$""", RegexOption.IGNORE_CASE)
+    private val CODEBERG_REPO_REGEX = Regex("""^https?://(?:www\.)?codeberg\.org/([^/\s]+)/([^/\s#?]+).*$""", RegexOption.IGNORE_CASE)
+    private val CODEBERG_API_REGEX = Regex("""^https?://codeberg\.org/api/v1/repos/([^/\s]+)/([^/\s/]+)/releases.*$""", RegexOption.IGNORE_CASE)
+    private val SHA256_REGEX = Regex("""(?:sha256[:=]\s*)?([a-fA-F0-9]{64})""")
+
+    fun resolveEndpoint(rawSource: String): ResolvedUpdateEndpoint? {
+        val trimmed = rawSource.trim().removeSuffix("/")
+        if (trimmed.isEmpty()) return null
+
+        // Shorthand for IzzyOnDroid
+        if (trimmed.equals("izzyondroid", ignoreCase = true) ||
+            trimmed.equals("izzy", ignoreCase = true)
+        ) {
+            val base = "https://apt.izzysoft.de/fdroid/repo"
+            return ResolvedUpdateEndpoint(
+                apiUrl = "$base/index-v2.json",
+                baseRepoUrl = base,
+                providerKind = UpdateProviderKind.IZZY_ON_DROID,
+                providerLabel = "IzzyOnDroid"
+            )
+        }
+
+        // GitHub API URL
+        GITHUB_API_REGEX.matchEntire(trimmed)?.let { m ->
+            val owner = m.groupValues[1]
+            val repo = m.groupValues[2].removeSuffix(".git")
+            return ResolvedUpdateEndpoint(
+                apiUrl = "https://api.github.com/repos/$owner/$repo/releases/latest",
+                baseRepoUrl = "https://github.com/$owner/$repo/releases",
+                providerKind = UpdateProviderKind.GITHUB,
+                providerLabel = "GitHub"
+            )
+        }
+
+        // GitHub Repo URL
+        GITHUB_REPO_REGEX.matchEntire(trimmed)?.let { m ->
+            val owner = m.groupValues[1]
+            val repo = m.groupValues[2].removeSuffix(".git")
+            return ResolvedUpdateEndpoint(
+                apiUrl = "https://api.github.com/repos/$owner/$repo/releases/latest",
+                baseRepoUrl = "https://github.com/$owner/$repo/releases",
+                providerKind = UpdateProviderKind.GITHUB,
+                providerLabel = "GitHub"
+            )
+        }
+
+        // Codeberg API URL
+        CODEBERG_API_REGEX.matchEntire(trimmed)?.let { m ->
+            val owner = m.groupValues[1]
+            val repo = m.groupValues[2].removeSuffix(".git")
+            return ResolvedUpdateEndpoint(
+                apiUrl = "https://codeberg.org/api/v1/repos/$owner/$repo/releases/latest",
+                baseRepoUrl = "https://codeberg.org/$owner/$repo/releases",
+                providerKind = UpdateProviderKind.CODEBERG,
+                providerLabel = "Codeberg"
+            )
+        }
+
+        // Codeberg Repo URL
+        CODEBERG_REPO_REGEX.matchEntire(trimmed)?.let { m ->
+            val owner = m.groupValues[1]
+            val repo = m.groupValues[2].removeSuffix(".git")
+            return ResolvedUpdateEndpoint(
+                apiUrl = "https://codeberg.org/api/v1/repos/$owner/$repo/releases/latest",
+                baseRepoUrl = "https://codeberg.org/$owner/$repo/releases",
+                providerKind = UpdateProviderKind.CODEBERG,
+                providerLabel = "Codeberg"
+            )
+        }
+
+        // IzzyOnDroid / F-Droid repo URL or index-v2.json
+        val lower = trimmed.lowercase()
+        if ("izzysoft.de" in lower || lower.endsWith("/fdroid/repo") || lower.endsWith("/index-v2.json")) {
+            val isIndex = lower.endsWith(".json")
+            val base = if (isIndex) trimmed.substringBeforeLast("/") else trimmed
+            val apiUrl = if (isIndex) trimmed else "$base/index-v2.json"
+            val label = if ("izzysoft.de" in lower) "IzzyOnDroid" else "F-Droid"
+            return ResolvedUpdateEndpoint(
+                apiUrl = apiUrl,
+                baseRepoUrl = base,
+                providerKind = UpdateProviderKind.IZZY_ON_DROID,
+                providerLabel = label
+            )
+        }
+
+        // Custom JSON manifest URL
+        if (lower.startsWith("https://") || lower.startsWith("http://")) {
+            return ResolvedUpdateEndpoint(
+                apiUrl = trimmed,
+                baseRepoUrl = trimmed.substringBeforeLast("/"),
+                providerKind = UpdateProviderKind.CUSTOM_JSON,
+                providerLabel = "Custom JSON"
+            )
+        }
+
+        return null
+    }
+
+    fun parseUpdatePayload(
+        rawBody: String,
+        endpoint: ResolvedUpdateEndpoint,
+        packageName: String,
+        preferredLanguage: String,
+        supportedAbis: List<String>
+    ): AppUpdateInfo? {
+        val root = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return null
+        return when (endpoint.providerKind) {
+            UpdateProviderKind.IZZY_ON_DROID -> parseFdroidIndexV2(
+                root = root,
+                endpoint = endpoint,
+                packageName = packageName,
+                preferredLanguage = preferredLanguage,
+                supportedAbis = supportedAbis
+            )
+            UpdateProviderKind.GITHUB, UpdateProviderKind.CODEBERG -> parseForgeRelease(
+                root = root,
+                endpoint = endpoint,
+                supportedAbis = supportedAbis
+            )
+            UpdateProviderKind.CUSTOM_JSON -> parseCustomJson(root, endpoint)
+        }
+    }
+
+    /**
+     * Parses F-Droid / IzzyOnDroid `index-v2.json` for [packageName].
+     */
+    fun parseFdroidIndexV2(
+        root: JsonObject,
+        endpoint: ResolvedUpdateEndpoint,
+        packageName: String,
+        preferredLanguage: String,
+        supportedAbis: List<String>
+    ): AppUpdateInfo? {
+        val packages = root["packages"] as? JsonObject ?: return null
+        val pkgObj = packages[packageName] as? JsonObject ?: return null
+        val versionsObj = pkgObj["versions"] as? JsonObject ?: return null
+
+        val repoAddress = (root["repo"] as? JsonObject)
+            ?.get("address")?.jsonPrimitive?.contentOrNull
+            ?.removeSuffix("/")
+            ?: endpoint.baseRepoUrl.removeSuffix("/")
+
+        data class ParsedFdroidVersion(
+            val versionName: String,
+            val versionCode: Int,
+            val fileName: String,
+            val size: Long?,
+            val sha256: String?,
+            val changelog: String,
+            val nativeCodes: List<String>
+        )
+
+        val candidates = versionsObj.values.mapNotNull { el ->
+            val vObj = el as? JsonObject ?: return@mapNotNull null
+            val manifest = vObj["manifest"] as? JsonObject ?: return@mapNotNull null
+            val fileObj = vObj["file"] as? JsonObject ?: return@mapNotNull null
+            val vName = manifest["versionName"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val vCode = manifest["versionCode"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+            val fileName = fileObj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (vName.isBlank() || fileName.isBlank()) return@mapNotNull null
+            val size = fileObj["size"]?.jsonPrimitive?.longOrNull
+            val sha256 = fileObj["sha256"]?.jsonPrimitive?.contentOrNull?.trim()
+            val nativeCodes = (manifest["nativecode"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim() }
+                .orEmpty()
+            val whatsNewObj = vObj["whatsNew"] as? JsonObject
+            val changelog = pickLocalizedText(whatsNewObj, preferredLanguage)
+            ParsedFdroidVersion(vName, vCode, fileName, size, sha256, changelog, nativeCodes)
+        }.filter { cand ->
+            cand.nativeCodes.isEmpty() || supportedAbis.isEmpty() ||
+                cand.nativeCodes.any { abi -> supportedAbis.any { it.equals(abi, ignoreCase = true) } }
+        }
+
+        val best = candidates.maxWithOrNull(
+            compareBy<ParsedFdroidVersion> { it.versionCode }
+                .thenBy { cand ->
+                    if (cand.nativeCodes.isEmpty()) 0
+                    else supportedAbis.indexOfFirst { abi -> cand.nativeCodes.any { it.equals(abi, ignoreCase = true) } }
+                        .let { idx -> if (idx < 0) -1 else (100 - idx) }
+                }
+        ) ?: return null
+
+        val cleanPath = best.fileName.removePrefix("/")
+        val apkUrl = "$repoAddress/$cleanPath"
+        val releasePage = if (endpoint.providerLabel.equals("IzzyOnDroid", ignoreCase = true)) {
+            "https://apt.izzysoft.de/fdroid/index/apk/$packageName"
+        } else {
+            endpoint.baseRepoUrl
+        }
+
+        return AppUpdateInfo(
+            versionName = normalizeVersionString(best.versionName),
+            versionCode = best.versionCode,
+            apkDownloadUrl = apkUrl,
+            releasePageUrl = releasePage,
+            changelog = best.changelog,
+            apkSizeBytes = best.size,
+            sha256 = best.sha256,
+            providerKind = endpoint.providerKind,
+            providerLabel = endpoint.providerLabel
+        )
+    }
+
+    /**
+     * Parses GitHub or Codeberg/Gitea `/releases/latest` JSON responses.
+     */
+    fun parseForgeRelease(
+        root: JsonObject,
+        endpoint: ResolvedUpdateEndpoint,
+        supportedAbis: List<String>
+    ): AppUpdateInfo? {
+        val tagName = root["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val releaseName = root["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val versionName = normalizeVersionString(tagName.ifBlank { releaseName })
+        if (versionName.isBlank()) return null
+
+        val body = root["body"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val htmlUrl = root["html_url"]?.jsonPrimitive?.contentOrNull?.trim() ?: endpoint.baseRepoUrl
+        val assetsArr = root["assets"] as? JsonArray ?: return null
+
+        val apkAssets = assetsArr.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val dlUrl = obj["browser_download_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (!name.endsWith(".apk", ignoreCase = true) || dlUrl.isBlank()) return@mapNotNull null
+            val size = obj["size"]?.jsonPrimitive?.longOrNull
+            val digestRaw = obj["digest"]?.jsonPrimitive?.contentOrNull?.trim()
+            val sha = digestRaw?.let { extractSha256(it) }
+            ReleaseApkAsset(name = name, downloadUrl = dlUrl, sizeBytes = size, sha256 = sha)
+        }
+
+        val chosen = selectBestApkAsset(apkAssets, supportedAbis) ?: return null
+        val shaFromBody = chosen.sha256 ?: extractSha256ForFile(body, chosen.name)
+
+        return AppUpdateInfo(
+            versionName = versionName,
+            versionCode = null,
+            apkDownloadUrl = chosen.downloadUrl,
+            releasePageUrl = htmlUrl,
+            changelog = body,
+            apkSizeBytes = chosen.sizeBytes,
+            sha256 = shaFromBody,
+            providerKind = endpoint.providerKind,
+            providerLabel = endpoint.providerLabel
+        )
+    }
+
+    /**
+     * Parses a lightweight custom `version.json` / `update.json` manifest.
+     */
+    fun parseCustomJson(root: JsonObject, endpoint: ResolvedUpdateEndpoint): AppUpdateInfo? {
+        val rawVersion = (root["versionName"] ?: root["version"] ?: root["tag_name"])
+            ?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val versionName = normalizeVersionString(rawVersion)
+        val versionCode = (root["versionCode"] ?: root["build"])?.jsonPrimitive?.intOrNull
+        val apkUrl = (root["apkUrl"] ?: root["downloadUrl"] ?: root["url"])
+            ?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (versionName.isBlank() || apkUrl.isBlank()) return null
+
+        val changelog = (root["changelog"] ?: root["notes"] ?: root["body"])
+            ?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val releaseUrl = (root["releaseUrl"] ?: root["html_url"])
+            ?.jsonPrimitive?.contentOrNull?.trim()
+        val sizeBytes = (root["sizeBytes"] ?: root["size"])?.jsonPrimitive?.longOrNull
+        val sha256 = (root["sha256"])?.jsonPrimitive?.contentOrNull?.trim()?.let { extractSha256(it) }
+
+        return AppUpdateInfo(
+            versionName = versionName,
+            versionCode = versionCode,
+            apkDownloadUrl = apkUrl,
+            releasePageUrl = releaseUrl,
+            changelog = changelog,
+            apkSizeBytes = sizeBytes,
+            sha256 = sha256,
+            providerKind = UpdateProviderKind.CUSTOM_JSON,
+            providerLabel = endpoint.providerLabel
+        )
+    }
+
+    fun selectBestApkAsset(assets: List<ReleaseApkAsset>, supportedAbis: List<String>): ReleaseApkAsset? {
+        if (assets.isEmpty()) return null
+        val nonDebug = assets.filterNot { it.name.contains("debug", ignoreCase = true) }
+        val pool = nonDebug.ifEmpty { assets }
+
+        // 1. Prefer exact ABI match in priority order (e.g. arm64-v8a first on modern Android)
+        for (abi in supportedAbis) {
+            val match = pool.firstOrNull { it.name.contains(abi, ignoreCase = true) }
+            if (match != null) return match
+        }
+        // 2. Prefer universal / generic APK without an incompatible ABI suffix
+        val knownAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+        val universal = pool.firstOrNull { asset ->
+            asset.name.contains("universal", ignoreCase = true) ||
+                knownAbis.none { abi -> asset.name.contains(abi, ignoreCase = true) }
+        }
+        return universal ?: pool.first()
+    }
+
+    fun normalizeVersionString(raw: String): String {
+        return raw.trim()
+            .removePrefix("v")
+            .removePrefix("V")
+            .trim()
+    }
+
+    /**
+     * Returns `true` when the remote release is strictly newer than the installed app.
+     */
+    fun isNewerVersion(
+        currentVersionName: String,
+        currentVersionCode: Int,
+        remoteVersionName: String,
+        remoteVersionCode: Int?
+    ): Boolean {
+        if (remoteVersionCode != null && remoteVersionCode > 0) {
+            if (remoteVersionCode > currentVersionCode) return true
+            if (remoteVersionCode < currentVersionCode) return false
+        }
+        return compareSemVer(remoteVersionName, currentVersionName) > 0
+    }
+
+    fun compareSemVer(a: String, b: String): Int {
+        val partsA = extractNumericVersionParts(a)
+        val partsB = extractNumericVersionParts(b)
+        val maxLen = maxOf(partsA.size, partsB.size)
+        for (i in 0 until maxLen) {
+            val va = partsA.getOrElse(i) { 0 }
+            val vb = partsB.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
+        }
+        val preA = a.contains('-')
+        val preB = b.contains('-')
+        return when {
+            !preA && preB -> 1   // stable 1.1.0 > 1.1.0-beta1
+            preA && !preB -> -1
+            else -> 0
+        }
+    }
+
+    private fun extractNumericVersionParts(raw: String): List<Int> {
+        val core = normalizeVersionString(raw).substringBefore('-').substringBefore('+')
+        return core.split('.')
+            .mapNotNull { seg -> seg.takeWhile { it.isDigit() }.toIntOrNull() }
+    }
+
+    private fun pickLocalizedText(obj: JsonObject?, preferredLanguage: String): String {
+        if (obj == null || obj.isEmpty()) return ""
+        val lang = preferredLanguage.lowercase()
+        val preferredKeys = when {
+            lang.startsWith("fr") -> listOf("fr-FR", "fr", "en-US", "en")
+            else -> listOf("en-US", "en", "fr-FR", "fr")
+        }
+        for (k in preferredKeys) {
+            val value = (obj[k] as? JsonPrimitive)?.contentOrNull?.trim()
+            if (!value.isNullOrBlank()) return value
+        }
+        return obj.values.firstNotNullOfOrNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            .orEmpty()
+    }
+
+    private fun extractSha256(raw: String): String? {
+        return SHA256_REGEX.find(raw)?.groupValues?.getOrNull(1)?.lowercase()
+    }
+
+    private fun extractSha256ForFile(body: String, fileName: String): String? {
+        if (body.isBlank()) return null
+        val matchingLine = body.lines().firstOrNull { line ->
+            line.contains(fileName, ignoreCase = true) && SHA256_REGEX.containsMatchIn(line)
+        }
+        return matchingLine?.let { extractSha256(it) }
+    }
+}

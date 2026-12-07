@@ -1,0 +1,319 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.vmtube.app.ui.screens
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.vmtube.app.R
+import com.vmtube.app.core.i18n.LocalAppStrings
+import com.vmtube.app.core.model.ContentMode
+import com.vmtube.app.core.model.DownloadedMedia
+import com.vmtube.app.core.model.FeedShelf
+import com.vmtube.app.core.model.MediaItem
+import com.vmtube.app.core.model.PlaybackMode
+import com.vmtube.app.ui.components.ContentModeToggle
+import com.vmtube.app.ui.components.MediaCompactRow
+import com.vmtube.app.ui.components.MediaMusicSquareCard
+import com.vmtube.app.ui.components.MediaVideoCard
+import com.vmtube.app.ui.theme.SuccessGreen
+
+@Composable
+fun HomeScreen(
+    contentMode: ContentMode,
+    shelves: List<FeedShelf>,
+    isLoading: Boolean,
+    errorMessage: String?,
+    isSignedIn: Boolean,
+    accountName: String?,
+    downloadedMap: Map<String, DownloadedMedia>,
+    bottomPadding: androidx.compose.ui.unit.Dp,
+    onContentModeChange: (ContentMode) -> Unit,
+    onRefresh: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenGoogleSignIn: () -> Unit,
+    onPlayItem: (MediaItem, PlaybackMode?, List<MediaItem>) -> Unit,
+    onOpenPlaylist: (MediaItem) -> Unit,
+    onDownloadItem: (MediaItem) -> Unit,
+    onAddToPlaylist: (MediaItem) -> Unit,
+    onOpenActions: (MediaItem) -> Unit,
+    onSwipeToQueue: (MediaItem) -> Unit
+) {
+    val strings = LocalAppStrings.current
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        TopAppBar(
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_launcher_logo_foreground),
+                        contentDescription = strings.appName,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Text(
+                        text = strings.appName,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            },
+            actions = {
+                ContentModeToggle(
+                    mode = contentMode,
+                    onModeChange = onContentModeChange
+                )
+                IconButton(onClick = onOpenSearch) {
+                    Icon(Icons.Rounded.Search, contentDescription = strings.navSearch)
+                }
+            }
+        )
+
+        PullToRefreshBox(
+            isRefreshing = isLoading && shelves.isNotEmpty(),
+            onRefresh = onRefresh,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            when {
+                isLoading && shelves.isEmpty() -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator()
+                    }
+                }
+                errorMessage != null && shelves.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(strings.homeEmptyTitle, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = errorMessage.ifBlank { strings.homeEmptyBody },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(onClick = onRefresh) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.retryBtn)
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            start = 14.dp,
+                            end = 14.dp,
+                            top = 6.dp,
+                            bottom = bottomPadding + 16.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        // Header + Google Account status banner
+                        item(key = "home_header") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = strings.homeRecommendedTitle,
+                                            style = MaterialTheme.typography.headlineSmall
+                                        )
+                                        Text(
+                                            text = if (contentMode == ContentMode.YOUTUBE_MUSIC) {
+                                                strings.homeRecommendedSubMusic
+                                            } else {
+                                                strings.homeRecommendedSubYouTube
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(onClick = onRefresh) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = strings.refreshBtn)
+                                    }
+                                }
+
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isSignedIn) {
+                                                    Icons.Rounded.CloudDone
+                                                } else {
+                                                    Icons.Rounded.AccountCircle
+                                                },
+                                                contentDescription = null,
+                                                tint = if (isSignedIn) SuccessGreen else MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = if (isSignedIn) {
+                                                    "${strings.homeSignedInBanner} (${accountName.orEmpty()})"
+                                                } else {
+                                                    strings.homeLocalBanner
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (!isSignedIn) {
+                                            TextButton(onClick = onOpenGoogleSignIn) {
+                                                Text(strings.googleSignInBtn)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        shelves.forEach { shelf ->
+                            item(key = "title_${shelf.id}") {
+                                Text(
+                                    text = shelf.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+
+                            if (shelf.isHorizontal) {
+                                item(key = "row_${shelf.id}") {
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        items(shelf.items, key = { "${shelf.id}_${it.id}" }) { media ->
+                                            if (contentMode == ContentMode.YOUTUBE_MUSIC) {
+                                                MediaMusicSquareCard(
+                                                    item = media,
+                                                    downloaded = downloadedMap[media.id],
+                                                    onPlay = { clicked, mode ->
+                                                        if (clicked.isPlaylist) onOpenPlaylist(clicked)
+                                                        else onPlayItem(clicked, mode, shelf.items.filterNot { it.isPlaylist })
+                                                    },
+                                                    onDownload = onDownloadItem,
+                                                    onLongPress = onOpenActions
+                                                )
+                                            } else {
+                                                Box(modifier = Modifier.width(276.dp)) {
+                                                    MediaVideoCard(
+                                                        item = media,
+                                                        downloaded = downloadedMap[media.id],
+                                                        onPlay = { clicked, mode ->
+                                                            if (clicked.isPlaylist) onOpenPlaylist(clicked)
+                                                            else onPlayItem(clicked, mode, shelf.items.filterNot { it.isPlaylist })
+                                                        },
+                                                        onDownload = onDownloadItem,
+                                                        onAddToPlaylist = onAddToPlaylist,
+                                                        onLongPress = onOpenActions
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                items(
+                                    items = shelf.items,
+                                    key = { "${shelf.id}_${it.id}" }
+                                ) { media ->
+                                    if (contentMode == ContentMode.YOUTUBE_MUSIC) {
+                                        MediaCompactRow(
+                                            item = media,
+                                            downloaded = downloadedMap[media.id],
+                                            onPlay = { clicked, mode ->
+                                                if (clicked.isPlaylist) onOpenPlaylist(clicked)
+                                                else onPlayItem(clicked, mode ?: PlaybackMode.AUDIO, shelf.items.filterNot { it.isPlaylist })
+                                            },
+                                            onDownload = onDownloadItem,
+                                            onAddToPlaylist = onAddToPlaylist,
+                                            onLongPress = onOpenActions,
+                                            onSwipeToQueue = onSwipeToQueue
+                                        )
+                                    } else {
+                                        MediaVideoCard(
+                                            item = media,
+                                            downloaded = downloadedMap[media.id],
+                                            onPlay = { clicked, mode ->
+                                                if (clicked.isPlaylist) onOpenPlaylist(clicked)
+                                                else onPlayItem(clicked, mode, shelf.items.filterNot { it.isPlaylist })
+                                            },
+                                            onDownload = onDownloadItem,
+                                            onAddToPlaylist = onAddToPlaylist,
+                                            onLongPress = onOpenActions,
+                                            onSwipeToQueue = onSwipeToQueue
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

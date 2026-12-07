@@ -1,0 +1,841 @@
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+
+package com.vmtube.app.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Login
+import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import com.vmtube.app.BuildConfig
+import com.vmtube.app.core.i18n.LocalAppStrings
+import com.vmtube.app.core.model.AppSettings
+import com.vmtube.app.core.model.AudioFormat
+import com.vmtube.app.core.model.DownloadMode
+import com.vmtube.app.core.model.EngineState
+import com.vmtube.app.core.model.SponsorBlockCategory
+import com.vmtube.app.core.model.ThemePreference
+import com.vmtube.app.core.model.VideoContainer
+import com.vmtube.app.data.network.AppUpdateStatus
+import com.vmtube.app.data.network.AppUpdateUiState
+import com.vmtube.app.ui.theme.SuccessGreen
+
+@Composable
+fun SettingsScreen(
+    settings: AppSettings,
+    engineState: EngineState,
+    updateState: AppUpdateUiState,
+    bottomPadding: Dp,
+    onSignInGoogle: () -> Unit,
+    onSignOutGoogle: () -> Unit,
+    onSyncGoogleNow: () -> Unit,
+    onPickDownloadFolder: () -> Unit,
+    onAskLocationChange: (Boolean) -> Unit,
+    onAskFormatQualityChange: (Boolean) -> Unit,
+    onUpdateDefaultFormats: (
+        mode: DownloadMode,
+        videoContainer: VideoContainer,
+        videoQuality: Int,
+        audioFormat: AudioFormat,
+        audioBitrate: String,
+        embedMetadata: Boolean,
+        embedThumbnail: Boolean,
+        embedSubs: Boolean
+    ) -> Unit,
+    onDefaultDownloadLyricsChange: (Boolean) -> Unit,
+    onLanguageChange: (String) -> Unit,
+    onThemeChange: (ThemePreference) -> Unit,
+    onDynamicColorChange: (Boolean) -> Unit,
+    onMaxConcurrentDownloadsChange: (Int) -> Unit,
+    onConcurrentFragmentsChange: (Int) -> Unit,
+    onPreviewVideoQualityChange: (String) -> Unit,
+    onPreviewAudioQualityChange: (String) -> Unit,
+    onSponsorBlockEnabledChange: (Boolean) -> Unit,
+    onSponsorBlockAccurateCutChange: (Boolean) -> Unit,
+    onToggleSponsorCategory: (SponsorBlockCategory) -> Unit,
+    onMusixmatchApiKeyChange: (String?) -> Unit,
+    onAutoCheckUpdatesChange: (Boolean) -> Unit,
+    onUpdateSourceUrlChange: (String) -> Unit,
+    onCheckUpdatesNow: (String?) -> Unit,
+    onOpenUpdateDialog: () -> Unit,
+    onUpdateYtDlp: () -> Unit,
+    onOpenLogs: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        TopAppBar(title = { Text(strings.settingsTitle) })
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 14.dp,
+                end = 14.dp,
+                top = 6.dp,
+                bottom = bottomPadding + 20.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // 1. Google Account & Sync
+            item {
+                SettingsCard(title = strings.settingsGoogleSection) {
+                    if (settings.isGoogleSignedIn) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (!settings.googleAccountAvatarUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = settings.googleAccountAvatarUrl,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(CircleShape)
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Rounded.AccountCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(46.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.googleSignedInAs(
+                                        settings.googleAccountName ?: "Google"
+                                    ),
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                if (!settings.googleAccountEmail.isNullOrBlank()) {
+                                    Text(
+                                        text = settings.googleAccountEmail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onSyncGoogleNow) {
+                                Icon(Icons.Rounded.Sync, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.googleSyncNowBtn)
+                            }
+                            OutlinedButton(onClick = onSignOutGoogle) {
+                                Icon(Icons.Rounded.Logout, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.googleSignOutBtn)
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = strings.googleLocalModeTitle,
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = strings.googleLocalModeDesc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(onClick = onSignInGoogle) {
+                            Icon(Icons.Rounded.Login, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.googleSignInBtn)
+                        }
+                    }
+                }
+            }
+
+            // 2. Download Location, "Always Ask" toggles & Defaults
+            item {
+                SettingsCard(title = strings.settingsDownloadLocationSection) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.currentFolderLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = settings.downloadFolderName,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(onClick = onPickDownloadFolder) {
+                            Icon(Icons.Rounded.FolderOpen, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.chooseFolderBtn)
+                        }
+                    }
+
+                    SettingsSwitchRow(
+                        label = strings.askLocationEveryTime,
+                        checked = settings.askDownloadLocation,
+                        onCheckedChange = onAskLocationChange
+                    )
+                    SettingsSwitchRow(
+                        label = strings.askFormatQualityEveryTime,
+                        checked = settings.askFormatQuality,
+                        onCheckedChange = onAskFormatQualityChange
+                    )
+
+                    HorizontalDivider()
+                    Text(
+                        text = strings.defaultDownloadPrefsTitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    Text(strings.defaultDownloadModeLabel, style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            DownloadMode.VIDEO to strings.downloadModeVideo,
+                            DownloadMode.AUDIO to strings.downloadModeAudio,
+                            DownloadMode.BOTH to strings.downloadModeBoth
+                        ).forEach { (mode, label) ->
+                            FilterChip(
+                                selected = settings.defaultDownloadMode == mode,
+                                onClick = {
+                                    onUpdateDefaultFormats(
+                                        mode,
+                                        settings.defaultVideoContainer,
+                                        settings.defaultVideoQuality,
+                                        settings.defaultAudioFormat,
+                                        settings.defaultAudioBitrate,
+                                        settings.defaultEmbedMetadata,
+                                        settings.defaultEmbedThumbnail,
+                                        settings.defaultEmbedSubs
+                                    )
+                                },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
+                    Text(strings.resolutionLabel, style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(2160, 1440, 1080, 720, 480, 360).forEach { h ->
+                            FilterChip(
+                                selected = settings.defaultVideoQuality == h,
+                                onClick = {
+                                    onUpdateDefaultFormats(
+                                        settings.defaultDownloadMode,
+                                        settings.defaultVideoContainer,
+                                        h,
+                                        settings.defaultAudioFormat,
+                                        settings.defaultAudioBitrate,
+                                        settings.defaultEmbedMetadata,
+                                        settings.defaultEmbedThumbnail,
+                                        settings.defaultEmbedSubs
+                                    )
+                                },
+                                label = { Text("${h}p") }
+                            )
+                        }
+                    }
+
+                    Text(strings.containerLabel, style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        VideoContainer.entries.forEach { cont ->
+                            FilterChip(
+                                selected = settings.defaultVideoContainer == cont,
+                                onClick = {
+                                    onUpdateDefaultFormats(
+                                        settings.defaultDownloadMode,
+                                        cont,
+                                        settings.defaultVideoQuality,
+                                        settings.defaultAudioFormat,
+                                        settings.defaultAudioBitrate,
+                                        settings.defaultEmbedMetadata,
+                                        settings.defaultEmbedThumbnail,
+                                        settings.defaultEmbedSubs
+                                    )
+                                },
+                                label = { Text(cont.ext.uppercase()) }
+                            )
+                        }
+                    }
+
+                    Text(strings.audioFormatLabel, style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AudioFormat.entries.forEach { fmt ->
+                            FilterChip(
+                                selected = settings.defaultAudioFormat == fmt,
+                                onClick = {
+                                    onUpdateDefaultFormats(
+                                        settings.defaultDownloadMode,
+                                        settings.defaultVideoContainer,
+                                        settings.defaultVideoQuality,
+                                        fmt,
+                                        settings.defaultAudioBitrate,
+                                        settings.defaultEmbedMetadata,
+                                        settings.defaultEmbedThumbnail,
+                                        settings.defaultEmbedSubs
+                                    )
+                                },
+                                label = { Text(fmt.ext.uppercase()) }
+                            )
+                        }
+                    }
+
+                    if (settings.defaultAudioFormat.supportsBitrate) {
+                        Text(strings.audioBitrateLabel, style = MaterialTheme.typography.bodySmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("320", "256", "192", "128").forEach { br ->
+                                FilterChip(
+                                    selected = settings.defaultAudioBitrate == br,
+                                    onClick = {
+                                        onUpdateDefaultFormats(
+                                            settings.defaultDownloadMode,
+                                            settings.defaultVideoContainer,
+                                            settings.defaultVideoQuality,
+                                            settings.defaultAudioFormat,
+                                            br,
+                                            settings.defaultEmbedMetadata,
+                                            settings.defaultEmbedThumbnail,
+                                            settings.defaultEmbedSubs
+                                        )
+                                    },
+                                    label = { Text("${br}k") }
+                                )
+                            }
+                        }
+                    }
+
+                    SettingsSwitchRow(
+                        label = strings.embedMetadataLabel,
+                        checked = settings.defaultEmbedMetadata,
+                        onCheckedChange = { v ->
+                            onUpdateDefaultFormats(
+                                settings.defaultDownloadMode,
+                                settings.defaultVideoContainer,
+                                settings.defaultVideoQuality,
+                                settings.defaultAudioFormat,
+                                settings.defaultAudioBitrate,
+                                v,
+                                settings.defaultEmbedThumbnail,
+                                settings.defaultEmbedSubs
+                            )
+                        }
+                    )
+                    SettingsSwitchRow(
+                        label = strings.embedThumbnailLabel,
+                        checked = settings.defaultEmbedThumbnail,
+                        onCheckedChange = { v ->
+                            onUpdateDefaultFormats(
+                                settings.defaultDownloadMode,
+                                settings.defaultVideoContainer,
+                                settings.defaultVideoQuality,
+                                settings.defaultAudioFormat,
+                                settings.defaultAudioBitrate,
+                                settings.defaultEmbedMetadata,
+                                v,
+                                settings.defaultEmbedSubs
+                            )
+                        }
+                    )
+                    SettingsSwitchRow(
+                        label = strings.embedSubsLabel,
+                        checked = settings.defaultEmbedSubs,
+                        onCheckedChange = { v ->
+                            onUpdateDefaultFormats(
+                                settings.defaultDownloadMode,
+                                settings.defaultVideoContainer,
+                                settings.defaultVideoQuality,
+                                settings.defaultAudioFormat,
+                                settings.defaultAudioBitrate,
+                                settings.defaultEmbedMetadata,
+                                settings.defaultEmbedThumbnail,
+                                v
+                            )
+                        }
+                    )
+                    SettingsSwitchRow(
+                        label = strings.downloadLyricsLabel,
+                        checked = settings.defaultDownloadLyrics,
+                        onCheckedChange = onDefaultDownloadLyricsChange
+                    )
+                }
+            }
+
+            // 3. Appearance & Language
+            item {
+                SettingsCard(title = strings.settingsAppearanceSection) {
+                    Text(strings.languageLabel, style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = settings.language == "fr",
+                            onClick = { onLanguageChange("fr") },
+                            label = { Text(strings.languageFr) }
+                        )
+                        FilterChip(
+                            selected = settings.language == "en",
+                            onClick = { onLanguageChange("en") },
+                            label = { Text(strings.languageEn) }
+                        )
+                    }
+
+                    Text(strings.themeLabel, style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            ThemePreference.SYSTEM to strings.themeSystem,
+                            ThemePreference.DARK to strings.themeDark,
+                            ThemePreference.LIGHT to strings.themeLight
+                        ).forEach { (theme, lbl) ->
+                            FilterChip(
+                                selected = settings.theme == theme,
+                                onClick = { onThemeChange(theme) },
+                                label = { Text(lbl) }
+                            )
+                        }
+                    }
+
+                    SettingsSwitchRow(
+                        label = strings.dynamicColorLabel,
+                        checked = settings.dynamicColor,
+                        onCheckedChange = onDynamicColorChange
+                    )
+                }
+            }
+
+            // 4. Engine & Streaming Player
+            item {
+                SettingsCard(title = strings.settingsEngineSection) {
+                    Text(strings.maxConcurrentDownloadsLabel, style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1, 2, 3).forEach { n ->
+                            FilterChip(
+                                selected = settings.maxConcurrentDownloads == n,
+                                onClick = { onMaxConcurrentDownloadsChange(n) },
+                                label = { Text("$n") }
+                            )
+                        }
+                    }
+
+                    Text(strings.concurrentFragmentsLabel, style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1, 2, 4, 8, 16).forEach { f ->
+                            FilterChip(
+                                selected = settings.concurrentFragments == f,
+                                onClick = { onConcurrentFragmentsChange(f) },
+                                label = { Text("$f") }
+                            )
+                        }
+                    }
+                    Text(
+                        text = strings.concurrentFragmentsHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    HorizontalDivider()
+
+                    Text(strings.previewVideoQualityLabel, style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("best", "2160", "1440", "1080", "720", "480", "360").forEach { q ->
+                            FilterChip(
+                                selected = settings.previewVideoQuality == q,
+                                onClick = { onPreviewVideoQualityChange(q) },
+                                label = { Text(if (q == "best") strings.qualityBest else "${q}p") }
+                            )
+                        }
+                    }
+
+                    Text(strings.previewAudioQualityLabel, style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            "best" to strings.qualityBest,
+                            "medium" to strings.qualityMedium,
+                            "low" to strings.qualityLow
+                        ).forEach { (q, lbl) ->
+                            FilterChip(
+                                selected = settings.previewAudioQuality == q,
+                                onClick = { onPreviewAudioQualityChange(q) },
+                                label = { Text(lbl) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 5. SponsorBlock
+            item {
+                SettingsCard(title = strings.settingsSponsorBlockSection) {
+                    SettingsSwitchRow(
+                        label = strings.sponsorBlockEnableLabel,
+                        checked = settings.sponsorBlockEnabled,
+                        onCheckedChange = onSponsorBlockEnabledChange
+                    )
+                    if (settings.sponsorBlockEnabled) {
+                        SettingsSwitchRow(
+                            label = strings.sponsorBlockAccurateCutLabel,
+                            checked = settings.sponsorBlockAccurateCut,
+                            onCheckedChange = onSponsorBlockAccurateCutChange
+                        )
+                        Text(
+                            text = strings.sponsorBlockCategoriesLabel,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SponsorBlockCategory.entries.forEach { cat ->
+                                FilterChip(
+                                    selected = cat in settings.sponsorBlockCategories,
+                                    onClick = { onToggleSponsorCategory(cat) },
+                                    label = { Text(strings.sponsorCategoryLabel(cat)) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5.5 Lyrics & Official Musixmatch API
+            item {
+                var apiKeyDraft by remember(settings.musixmatchApiKey) {
+                    mutableStateOf(settings.musixmatchApiKey.orEmpty())
+                }
+                SettingsCard(title = strings.settingsLyricsSection) {
+                    Text(
+                        text = strings.musixmatchApiKeyDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = apiKeyDraft,
+                        onValueChange = { apiKeyDraft = it },
+                        label = { Text(strings.musixmatchApiKeyLabel) },
+                        placeholder = { Text(strings.musixmatchApiKeyHint) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onMusixmatchApiKeyChange(apiKeyDraft.trim()) },
+                            enabled = apiKeyDraft.trim() != settings.musixmatchApiKey.orEmpty()
+                        ) {
+                            Text(strings.saveBtn)
+                        }
+                        if (!settings.musixmatchApiKey.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    apiKeyDraft = ""
+                                    onMusixmatchApiKeyChange(null)
+                                }
+                            ) {
+                                Text(strings.clearBtn)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5.8 App Updates (IzzyOnDroid / Codeberg / GitHub / Custom JSON)
+            item {
+                var sourceDraft by remember(settings.updateSourceUrl) {
+                    mutableStateOf(settings.updateSourceUrl)
+                }
+                val isChecking = updateState.status == AppUpdateStatus.CHECKING
+                SettingsCard(title = strings.settingsUpdatesSection) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(strings.currentVersionLabel, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    SettingsSwitchRow(
+                        label = strings.autoCheckUpdatesLabel,
+                        checked = settings.autoCheckUpdates,
+                        onCheckedChange = onAutoCheckUpdatesChange
+                    )
+
+                    Text(
+                        text = strings.updateSourceDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    // Quick source preset chips
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = sourceDraft.contains("github.com", ignoreCase = true),
+                            onClick = {
+                                sourceDraft = AppSettings.GITHUB_REPO_URL
+                                onUpdateSourceUrlChange(sourceDraft)
+                            },
+                            label = { Text("GitHub") }
+                        )
+                        FilterChip(
+                            selected = sourceDraft.contains("izzysoft.de", ignoreCase = true),
+                            onClick = {
+                                sourceDraft = AppSettings.IZZY_ON_DROID_REPO_URL
+                                onUpdateSourceUrlChange(sourceDraft)
+                            },
+                            label = { Text("IzzyOnDroid") }
+                        )
+                        FilterChip(
+                            selected = sourceDraft.contains("codeberg.org", ignoreCase = true),
+                            onClick = {
+                                sourceDraft = AppSettings.CODEBERG_REPO_URL
+                                onUpdateSourceUrlChange(sourceDraft)
+                            },
+                            label = { Text("Codeberg") }
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = sourceDraft,
+                        onValueChange = { sourceDraft = it },
+                        label = { Text(strings.updateSourceUrlLabel) },
+                        placeholder = { Text(strings.updateSourceUrlHint) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                val trimmed = sourceDraft.trim()
+                                if (trimmed != settings.updateSourceUrl) {
+                                    onUpdateSourceUrlChange(trimmed)
+                                }
+                                onCheckUpdatesNow(trimmed)
+                            },
+                            enabled = !isChecking
+                        ) {
+                            if (isChecking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(Icons.Rounded.SystemUpdate, null, Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isChecking) strings.checkingUpdatesMsg else strings.checkUpdatesNowBtn)
+                        }
+
+                        if (sourceDraft.trim() != settings.updateSourceUrl) {
+                            OutlinedButton(
+                                onClick = { onUpdateSourceUrlChange(sourceDraft.trim()) }
+                            ) {
+                                Text(strings.saveBtn)
+                            }
+                        }
+                    }
+
+                    when (updateState.status) {
+                        AppUpdateStatus.UP_TO_DATE -> {
+                            Text(
+                                text = strings.appUpToDateMsg,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = SuccessGreen
+                            )
+                        }
+                        AppUpdateStatus.UPDATE_AVAILABLE,
+                        AppUpdateStatus.READY_TO_INSTALL -> {
+                            updateState.availableUpdate?.let { info ->
+                                OutlinedButton(onClick = onOpenUpdateDialog) {
+                                    Text(strings.updateAvailableBanner(info.versionName))
+                                }
+                            }
+                        }
+                        AppUpdateStatus.ERROR -> {
+                            updateState.errorMessage?.let { err ->
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+
+            // 6. Maintenance: yt-dlp, FFmpeg, Logs
+            item {
+                SettingsCard(title = strings.settingsMaintenanceSection) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(strings.ytdlpStatusLabel, style = MaterialTheme.typography.bodyMedium)
+                        val ytStatus = when {
+                            engineState.isInitializing -> strings.statusInitializing
+                            engineState.isReady -> "${strings.statusReady} ${engineState.ytDlpVersion.orEmpty()}".trim()
+                            else -> strings.statusUnavailable
+                        }
+                        Text(
+                            text = ytStatus,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (engineState.isReady) SuccessGreen else MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(strings.ffmpegStatusLabel, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = if (engineState.ffmpegAvailable) strings.statusReady else strings.statusUnavailable,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (engineState.ffmpegAvailable) SuccessGreen else MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onUpdateYtDlp,
+                            enabled = engineState.isReady && !engineState.isUpdating
+                        ) {
+                            if (engineState.isUpdating) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp))
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (engineState.isUpdating) strings.updatingYtdlpMsg else strings.updateYtdlpBtn
+                            )
+                        }
+
+                        OutlinedButton(onClick = onOpenLogs) {
+                            Icon(Icons.Rounded.Description, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.viewLogsBtn)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

@@ -1,0 +1,152 @@
+package com.vmtube.app
+
+import com.vmtube.app.core.model.UpdateProviderKind
+import com.vmtube.app.core.util.AppUpdateParser
+import com.vmtube.app.core.util.ReleaseApkAsset
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AppUpdateParserTest {
+
+    @Test
+    fun resolvesIzzyOnDroidCodebergGitHubAndJsonEndpoints() {
+        val izzy = AppUpdateParser.resolveEndpoint("https://apt.izzysoft.de/fdroid/repo")
+        assertNotNull(izzy)
+        assertEquals(UpdateProviderKind.IZZY_ON_DROID, izzy?.providerKind)
+        assertEquals("https://apt.izzysoft.de/fdroid/repo/index-v2.json", izzy?.apiUrl)
+        assertEquals("IzzyOnDroid", izzy?.providerLabel)
+
+        val gh = AppUpdateParser.resolveEndpoint("https://github.com/alice/VMTube")
+        assertNotNull(gh)
+        assertEquals(UpdateProviderKind.GITHUB, gh?.providerKind)
+        assertEquals("https://api.github.com/repos/alice/VMTube/releases/latest", gh?.apiUrl)
+
+        val cb = AppUpdateParser.resolveEndpoint("https://codeberg.org/alice/VMTube")
+        assertNotNull(cb)
+        assertEquals(UpdateProviderKind.CODEBERG, cb?.providerKind)
+        assertEquals("https://codeberg.org/api/v1/repos/alice/VMTube/releases/latest", cb?.apiUrl)
+
+        val custom = AppUpdateParser.resolveEndpoint("https://example.org/vmtube/version.json")
+        assertNotNull(custom)
+        assertEquals(UpdateProviderKind.CUSTOM_JSON, custom?.providerKind)
+    }
+
+    @Test
+    fun parsesIzzyOnDroidFdroidIndexV2WithLocalizedChangelogAndSha256() {
+        val indexV2 = """
+            {
+              "repo": {
+                "address": "https://apt.izzysoft.de/fdroid/repo"
+              },
+              "packages": {
+                "com.vmtube.app": {
+                  "versions": {
+                    "oldHash": {
+                      "file": {
+                        "name": "/com.vmtube.app_1.apk",
+                        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "size": 42000000
+                      },
+                      "manifest": {
+                        "versionName": "1.0.0",
+                        "versionCode": 1
+                      }
+                    },
+                    "newHash": {
+                      "file": {
+                        "name": "/com.vmtube.app_2.apk",
+                        "sha256": "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+                        "size": 45123456
+                      },
+                      "manifest": {
+                        "versionName": "1.1.0",
+                        "versionCode": 2,
+                        "nativecode": ["arm64-v8a", "armeabi-v7a"]
+                      },
+                      "whatsNew": {
+                        "fr-FR": "Nouveau lecteur custom YouTube",
+                        "en-US": "New custom YouTube player"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val endpoint = AppUpdateParser.resolveEndpoint("https://apt.izzysoft.de/fdroid/repo")!!
+        val parsed = AppUpdateParser.parseUpdatePayload(
+            rawBody = indexV2,
+            endpoint = endpoint,
+            packageName = "com.vmtube.app",
+            preferredLanguage = "fr",
+            supportedAbis = listOf("arm64-v8a")
+        )
+        assertNotNull(parsed)
+        assertEquals("1.1.0", parsed?.versionName)
+        assertEquals(2, parsed?.versionCode)
+        assertEquals("https://apt.izzysoft.de/fdroid/repo/com.vmtube.app_2.apk", parsed?.apkDownloadUrl)
+        assertEquals("Nouveau lecteur custom YouTube", parsed?.changelog)
+        assertEquals("1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef", parsed?.sha256)
+        assertTrue(AppUpdateParser.isNewerVersion("1.0.0", 1, parsed!!.versionName, parsed.versionCode))
+    }
+
+    @Test
+    fun parsesGitHubReleaseAndPicksBestAbiApk() {
+        val ghRelease = """
+            {
+              "tag_name": "v1.2.0",
+              "html_url": "https://github.com/alice/VMTube/releases/tag/v1.2.0",
+              "body": "Améliorations diverses\nVMTube-1.2.0-arm64-v8a.apk sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+              "assets": [
+                {
+                  "name": "VMTube-1.2.0-debug.apk",
+                  "size": 50000000,
+                  "browser_download_url": "https://github.com/alice/VMTube/releases/download/v1.2.0/VMTube-1.2.0-debug.apk"
+                },
+                {
+                  "name": "VMTube-1.2.0-armeabi-v7a.apk",
+                  "size": 41000000,
+                  "browser_download_url": "https://github.com/alice/VMTube/releases/download/v1.2.0/VMTube-1.2.0-armeabi-v7a.apk"
+                },
+                {
+                  "name": "VMTube-1.2.0-arm64-v8a.apk",
+                  "size": 43000000,
+                  "browser_download_url": "https://github.com/alice/VMTube/releases/download/v1.2.0/VMTube-1.2.0-arm64-v8a.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val endpoint = AppUpdateParser.resolveEndpoint("https://github.com/alice/VMTube")!!
+        val parsed = AppUpdateParser.parseUpdatePayload(
+            rawBody = ghRelease,
+            endpoint = endpoint,
+            packageName = "com.vmtube.app",
+            preferredLanguage = "fr",
+            supportedAbis = listOf("arm64-v8a", "armeabi-v7a")
+        )
+        assertNotNull(parsed)
+        assertEquals("1.2.0", parsed?.versionName)
+        assertTrue(parsed!!.apkDownloadUrl.endsWith("VMTube-1.2.0-arm64-v8a.apk"))
+        assertEquals("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", parsed.sha256)
+    }
+
+    @Test
+    fun comparesVersionsAndSelectsUniversalFallback() {
+        assertTrue(AppUpdateParser.isNewerVersion("1.2.0", 2, "1.10.0", null))
+        assertTrue(AppUpdateParser.isNewerVersion("1.1.0-beta1", 1, "1.1.0", null))
+        assertFalse(AppUpdateParser.isNewerVersion("1.2.0", 5, "1.2.0", 5))
+        assertFalse(AppUpdateParser.isNewerVersion("2.0.0", 10, "1.9.9", null))
+
+        val assets = listOf(
+            ReleaseApkAsset("VMTube-1.1.0-x86_64.apk", "https://example.org/x86.apk"),
+            ReleaseApkAsset("VMTube-1.1.0-universal.apk", "https://example.org/uni.apk")
+        )
+        val picked = AppUpdateParser.selectBestApkAsset(assets, listOf("arm64-v8a"))
+        assertEquals("VMTube-1.1.0-universal.apk", picked?.name)
+    }
+}

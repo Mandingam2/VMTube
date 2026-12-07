@@ -1,0 +1,373 @@
+package com.vmtube.app.data.settings
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.vmtube.app.core.model.AppSettings
+import com.vmtube.app.core.model.AudioFormat
+import com.vmtube.app.core.model.ContentMode
+import com.vmtube.app.core.model.DownloadMode
+import com.vmtube.app.core.model.SavedPlaybackSession
+import com.vmtube.app.core.model.SponsorBlockCategory
+import com.vmtube.app.core.model.ThemePreference
+import com.vmtube.app.core.model.VideoContainer
+import com.vmtube.app.core.util.YouTubeCookieSanitizer
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "vmtube_settings")
+
+class SettingsRepository(private val context: Context) {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private object Keys {
+        val LANGUAGE = stringPreferencesKey("language")
+        val THEME = stringPreferencesKey("theme")
+        val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val LAST_CONTENT_MODE = stringPreferencesKey("last_content_mode")
+
+        val DOWNLOAD_TREE_URI = stringPreferencesKey("download_tree_uri")
+        val DOWNLOAD_FOLDER_NAME = stringPreferencesKey("download_folder_name")
+        val ASK_DOWNLOAD_LOCATION = booleanPreferencesKey("ask_download_location")
+        val ASK_FORMAT_QUALITY = booleanPreferencesKey("ask_format_quality")
+
+        val DEFAULT_DOWNLOAD_MODE = stringPreferencesKey("default_download_mode")
+        val DEFAULT_VIDEO_CONTAINER = stringPreferencesKey("default_video_container")
+        val DEFAULT_VIDEO_QUALITY = intPreferencesKey("default_video_quality")
+        val DEFAULT_AUDIO_FORMAT = stringPreferencesKey("default_audio_format")
+        val DEFAULT_AUDIO_BITRATE = stringPreferencesKey("default_audio_bitrate")
+
+        val DEFAULT_EMBED_METADATA = booleanPreferencesKey("default_embed_metadata")
+        val DEFAULT_EMBED_THUMBNAIL = booleanPreferencesKey("default_embed_thumbnail")
+        val DEFAULT_EMBED_SUBS = booleanPreferencesKey("default_embed_subs")
+        val DEFAULT_DOWNLOAD_LYRICS = booleanPreferencesKey("default_download_lyrics")
+
+        val MAX_CONCURRENT_DOWNLOADS = intPreferencesKey("max_concurrent_downloads")
+        val CONCURRENT_FRAGMENTS = intPreferencesKey("concurrent_fragments")
+        val PREVIEW_VIDEO_QUALITY = stringPreferencesKey("preview_video_quality")
+        val PREVIEW_AUDIO_QUALITY = stringPreferencesKey("preview_audio_quality")
+
+        val SPONSORBLOCK_ENABLED = booleanPreferencesKey("sponsorblock_enabled")
+        val SPONSORBLOCK_CATEGORIES = stringPreferencesKey("sponsorblock_categories")
+        val SPONSORBLOCK_ACCURATE_CUT = booleanPreferencesKey("sponsorblock_accurate_cut")
+
+        val GOOGLE_COOKIE_HEADER = stringPreferencesKey("google_cookie_header")
+        val GOOGLE_ACCOUNT_NAME = stringPreferencesKey("google_account_name")
+        val GOOGLE_ACCOUNT_EMAIL = stringPreferencesKey("google_account_email")
+        val GOOGLE_ACCOUNT_AVATAR = stringPreferencesKey("google_account_avatar")
+        val MUSIXMATCH_API_KEY = stringPreferencesKey("musixmatch_api_key")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val UPDATE_SOURCE_URL = stringPreferencesKey("update_source_url")
+        val IGNORED_UPDATE_VERSION = stringPreferencesKey("ignored_update_version")
+        val RECENT_SEARCHES = stringPreferencesKey("recent_searches")
+        val LAST_PLAYBACK_SESSION = stringPreferencesKey("last_playback_session")
+    }
+
+    val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
+        val defaultCats = setOf(SponsorBlockCategory.SPONSOR, SponsorBlockCategory.MUSIC_OFFTOPIC)
+        val rawCats = prefs[Keys.SPONSORBLOCK_CATEGORIES]
+        val categories = if (rawCats == null) {
+            defaultCats
+        } else {
+            rawCats.split(",")
+                .mapNotNull { SponsorBlockCategory.fromWireKey(it) }
+                .toSet()
+        }
+
+        val recent = prefs[Keys.RECENT_SEARCHES]?.let { raw ->
+            runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+        } ?: emptyList()
+
+        AppSettings(
+            language = prefs[Keys.LANGUAGE] ?: "fr",
+            theme = prefs[Keys.THEME]?.let { runCatching { ThemePreference.valueOf(it) }.getOrNull() }
+                ?: ThemePreference.SYSTEM,
+            dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
+            lastContentMode = prefs[Keys.LAST_CONTENT_MODE]?.let {
+                runCatching { ContentMode.valueOf(it) }.getOrNull()
+            } ?: ContentMode.YOUTUBE,
+            downloadTreeUri = prefs[Keys.DOWNLOAD_TREE_URI]?.takeIf { it.isNotBlank() },
+            downloadFolderName = prefs[Keys.DOWNLOAD_FOLDER_NAME] ?: "Downloads/VMTube",
+            askDownloadLocation = prefs[Keys.ASK_DOWNLOAD_LOCATION] ?: true,
+            askFormatQuality = prefs[Keys.ASK_FORMAT_QUALITY] ?: true,
+            defaultDownloadMode = prefs[Keys.DEFAULT_DOWNLOAD_MODE]?.let {
+                runCatching { DownloadMode.valueOf(it) }.getOrNull()
+            } ?: DownloadMode.VIDEO,
+            defaultVideoContainer = VideoContainer.fromExt(prefs[Keys.DEFAULT_VIDEO_CONTAINER]),
+            defaultVideoQuality = prefs[Keys.DEFAULT_VIDEO_QUALITY] ?: 1080,
+            defaultAudioFormat = AudioFormat.fromExt(prefs[Keys.DEFAULT_AUDIO_FORMAT]),
+            defaultAudioBitrate = prefs[Keys.DEFAULT_AUDIO_BITRATE] ?: "320",
+            defaultEmbedMetadata = prefs[Keys.DEFAULT_EMBED_METADATA] ?: true,
+            defaultEmbedThumbnail = prefs[Keys.DEFAULT_EMBED_THUMBNAIL] ?: true,
+            defaultEmbedSubs = prefs[Keys.DEFAULT_EMBED_SUBS] ?: false,
+            defaultDownloadLyrics = prefs[Keys.DEFAULT_DOWNLOAD_LYRICS] ?: true,
+            maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT_DOWNLOADS] ?: 2).coerceIn(1, 3),
+            concurrentFragments = (prefs[Keys.CONCURRENT_FRAGMENTS] ?: 4).coerceIn(1, 16),
+            previewVideoQuality = prefs[Keys.PREVIEW_VIDEO_QUALITY] ?: "best",
+            previewAudioQuality = prefs[Keys.PREVIEW_AUDIO_QUALITY] ?: "best",
+            sponsorBlockEnabled = prefs[Keys.SPONSORBLOCK_ENABLED] ?: false,
+            sponsorBlockCategories = categories,
+            sponsorBlockAccurateCut = prefs[Keys.SPONSORBLOCK_ACCURATE_CUT] ?: false,
+            googleCookieHeader = prefs[Keys.GOOGLE_COOKIE_HEADER]?.takeIf { it.isNotBlank() },
+            googleAccountName = prefs[Keys.GOOGLE_ACCOUNT_NAME]?.takeIf { it.isNotBlank() },
+            googleAccountEmail = prefs[Keys.GOOGLE_ACCOUNT_EMAIL]?.takeIf { it.isNotBlank() },
+            googleAccountAvatarUrl = prefs[Keys.GOOGLE_ACCOUNT_AVATAR]?.takeIf { it.isNotBlank() },
+            musixmatchApiKey = prefs[Keys.MUSIXMATCH_API_KEY]?.takeIf { it.isNotBlank() },
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            updateSourceUrl = prefs[Keys.UPDATE_SOURCE_URL]?.takeIf { it.isNotBlank() }
+                ?: AppSettings.DEFAULT_UPDATE_SOURCE_URL,
+            ignoredUpdateVersion = prefs[Keys.IGNORED_UPDATE_VERSION]?.takeIf { it.isNotBlank() },
+            recentSearches = recent
+        )
+    }
+
+    suspend fun current(): AppSettings = settingsFlow.first()
+
+    suspend fun setLanguage(language: String) {
+        context.dataStore.edit { it[Keys.LANGUAGE] = language }
+    }
+
+    suspend fun setTheme(theme: ThemePreference) {
+        context.dataStore.edit { it[Keys.THEME] = theme.name }
+    }
+
+    suspend fun setDynamicColor(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setLastContentMode(mode: ContentMode) {
+        context.dataStore.edit { it[Keys.LAST_CONTENT_MODE] = mode.name }
+    }
+
+    suspend fun setDownloadLocation(treeUri: String?, folderName: String) {
+        context.dataStore.edit {
+            if (treeUri.isNullOrBlank()) {
+                it.remove(Keys.DOWNLOAD_TREE_URI)
+            } else {
+                it[Keys.DOWNLOAD_TREE_URI] = treeUri
+            }
+            it[Keys.DOWNLOAD_FOLDER_NAME] = folderName
+        }
+    }
+
+    suspend fun setAskDownloadLocation(ask: Boolean) {
+        context.dataStore.edit { it[Keys.ASK_DOWNLOAD_LOCATION] = ask }
+    }
+
+    suspend fun setAskFormatQuality(ask: Boolean) {
+        context.dataStore.edit { it[Keys.ASK_FORMAT_QUALITY] = ask }
+    }
+
+    suspend fun saveDefaultFormats(
+        mode: DownloadMode,
+        videoContainer: VideoContainer,
+        videoQuality: Int,
+        audioFormat: AudioFormat,
+        audioBitrate: String,
+        embedMetadata: Boolean,
+        embedThumbnail: Boolean,
+        embedSubs: Boolean,
+        downloadLyrics: Boolean = true
+    ) {
+        context.dataStore.edit {
+            it[Keys.DEFAULT_DOWNLOAD_MODE] = mode.name
+            it[Keys.DEFAULT_VIDEO_CONTAINER] = videoContainer.ext
+            it[Keys.DEFAULT_VIDEO_QUALITY] = videoQuality
+            it[Keys.DEFAULT_AUDIO_FORMAT] = audioFormat.ext
+            it[Keys.DEFAULT_AUDIO_BITRATE] = audioBitrate
+            it[Keys.DEFAULT_EMBED_METADATA] = embedMetadata
+            it[Keys.DEFAULT_EMBED_THUMBNAIL] = embedThumbnail
+            it[Keys.DEFAULT_EMBED_SUBS] = embedSubs
+            it[Keys.DEFAULT_DOWNLOAD_LYRICS] = downloadLyrics
+        }
+    }
+
+    suspend fun setDefaultDownloadLyrics(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.DEFAULT_DOWNLOAD_LYRICS] = enabled }
+    }
+
+    suspend fun setMaxConcurrentDownloads(value: Int) {
+        context.dataStore.edit { it[Keys.MAX_CONCURRENT_DOWNLOADS] = value.coerceIn(1, 3) }
+    }
+
+    suspend fun setConcurrentFragments(value: Int) {
+        context.dataStore.edit { it[Keys.CONCURRENT_FRAGMENTS] = value.coerceIn(1, 16) }
+    }
+
+    suspend fun setPreviewVideoQuality(value: String) {
+        context.dataStore.edit { it[Keys.PREVIEW_VIDEO_QUALITY] = value }
+    }
+
+    suspend fun setPreviewAudioQuality(value: String) {
+        context.dataStore.edit { it[Keys.PREVIEW_AUDIO_QUALITY] = value }
+    }
+
+    suspend fun setSponsorBlockEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SPONSORBLOCK_ENABLED] = enabled }
+    }
+
+    suspend fun setSponsorBlockAccurateCut(accurate: Boolean) {
+        context.dataStore.edit { it[Keys.SPONSORBLOCK_ACCURATE_CUT] = accurate }
+    }
+
+    suspend fun toggleSponsorBlockCategory(category: SponsorBlockCategory) {
+        context.dataStore.edit { prefs ->
+            val currentRaw = prefs[Keys.SPONSORBLOCK_CATEGORIES]
+            val current = if (currentRaw == null) {
+                mutableSetOf(SponsorBlockCategory.SPONSOR, SponsorBlockCategory.MUSIC_OFFTOPIC)
+            } else {
+                currentRaw.split(",").mapNotNull { SponsorBlockCategory.fromWireKey(it) }.toMutableSet()
+            }
+            if (!current.add(category)) {
+                current.remove(category)
+            }
+            prefs[Keys.SPONSORBLOCK_CATEGORIES] = current.joinToString(",") { it.wireKey }
+        }
+    }
+
+    suspend fun saveGoogleSession(
+        cookieHeader: String,
+        accountName: String,
+        accountEmail: String,
+        avatarUrl: String
+    ) {
+        val cleanCookies = YouTubeCookieSanitizer.sanitize(cookieHeader).ifBlank { cookieHeader }
+        context.dataStore.edit {
+            it[Keys.GOOGLE_COOKIE_HEADER] = cleanCookies
+            it[Keys.GOOGLE_ACCOUNT_NAME] = accountName
+            it[Keys.GOOGLE_ACCOUNT_EMAIL] = accountEmail
+            it[Keys.GOOGLE_ACCOUNT_AVATAR] = avatarUrl
+        }
+        writeNetscapeCookieFile(cleanCookies)
+    }
+
+    suspend fun clearGoogleSession() {
+        context.dataStore.edit {
+            it.remove(Keys.GOOGLE_COOKIE_HEADER)
+            it.remove(Keys.GOOGLE_ACCOUNT_NAME)
+            it.remove(Keys.GOOGLE_ACCOUNT_EMAIL)
+            it.remove(Keys.GOOGLE_ACCOUNT_AVATAR)
+        }
+        runCatching { getCookieFile().delete() }
+    }
+
+    suspend fun setMusixmatchApiKey(apiKey: String?) {
+        val clean = apiKey?.trim().orEmpty()
+        context.dataStore.edit {
+            if (clean.isEmpty()) {
+                it.remove(Keys.MUSIXMATCH_API_KEY)
+            } else {
+                it[Keys.MUSIXMATCH_API_KEY] = clean
+            }
+        }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun setUpdateSourceUrl(url: String?) {
+        val clean = url?.trim().orEmpty()
+        context.dataStore.edit {
+            if (clean.isEmpty()) {
+                it[Keys.UPDATE_SOURCE_URL] = AppSettings.DEFAULT_UPDATE_SOURCE_URL
+            } else {
+                it[Keys.UPDATE_SOURCE_URL] = clean
+            }
+        }
+    }
+
+    suspend fun setIgnoredUpdateVersion(version: String?) {
+        val clean = version?.trim().orEmpty()
+        context.dataStore.edit {
+            if (clean.isEmpty()) {
+                it.remove(Keys.IGNORED_UPDATE_VERSION)
+            } else {
+                it[Keys.IGNORED_UPDATE_VERSION] = clean
+            }
+        }
+    }
+
+    suspend fun addRecentSearch(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val existing = prefs[Keys.RECENT_SEARCHES]?.let { raw ->
+                runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+            } ?: emptyList()
+            val updated = (listOf(clean) + existing.filterNot { it.equals(clean, ignoreCase = true) })
+                .take(15)
+            prefs[Keys.RECENT_SEARCHES] = json.encodeToString(updated)
+        }
+    }
+
+    suspend fun clearRecentSearches() {
+        context.dataStore.edit { it.remove(Keys.RECENT_SEARCHES) }
+    }
+
+    suspend fun saveLastPlaybackSession(session: SavedPlaybackSession?) {
+        context.dataStore.edit { prefs ->
+            if (session == null) {
+                prefs.remove(Keys.LAST_PLAYBACK_SESSION)
+            } else {
+                // Cap stored queue size to 100 items around current index to keep DataStore compact
+                val trimmedQueue = if (session.queue.size > 100) {
+                    val start = (session.queueIndex - 20).coerceAtLeast(0)
+                    val end = (start + 100).coerceAtMost(session.queue.size)
+                    session.queue.subList(start, end)
+                } else {
+                    session.queue
+                }
+                val adjustedIdx = if (session.queue.size > 100) {
+                    val start = (session.queueIndex - 20).coerceAtLeast(0)
+                    (session.queueIndex - start).coerceIn(0, (trimmedQueue.size - 1).coerceAtLeast(0))
+                } else {
+                    session.queueIndex.coerceIn(0, (trimmedQueue.size - 1).coerceAtLeast(0))
+                }
+                val compact = session.copy(queue = trimmedQueue, queueIndex = adjustedIdx)
+                prefs[Keys.LAST_PLAYBACK_SESSION] = json.encodeToString(compact)
+            }
+        }
+    }
+
+    suspend fun getLastPlaybackSession(): SavedPlaybackSession? {
+        val raw = context.dataStore.data.first()[Keys.LAST_PLAYBACK_SESSION] ?: return null
+        return runCatching { json.decodeFromString<SavedPlaybackSession>(raw) }.getOrNull()
+    }
+
+    fun getCookieFile(): File = File(context.filesDir, "google_session_cookies.txt")
+
+    fun getActiveCookieFileOrNull(cookieHeader: String?): File? {
+        if (cookieHeader.isNullOrBlank()) return null
+        val file = getCookieFile()
+        if (!file.exists() || file.length() == 0L) {
+            writeNetscapeCookieFile(cookieHeader)
+        }
+        return file.takeIf { it.exists() && it.length() > 0L }
+    }
+
+    fun writeNetscapeCookieFile(cookieHeader: String): File {
+        val file = getCookieFile()
+        val sanitized = YouTubeCookieSanitizer.sanitize(cookieHeader).ifBlank { cookieHeader }
+        val sb = StringBuilder("# Netscape HTTP Cookie File\n")
+        val pairs = YouTubeCookieSanitizer.parseCookieMap(sanitized).entries.toList()
+        val expiry = "2147483647"
+        for ((name, value) in pairs) {
+            if (name.isNotBlank() && value.isNotBlank()) {
+                sb.append(".youtube.com\tTRUE\t/\tTRUE\t$expiry\t$name\t$value\n")
+            }
+        }
+        file.writeText(sb.toString())
+        return file
+    }
+}

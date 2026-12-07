@@ -1,0 +1,5 @@
+• Première version publique de VMTube (1.0.0)
+• Lecteur vidéo custom style YouTube moderne + Picture-in-Picture
+• Bascule Audio ↔ Vidéo synchronisée, paroles temps réel & Romaji hors-ligne
+• Téléchargements audio/vidéo + SponsorBlock + file de lecture interactive
+• Système de mise à jour intégré (IzzyOnDroid / Codeberg / GitHub)

@@ -1,0 +1,1431 @@
+package com.vmtube.app.ui
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.vmtube.app.VMTubeApplication
+import com.vmtube.app.core.i18n.LocalAppStrings
+import com.vmtube.app.core.i18n.stringsForLanguage
+import com.vmtube.app.core.model.AppSettings
+import com.vmtube.app.core.model.AudioFormat
+import com.vmtube.app.core.model.ContentMode
+import com.vmtube.app.core.model.DownloadMode
+import com.vmtube.app.core.model.DownloadRequestConfig
+import com.vmtube.app.core.model.DownloadedMedia
+import com.vmtube.app.core.model.FeedShelf
+import com.vmtube.app.core.model.LikeRating
+import com.vmtube.app.core.model.LocalPlaylist
+import com.vmtube.app.core.model.MediaItem
+import com.vmtube.app.core.model.MusicSearchFilter
+import com.vmtube.app.core.model.PlaybackMode
+import com.vmtube.app.core.model.PlaylistDetails
+import com.vmtube.app.core.model.ResolvedMediaInfo
+import com.vmtube.app.core.model.SponsorBlockCategory
+import com.vmtube.app.core.model.ThemePreference
+import com.vmtube.app.core.model.VideoContainer
+import com.vmtube.app.core.util.ParsedInput
+import com.vmtube.app.core.util.UrlParser
+import com.vmtube.app.core.util.YouTubeCookieSanitizer
+import com.vmtube.app.data.network.InnertubeAuthException
+import com.vmtube.app.ui.components.DownloadSheet
+import com.vmtube.app.ui.components.FullPlayerSheet
+import com.vmtube.app.ui.components.MediaActionSheet
+import com.vmtube.app.ui.components.MiniPlayerBar
+import com.vmtube.app.ui.components.PlaylistPickerDialog
+import com.vmtube.app.ui.components.UpdateDialog
+import com.vmtube.app.ui.screens.GoogleLoginScreen
+import com.vmtube.app.ui.screens.extractYouTubeCookiesFromWebView
+import com.vmtube.app.ui.screens.HomeScreen
+import com.vmtube.app.ui.screens.LibraryScreen
+import com.vmtube.app.ui.screens.LogsScreen
+import com.vmtube.app.ui.screens.PlaylistScreen
+import com.vmtube.app.ui.screens.SearchScreen
+import com.vmtube.app.ui.screens.SettingsScreen
+import com.vmtube.app.ui.theme.VMTubeTheme
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class HomeUiState(
+    val shelves: List<FeedShelf> = emptyList(),
+    val isLoading: Boolean = true,
+    val errorMessage: String? = null
+)
+
+data class SearchUiState(
+    val query: String = "",
+    val musicSearchFilter: MusicSearchFilter = MusicSearchFilter.ALL,
+    val results: List<MediaItem> = emptyList(),
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val hasSearched: Boolean = false
+)
+
+data class PlaylistUiState(
+    val isOpen: Boolean = false,
+    val isLoading: Boolean = false,
+    val details: PlaylistDetails? = null,
+    val errorMessage: String? = null
+)
+
+data class GoogleSyncState(
+    val isSyncing: Boolean = false,
+    val syncedHistory: List<MediaItem> = emptyList(),
+    val syncedPlaylists: List<PlaylistDetails> = emptyList()
+)
+
+data class RemotePlaylistsPickerState(
+    val isLoading: Boolean = false,
+    val youtubePlaylists: List<PlaylistDetails> = emptyList(),
+    val ytMusicPlaylists: List<PlaylistDetails> = emptyList()
+)
+
+data class PendingDownloadSheet(
+    val item: MediaItem,
+    val batchItems: List<MediaItem>? = null,
+    val initialModeOverride: DownloadMode? = null,
+    val locationOnlyMode: Boolean = false
+)
+
+class VMTubeViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = VMTubeApplication.from(application)
+    val settingsRepo = app.settingsRepository
+    val database = app.database
+    val storageManager = app.storageManager
+    val playerController = app.playerController
+    val downloadManager = app.downloadManager
+    val ytDlpEngine = app.ytDlpEngine
+    val appUpdateManager = app.appUpdateManager
+    val logger = app.appLogger
+
+    val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
+    val downloads = database.downloads
+    val localHistory = database.history
+    val localPlaylists = database.playlists
+    val jobs = downloadManager.jobs
+    val playerState = playerController.uiState
+    val engineState = ytDlpEngine.state
+    val updateState = appUpdateManager.state
+
+    private val _contentMode = MutableStateFlow(ContentMode.YOUTUBE)
+    val contentMode: StateFlow<ContentMode> = _contentMode.asStateFlow()
+
+    private val _homeState = MutableStateFlow(HomeUiState())
+    val homeState: StateFlow<HomeUiState> = _homeState.asStateFlow()
+
+    private val _searchState = MutableStateFlow(SearchUiState())
+    val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
+
+    private val _playlistState = MutableStateFlow(PlaylistUiState())
+    val playlistState: StateFlow<PlaylistUiState> = _playlistState.asStateFlow()
+
+    private val _googleSync = MutableStateFlow(GoogleSyncState())
+    val googleSync: StateFlow<GoogleSyncState> = _googleSync.asStateFlow()
+
+    private val _remotePickerPlaylists = MutableStateFlow(RemotePlaylistsPickerState())
+    val remotePickerPlaylists: StateFlow<RemotePlaylistsPickerState> = _remotePickerPlaylists.asStateFlow()
+
+    private var initialModeLoaded = false
+
+    init {
+        viewModelScope.launch {
+            val initial = settingsRepo.current()
+            if (!initialModeLoaded) {
+                initialModeLoaded = true
+                _contentMode.value = initial.lastContentMode
+            }
+            if (initial.isGoogleSignedIn) {
+                healGoogleCookiesFromWebViewIfNeeded(forceCheck = false)
+            }
+            launch {
+                playerController.restoreLastPlaybackSessionIfNeeded()
+            }
+            launch {
+                appUpdateManager.checkForUpdates(manual = false)
+            }
+            loadHomeFeed(force = true)
+            if (settingsRepo.current().isGoogleSignedIn) {
+                refreshGoogleSync()
+            }
+        }
+    }
+
+    /**
+     * Automatically repairs sessions captured by earlier builds that mixed `.google.com`
+     * / `accounts.google.com` cookies into YouTube's cookie header by extracting clean
+     * YouTube-only cookies directly from Android WebView's CookieManager.
+     */
+    private suspend fun healGoogleCookiesFromWebViewIfNeeded(forceCheck: Boolean): Boolean {
+        val cur = settingsRepo.current()
+        val stored = cur.googleCookieHeader ?: return false
+        val needsHeal = forceCheck ||
+            YouTubeCookieSanitizer.hasPollutedGoogleCookies(stored) ||
+            !YouTubeCookieSanitizer.hasValidYouTubeAuth(stored)
+        if (!needsHeal) return false
+
+        val webViewYt = runCatching { extractYouTubeCookiesFromWebView() }.getOrDefault("")
+        val candidate = when {
+            YouTubeCookieSanitizer.hasValidYouTubeAuth(webViewYt) -> webViewYt
+            else -> YouTubeCookieSanitizer.sanitize(stored)
+        }
+        if (candidate.isBlank() || candidate == stored) return false
+
+        val account = app.innertubeClient.fetchAccountInfo(candidate)
+        settingsRepo.saveGoogleSession(
+            cookieHeader = candidate,
+            accountName = account?.name ?: cur.googleAccountName ?: "Google",
+            accountEmail = account?.email?.ifBlank { cur.googleAccountEmail.orEmpty() } ?: cur.googleAccountEmail.orEmpty(),
+            avatarUrl = account?.avatarUrl?.ifBlank { cur.googleAccountAvatarUrl.orEmpty() } ?: cur.googleAccountAvatarUrl.orEmpty()
+        )
+        logger.info("GoogleSync", "Auto-healed YouTube-only cookies (accountVerified=${account != null})")
+        return true
+    }
+
+    fun setContentMode(mode: ContentMode) {
+        if (_contentMode.value == mode) return
+        _contentMode.value = mode
+        viewModelScope.launch {
+            settingsRepo.setLastContentMode(mode)
+        }
+        loadHomeFeed(force = true)
+        if (_searchState.value.hasSearched && _searchState.value.query.isNotBlank()) {
+            submitSearchOrUrl(_searchState.value.query)
+        }
+        if (settings.value.isGoogleSignedIn) {
+            refreshGoogleSync()
+        }
+    }
+
+    fun loadHomeFeed(force: Boolean = false) {
+        if (!force && _homeState.value.shelves.isNotEmpty()) return
+        val mode = _contentMode.value
+        viewModelScope.launch {
+            val curSettings = settingsRepo.current()
+            _homeState.update { it.copy(isLoading = true, errorMessage = null) }
+            runCatching {
+                app.innertubeClient.fetchHomeFeed(
+                    mode = mode,
+                    language = curSettings.language,
+                    cookieHeader = curSettings.googleCookieHeader
+                )
+            }.onSuccess { shelves ->
+                _homeState.value = HomeUiState(
+                    shelves = shelves,
+                    isLoading = false,
+                    errorMessage = if (shelves.isEmpty()) "No content found" else null
+                )
+            }.onFailure { err ->
+                logger.warn("HomeFeed", "Failed to load home feed", err)
+                _homeState.update {
+                    it.copy(isLoading = false, errorMessage = err.message ?: "Network error")
+                }
+            }
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _searchState.update { it.copy(query = query) }
+    }
+
+    fun setMusicSearchFilter(filter: MusicSearchFilter) {
+        if (_searchState.value.musicSearchFilter == filter) return
+        _searchState.update { it.copy(musicSearchFilter = filter) }
+        val q = _searchState.value.query.trim()
+        if (_searchState.value.hasSearched && q.isNotBlank() && _contentMode.value == ContentMode.YOUTUBE_MUSIC) {
+            submitSearchOrUrl(q)
+        }
+    }
+
+    fun submitSearchOrUrl(rawInput: String) {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return
+        when (val parsed = UrlParser.parse(trimmed, _contentMode.value)) {
+            is ParsedInput.Video -> openParsedVideo(parsed)
+            is ParsedInput.PlaylistOrMix -> openPlaylistOrMix(
+                playlistId = parsed.playlistId,
+                seedVideoId = parsed.seedVideoId,
+                mode = parsed.contentMode,
+                fallbackUrl = parsed.normalizedUrl
+            )
+            is ParsedInput.SearchQuery -> {
+                val mode = _contentMode.value
+                val musicFilter = _searchState.value.musicSearchFilter
+                val curSettings = settings.value
+                viewModelScope.launch {
+                    _searchState.update { it.copy(isLoading = true, errorMessage = null, hasSearched = true) }
+                    settingsRepo.addRecentSearch(trimmed)
+                    runCatching {
+                        app.innertubeClient.search(
+                            query = trimmed,
+                            mode = mode,
+                            language = curSettings.language,
+                            cookieHeader = curSettings.googleCookieHeader,
+                            musicFilter = musicFilter
+                        )
+                    }.onSuccess { items ->
+                        _searchState.update {
+                            it.copy(results = items, isLoading = false, errorMessage = null, hasSearched = true)
+                        }
+                    }.onFailure { err ->
+                        logger.warn("Search", "Search failed for '$trimmed'", err)
+                        _searchState.update {
+                            it.copy(isLoading = false, errorMessage = err.message ?: "Search failed")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun openParsedVideo(parsed: ParsedInput.Video, preferredMode: PlaybackMode? = null) {
+        val item = MediaItem(
+            id = parsed.videoId,
+            title = parsed.videoId,
+            author = "",
+            thumbnailUrl = "https://i.ytimg.com/vi/${parsed.videoId}/hqdefault.jpg",
+            contentMode = parsed.contentMode,
+            url = parsed.normalizedUrl
+        )
+        playerController.playItem(item, preferredMode = preferredMode)
+    }
+
+    fun openPlaylistOrMix(
+        playlistId: String,
+        seedVideoId: String?,
+        mode: ContentMode,
+        fallbackUrl: String? = null
+    ) {
+        val curSettings = settings.value
+        viewModelScope.launch {
+            _playlistState.value = PlaylistUiState(isOpen = true, isLoading = true)
+            runCatching {
+                val primary = app.innertubeClient.fetchPlaylistOrMix(
+                    playlistId = playlistId,
+                    seedVideoId = seedVideoId,
+                    mode = mode,
+                    language = curSettings.language,
+                    cookieHeader = curSettings.googleCookieHeader
+                )
+                if (primary.items.isNotEmpty()) {
+                    primary
+                } else {
+                    val cookieFile = settingsRepo.getActiveCookieFileOrNull(curSettings.googleCookieHeader)
+                    val targetUrl = fallbackUrl ?: "https://www.youtube.com/playlist?list=$playlistId"
+                    ytDlpEngine.extractPlaylistFlat(targetUrl, cookieFile)
+                }
+            }.onSuccess { details ->
+                _playlistState.value = PlaylistUiState(
+                    isOpen = true,
+                    isLoading = false,
+                    details = details,
+                    errorMessage = if (details.items.isEmpty()) "Playlist vide ou inaccessible" else null
+                )
+            }.onFailure { err ->
+                logger.warn("Playlist", "Failed to load playlist $playlistId", err)
+                _playlistState.value = PlaylistUiState(
+                    isOpen = true,
+                    isLoading = false,
+                    errorMessage = err.message ?: "Playlist error"
+                )
+            }
+        }
+    }
+
+    fun openLocalPlaylist(playlist: LocalPlaylist) {
+        viewModelScope.launch {
+            _playlistState.value = PlaylistUiState(isOpen = true, isLoading = true)
+            val tracks = database.getPlaylistTracks(playlist.id)
+            _playlistState.value = PlaylistUiState(
+                isOpen = true,
+                isLoading = false,
+                details = PlaylistDetails(
+                    id = playlist.id,
+                    title = playlist.title,
+                    author = "",
+                    thumbnailUrl = playlist.thumbnailUrl,
+                    isMix = false,
+                    isLocal = true,
+                    items = tracks
+                )
+            )
+        }
+    }
+
+    fun closePlaylistScreen() {
+        _playlistState.value = PlaylistUiState(isOpen = false)
+    }
+
+    fun refreshLocalPlaylistIfOpen(playlistId: String) {
+        val open = _playlistState.value.details
+        if (_playlistState.value.isOpen && open?.isLocal == true && open.id == playlistId) {
+            viewModelScope.launch {
+                val tracks = database.getPlaylistTracks(playlistId)
+                val latestMeta = database.playlists.value.firstOrNull { it.id == playlistId }
+                _playlistState.update {
+                    it.copy(
+                        details = open.copy(
+                            title = latestMeta?.title ?: open.title,
+                            items = tracks
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun resolveMediaInfoForSheet(item: MediaItem): ResolvedMediaInfo? {
+        val curSettings = settings.value
+        val fast = if (!item.isPlaylist) {
+            app.innertubeClient.fetchPlayerStreamsFast(
+                videoId = item.id,
+                language = curSettings.language,
+                contentMode = item.contentMode
+            )
+        } else null
+        if (fast != null) return fast
+        val cookieFile = settingsRepo.getActiveCookieFileOrNull(curSettings.googleCookieHeader)
+        return ytDlpEngine.resolveMediaInfo(item.url, cookieFile)
+    }
+
+    fun buildDefaultDownloadConfig(
+        item: MediaItem,
+        modeOverride: DownloadMode? = null
+    ): DownloadRequestConfig {
+        val s = settings.value
+        val mode = modeOverride ?: s.defaultDownloadMode
+        return DownloadRequestConfig(
+            item = item,
+            mode = mode,
+            videoContainer = s.defaultVideoContainer,
+            videoHeight = s.defaultVideoQuality,
+            audioFormat = s.defaultAudioFormat,
+            audioBitrate = s.defaultAudioBitrate,
+            embedMetadata = s.defaultEmbedMetadata,
+            embedThumbnail = s.defaultEmbedThumbnail,
+            embedSubs = s.defaultEmbedSubs,
+            sponsorBlockEnabled = s.sponsorBlockEnabled,
+            sponsorBlockCategories = s.sponsorBlockCategories,
+            sponsorBlockAccurateCut = s.sponsorBlockAccurateCut,
+            treeUri = s.downloadTreeUri,
+            folderDisplayName = s.downloadFolderName,
+            concurrentFragments = s.concurrentFragments,
+            downloadLyrics = s.defaultDownloadLyrics
+        )
+    }
+
+    fun executeDownload(
+        config: DownloadRequestConfig,
+        batchItems: List<MediaItem>?,
+        dontAskLocationAgain: Boolean,
+        dontAskFormatQualityAgain: Boolean
+    ) {
+        viewModelScope.launch {
+            if (dontAskLocationAgain) {
+                settingsRepo.setAskDownloadLocation(false)
+            }
+            if (dontAskFormatQualityAgain) {
+                settingsRepo.setAskFormatQuality(false)
+                settingsRepo.saveDefaultFormats(
+                    mode = config.mode,
+                    videoContainer = config.videoContainer,
+                    videoQuality = config.videoHeight,
+                    audioFormat = config.audioFormat,
+                    audioBitrate = config.audioBitrate,
+                    embedMetadata = config.embedMetadata,
+                    embedThumbnail = config.embedThumbnail,
+                    embedSubs = config.embedSubs,
+                    downloadLyrics = config.downloadLyrics
+                )
+            }
+        }
+        if (!batchItems.isNullOrEmpty()) {
+            downloadManager.enqueueBatch(batchItems, config)
+        } else {
+            downloadManager.enqueue(config)
+        }
+    }
+
+    fun deleteDownloadedMedia(media: DownloadedMedia) {
+        viewModelScope.launch {
+            storageManager.delete(media.videoUri)
+            storageManager.delete(media.audioUri)
+            database.deleteDownloadedMedia(media.mediaId)
+            database.deleteSavedLyrics(media.mediaId)
+            database.deleteSavedSubtitles(media.mediaId)
+        }
+    }
+
+    fun handleGoogleCookiesCaptured(cookieHeader: String) {
+        viewModelScope.launch {
+            val account = app.innertubeClient.fetchAccountInfo(cookieHeader)
+            settingsRepo.saveGoogleSession(
+                cookieHeader = cookieHeader,
+                accountName = account?.name ?: "Google",
+                accountEmail = account?.email.orEmpty(),
+                avatarUrl = account?.avatarUrl.orEmpty()
+            )
+            loadHomeFeed(force = true)
+            refreshGoogleSync()
+        }
+    }
+
+    fun signOutGoogle() {
+        viewModelScope.launch {
+            settingsRepo.clearGoogleSession()
+            _googleSync.value = GoogleSyncState()
+            _remotePickerPlaylists.value = RemotePlaylistsPickerState()
+            loadHomeFeed(force = true)
+        }
+    }
+
+    fun refreshWritableRemotePlaylists(mode: ContentMode) {
+        viewModelScope.launch {
+            val curSettings = settingsRepo.current()
+            val cookie = curSettings.googleCookieHeader ?: return@launch
+            _remotePickerPlaylists.update { it.copy(isLoading = true) }
+            val list = runCatching {
+                app.innertubeClient.fetchWritablePlaylists(mode, curSettings.language, cookie)
+            }.getOrDefault(emptyList())
+            _remotePickerPlaylists.update { cur ->
+                if (mode == ContentMode.YOUTUBE_MUSIC) {
+                    cur.copy(isLoading = false, ytMusicPlaylists = list)
+                } else {
+                    cur.copy(isLoading = false, youtubePlaylists = list)
+                }
+            }
+        }
+    }
+
+    suspend fun addItemToRemotePlaylist(
+        item: MediaItem,
+        playlist: PlaylistDetails,
+        mode: ContentMode
+    ): Boolean {
+        val cookie = settingsRepo.current().googleCookieHeader ?: return false
+        val targetVid = if (mode == ContentMode.YOUTUBE_MUSIC) {
+            item.counterpartAudioId ?: item.id
+        } else {
+            item.counterpartVideoId ?: item.id
+        }
+        return app.innertubeClient.addVideoToRemotePlaylist(playlist.id, targetVid, mode, cookie)
+    }
+
+    suspend fun createRemotePlaylistAndAdd(
+        item: MediaItem,
+        title: String,
+        mode: ContentMode
+    ): PlaylistDetails? {
+        val cookie = settingsRepo.current().googleCookieHeader ?: return null
+        val targetVid = if (mode == ContentMode.YOUTUBE_MUSIC) {
+            item.counterpartAudioId ?: item.id
+        } else {
+            item.counterpartVideoId ?: item.id
+        }
+        val created = app.innertubeClient.createRemotePlaylist(title, targetVid, mode, cookie)
+        if (created != null) {
+            refreshWritableRemotePlaylists(mode)
+            refreshGoogleSync()
+        }
+        return created
+    }
+
+    suspend fun quickLikeItem(item: MediaItem): Boolean {
+        val cookie = settingsRepo.current().googleCookieHeader ?: return false
+        val targetVid = if (item.contentMode == ContentMode.YOUTUBE_MUSIC) {
+            item.counterpartAudioId ?: item.id
+        } else {
+            item.id
+        }
+        return app.innertubeClient.rateVideo(targetVid, LikeRating.LIKE, item.contentMode, cookie)
+    }
+
+    suspend fun resolvePlaylistTracks(playlistItem: MediaItem): List<MediaItem> {
+        val plId = playlistItem.playlistId ?: playlistItem.id
+        if (plId.startsWith("local_")) {
+            return database.getPlaylistTracks(plId)
+        }
+        val curSettings = settingsRepo.current()
+        return runCatching {
+            app.innertubeClient.fetchPlaylistOrMix(
+                playlistId = plId,
+                seedVideoId = null,
+                mode = playlistItem.contentMode,
+                language = curSettings.language,
+                cookieHeader = curSettings.googleCookieHeader
+            ).items
+        }.getOrDefault(emptyList())
+    }
+
+    fun refreshGoogleSync(allowHealRetry: Boolean = true) {
+        val mode = _contentMode.value
+        viewModelScope.launch {
+            val curSettings = settingsRepo.current()
+            val cookie = curSettings.googleCookieHeader ?: return@launch
+            _googleSync.update { it.copy(isSyncing = true) }
+            var sawAuthError = false
+            val histDeferred = async {
+                runCatching {
+                    app.innertubeClient.fetchSyncedHistory(mode, curSettings.language, cookie)
+                }.onFailure { err ->
+                    if (err is InnertubeAuthException) sawAuthError = true
+                    logger.warn("GoogleSync", "Failed synced history for $mode", err)
+                }.getOrDefault(emptyList())
+            }
+            val plDeferred = async {
+                runCatching {
+                    app.innertubeClient.fetchSyncedPlaylists(mode, curSettings.language, cookie)
+                }.onFailure { err ->
+                    if (err is InnertubeAuthException) sawAuthError = true
+                    logger.warn("GoogleSync", "Failed synced playlists for $mode", err)
+                }.getOrDefault(emptyList())
+            }
+            val syncedHistory = histDeferred.await()
+            val syncedPlaylists = plDeferred.await()
+            val hasCustomPlaylists = syncedPlaylists.any { it.id !in setOf("LL", "WL", "LM") }
+
+            if (allowHealRetry && (sawAuthError || (syncedHistory.isEmpty() && !hasCustomPlaylists))) {
+                val healed = healGoogleCookiesFromWebViewIfNeeded(forceCheck = true)
+                if (healed) {
+                    loadHomeFeed(force = true)
+                    refreshGoogleSync(allowHealRetry = false)
+                    return@launch
+                }
+            }
+
+            _googleSync.value = GoogleSyncState(
+                isSyncing = false,
+                syncedHistory = syncedHistory,
+                syncedPlaylists = syncedPlaylists
+            )
+        }
+    }
+
+    fun onFolderPicked(uri: Uri) {
+        val resolver = getApplication<Application>().contentResolver
+        runCatching {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            resolver.takePersistableUriPermission(uri, flags)
+        }
+        val displayName = storageManager.getFolderDisplayName(uri)
+        viewModelScope.launch {
+            settingsRepo.setDownloadLocation(uri.toString(), displayName)
+        }
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+fun VMTubeApp(
+    incomingSharedText: String?,
+    onSharedTextConsumed: () -> Unit,
+    isInPipMode: Boolean = false,
+    onEnterPip: () -> Unit = {},
+    vm: VMTubeViewModel = viewModel()
+) {
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val contentMode by vm.contentMode.collectAsStateWithLifecycle()
+    val homeState by vm.homeState.collectAsStateWithLifecycle()
+    val searchState by vm.searchState.collectAsStateWithLifecycle()
+    val playlistState by vm.playlistState.collectAsStateWithLifecycle()
+    val googleSync by vm.googleSync.collectAsStateWithLifecycle()
+    val remotePickerPlaylists by vm.remotePickerPlaylists.collectAsStateWithLifecycle()
+    val downloads by vm.downloads.collectAsStateWithLifecycle()
+    val jobs by vm.jobs.collectAsStateWithLifecycle()
+    val localHistory by vm.localHistory.collectAsStateWithLifecycle()
+    val localPlaylists by vm.localPlaylists.collectAsStateWithLifecycle()
+    val playerState by vm.playerState.collectAsStateWithLifecycle()
+    val engineState by vm.engineState.collectAsStateWithLifecycle()
+    val updateState by vm.updateState.collectAsStateWithLifecycle()
+
+    val downloadedMap = remember(downloads) { downloads.associateBy { it.mediaId } }
+    val strings = stringsForLanguage(settings.language)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var activeTab by remember { mutableIntStateOf(0) } // 0=Home, 1=Search, 2=Library, 3=Settings
+    var playerExpanded by remember { mutableStateOf(false) }
+    var showGoogleLogin by remember { mutableStateOf(false) }
+    var showLogs by remember { mutableStateOf(false) }
+    var pendingDownloadSheet by remember { mutableStateOf<PendingDownloadSheet?>(null) }
+    var pendingPlaylistPickerItem by remember { mutableStateOf<MediaItem?>(null) }
+    var pendingActionItem by remember { mutableStateOf<MediaItem?>(null) }
+
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            vm.onFolderPicked(uri)
+        }
+    }
+
+    // Handle external shared YouTube / YT Music link
+    LaunchedEffect(incomingSharedText) {
+        val raw = incomingSharedText?.trim().orEmpty()
+        if (raw.isEmpty()) return@LaunchedEffect
+        onSharedTextConsumed()
+        when (val parsed = UrlParser.parse(raw, contentMode)) {
+            is ParsedInput.Video -> {
+                vm.openParsedVideo(parsed)
+                playerExpanded = true
+            }
+            is ParsedInput.PlaylistOrMix -> {
+                vm.openPlaylistOrMix(
+                    playlistId = parsed.playlistId,
+                    seedVideoId = parsed.seedVideoId,
+                    mode = parsed.contentMode,
+                    fallbackUrl = parsed.normalizedUrl
+                )
+            }
+            is ParsedInput.SearchQuery -> {
+                activeTab = 1
+                vm.updateSearchQuery(parsed.query)
+                vm.submitSearchOrUrl(parsed.query)
+            }
+        }
+    }
+
+    fun triggerDownloadRequest(
+        item: MediaItem,
+        batchItems: List<MediaItem>? = null,
+        modeOverride: DownloadMode? = null
+    ) {
+        val curSettings = vm.settings.value
+        if (modeOverride == null && !curSettings.askFormatQuality && !curSettings.askDownloadLocation) {
+            val cfg = vm.buildDefaultDownloadConfig(item)
+            vm.executeDownload(cfg, batchItems, dontAskLocationAgain = false, dontAskFormatQualityAgain = false)
+            scope.launch {
+                snackbarHostState.showSnackbar(strings.downloadQueuedToast)
+            }
+            return
+        }
+        val locationOnly = (modeOverride == null && !curSettings.askFormatQuality && curSettings.askDownloadLocation)
+        pendingDownloadSheet = PendingDownloadSheet(
+            item = item,
+            batchItems = batchItems,
+            initialModeOverride = modeOverride,
+            locationOnlyMode = locationOnly
+        )
+    }
+
+    fun handleEnqueue(item: MediaItem, playNext: Boolean) {
+        if (!item.isPlaylist) {
+            if (playNext) {
+                vm.playerController.playNextInQueue(listOf(item))
+            } else {
+                vm.playerController.addToQueue(listOf(item))
+            }
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    if (playNext) strings.addedToQueueNextToast else strings.addedToQueueEndToast
+                )
+            }
+        } else {
+            scope.launch {
+                val tracks = vm.resolvePlaylistTracks(item)
+                if (tracks.isNotEmpty()) {
+                    if (playNext) vm.playerController.playNextInQueue(tracks)
+                    else vm.playerController.addToQueue(tracks)
+                    snackbarHostState.showSnackbar(strings.playlistAddedToQueueToast(tracks.size))
+                }
+            }
+        }
+    }
+
+    fun handleShareItem(item: MediaItem) {
+        val shareUrl = if (item.isPlaylist) {
+            val host = if (item.contentMode == ContentMode.YOUTUBE_MUSIC) "music.youtube.com" else "www.youtube.com"
+            "https://$host/playlist?list=${item.playlistId ?: item.id}"
+        } else {
+            item.url
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, item.title)
+            putExtra(Intent.EXTRA_TEXT, shareUrl)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(intent, strings.shareLinkBtn))
+        }
+    }
+
+    CompositionLocalProvider(LocalAppStrings provides strings) {
+        VMTubeTheme(
+            themePreference = settings.theme,
+            dynamicColor = settings.dynamicColor,
+            contentMode = contentMode
+        ) {
+            if (isInPipMode && playerState.hasActiveSession) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                player = vm.playerController.exoPlayer
+                            }
+                        },
+                        update = { view ->
+                            if (view.player !== vm.playerController.exoPlayer) {
+                                view.player = vm.playerController.exoPlayer
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (!playerState.currentSubtitleText.isNullOrBlank()) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.76f),
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = playerState.currentSubtitleText.orEmpty(),
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+                return@VMTubeTheme
+            }
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                Scaffold(
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    bottomBar = {
+                        if (!playlistState.isOpen && !showGoogleLogin && !showLogs) {
+                            Column {
+                                if (playerState.hasActiveSession) {
+                                    MiniPlayerBar(
+                                        state = playerState,
+                                        onExpand = { playerExpanded = true },
+                                        onTogglePlayPause = { vm.playerController.togglePlayPause() },
+                                        onNext = { vm.playerController.skipNext() },
+                                        onClose = { vm.playerController.stopAndClear() }
+                                    )
+                                }
+                                NavigationBar {
+                                    NavigationBarItem(
+                                        selected = activeTab == 0,
+                                        onClick = { activeTab = 0 },
+                                        icon = { Icon(Icons.Rounded.Home, null) },
+                                        label = { Text(strings.navHome) }
+                                    )
+                                    NavigationBarItem(
+                                        selected = activeTab == 1,
+                                        onClick = { activeTab = 1 },
+                                        icon = { Icon(Icons.Rounded.Search, null) },
+                                        label = { Text(strings.navSearch) }
+                                    )
+                                    NavigationBarItem(
+                                        selected = activeTab == 2,
+                                        onClick = { activeTab = 2 },
+                                        icon = { Icon(Icons.Rounded.LibraryMusic, null) },
+                                        label = { Text(strings.navLibrary) }
+                                    )
+                                    NavigationBarItem(
+                                        selected = activeTab == 3,
+                                        onClick = { activeTab = 3 },
+                                        icon = { Icon(Icons.Rounded.Settings, null) },
+                                        label = { Text(strings.navSettings) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                ) { innerPadding ->
+                    val bottomPad = innerPadding.calculateBottomPadding()
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        when {
+                            playlistState.isOpen -> {
+                                PlaylistScreen(
+                                    playlist = playlistState.details,
+                                    isLoading = playlistState.isLoading,
+                                    errorMessage = playlistState.errorMessage,
+                                    downloadedMap = downloadedMap,
+                                    bottomPadding = if (playerState.hasActiveSession) 80.dp else 0.dp,
+                                    onBack = { vm.closePlaylistScreen() },
+                                    onPlayAll = { tracks, shuffle ->
+                                        val list = if (shuffle) tracks.shuffled() else tracks
+                                        list.firstOrNull()?.let { first ->
+                                            vm.playerController.playItem(
+                                                item = first,
+                                                queue = list,
+                                                startIndex = 0
+                                            )
+                                            playerExpanded = true
+                                        }
+                                    },
+                                    onPlayTrack = { track, all ->
+                                        vm.playerController.playItem(
+                                            item = track,
+                                            queue = all,
+                                            startIndex = all.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                                        )
+                                    },
+                                    onBatchDownload = { selected ->
+                                        val lead = selected.firstOrNull() ?: return@PlaylistScreen
+                                        triggerDownloadRequest(lead, batchItems = selected)
+                                    },
+                                    onRenameLocalPlaylist = { plId, title ->
+                                        scope.launch {
+                                            vm.database.renamePlaylist(plId, title)
+                                            vm.refreshLocalPlaylistIfOpen(plId)
+                                        }
+                                    },
+                                    onDeleteLocalPlaylist = { plId ->
+                                        scope.launch { vm.database.deletePlaylist(plId) }
+                                    },
+                                    onRemoveFromLocalPlaylist = { plId, mediaId ->
+                                        scope.launch {
+                                            vm.database.removeTrackFromPlaylist(plId, mediaId)
+                                            vm.refreshLocalPlaylistIfOpen(plId)
+                                        }
+                                    },
+                                    onOpenActions = { pendingActionItem = it },
+                                    onSwipeToQueue = { handleEnqueue(it, playNext = true) }
+                                )
+                            }
+                            activeTab == 0 -> {
+                                HomeScreen(
+                                    contentMode = contentMode,
+                                    shelves = homeState.shelves,
+                                    isLoading = homeState.isLoading,
+                                    errorMessage = homeState.errorMessage,
+                                    isSignedIn = settings.isGoogleSignedIn,
+                                    accountName = settings.googleAccountName,
+                                    downloadedMap = downloadedMap,
+                                    bottomPadding = bottomPad,
+                                    onContentModeChange = { vm.setContentMode(it) },
+                                    onRefresh = { vm.loadHomeFeed(force = true) },
+                                    onOpenSearch = { activeTab = 1 },
+                                    onOpenGoogleSignIn = { showGoogleLogin = true },
+                                    onPlayItem = { item, mode, queue ->
+                                        vm.playerController.playItem(
+                                            item = item,
+                                            preferredMode = mode,
+                                            queue = queue,
+                                            startIndex = queue.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+                                        )
+                                    },
+                                    onOpenPlaylist = { plItem ->
+                                        vm.openPlaylistOrMix(
+                                            playlistId = plItem.playlistId ?: plItem.id,
+                                            seedVideoId = null,
+                                            mode = plItem.contentMode
+                                        )
+                                    },
+                                    onDownloadItem = { triggerDownloadRequest(it) },
+                                    onAddToPlaylist = { pendingPlaylistPickerItem = it },
+                                    onOpenActions = { pendingActionItem = it },
+                                    onSwipeToQueue = { handleEnqueue(it, playNext = true) }
+                                )
+                            }
+                            activeTab == 1 -> {
+                                SearchScreen(
+                                    query = searchState.query,
+                                    contentMode = contentMode,
+                                    musicSearchFilter = searchState.musicSearchFilter,
+                                    results = searchState.results,
+                                    recentSearches = settings.recentSearches,
+                                    isLoading = searchState.isLoading,
+                                    errorMessage = searchState.errorMessage,
+                                    hasSearched = searchState.hasSearched,
+                                    downloadedMap = downloadedMap,
+                                    bottomPadding = bottomPad,
+                                    onQueryChange = { vm.updateSearchQuery(it) },
+                                    onContentModeChange = { vm.setContentMode(it) },
+                                    onMusicSearchFilterChange = { vm.setMusicSearchFilter(it) },
+                                    onSubmit = { vm.submitSearchOrUrl(it) },
+                                    onOpenDirectLink = { parsed ->
+                                        when (parsed) {
+                                            is ParsedInput.Video -> {
+                                                vm.openParsedVideo(parsed)
+                                                playerExpanded = true
+                                            }
+                                            is ParsedInput.PlaylistOrMix -> {
+                                                vm.openPlaylistOrMix(
+                                                    playlistId = parsed.playlistId,
+                                                    seedVideoId = parsed.seedVideoId,
+                                                    mode = parsed.contentMode,
+                                                    fallbackUrl = parsed.normalizedUrl
+                                                )
+                                            }
+                                            is ParsedInput.SearchQuery -> vm.submitSearchOrUrl(parsed.query)
+                                        }
+                                    },
+                                    onDownloadDirectVideo = { parsed ->
+                                        val item = MediaItem(
+                                            id = parsed.videoId,
+                                            title = parsed.videoId,
+                                            author = "",
+                                            thumbnailUrl = "https://i.ytimg.com/vi/${parsed.videoId}/hqdefault.jpg",
+                                            contentMode = parsed.contentMode,
+                                            url = parsed.normalizedUrl
+                                        )
+                                        triggerDownloadRequest(item)
+                                    },
+                                    onClearRecentSearches = {
+                                        scope.launch { vm.settingsRepo.clearRecentSearches() }
+                                    },
+                                    onPlayItem = { item, mode, queue ->
+                                        vm.playerController.playItem(
+                                            item = item,
+                                            preferredMode = mode,
+                                            queue = queue,
+                                            startIndex = queue.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+                                        )
+                                    },
+                                    onDownloadItem = { triggerDownloadRequest(it) },
+                                    onAddToPlaylist = { pendingPlaylistPickerItem = it },
+                                    onOpenActions = { pendingActionItem = it },
+                                    onSwipeToQueue = { handleEnqueue(it, playNext = true) }
+                                )
+                            }
+                            activeTab == 2 -> {
+                                LibraryScreen(
+                                    contentMode = contentMode,
+                                    downloads = downloads,
+                                    jobs = jobs,
+                                    localHistory = localHistory,
+                                    googleHistory = googleSync.syncedHistory,
+                                    localPlaylists = localPlaylists,
+                                    googlePlaylists = googleSync.syncedPlaylists,
+                                    isGoogleSignedIn = settings.isGoogleSignedIn,
+                                    isSyncingGoogle = googleSync.isSyncing,
+                                    bottomPadding = bottomPad,
+                                    onContentModeChange = { vm.setContentMode(it) },
+                                    onPlayDownloaded = { dl, mode ->
+                                        vm.playerController.playItem(
+                                            item = dl.toMediaItem(),
+                                            preferredMode = mode,
+                                            queue = downloads.map { it.toMediaItem() },
+                                            startIndex = downloads.indexOfFirst { it.mediaId == dl.mediaId }.coerceAtLeast(0)
+                                        )
+                                        playerExpanded = true
+                                    },
+                                    onDownloadMissingVersion = { dl, missingMode ->
+                                        triggerDownloadRequest(dl.toMediaItem(), modeOverride = missingMode)
+                                    },
+                                    onDeleteDownloaded = { vm.deleteDownloadedMedia(it) },
+                                    onCancelJob = { vm.downloadManager.cancelJob(it) },
+                                    onRetryJob = { vm.downloadManager.retryJob(it) },
+                                    onClearCompletedJobs = { vm.downloadManager.clearCompleted() },
+                                    onPlayHistoryItem = { item, list ->
+                                        vm.playerController.playItem(
+                                            item = item,
+                                            queue = list,
+                                            startIndex = list.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+                                        )
+                                    },
+                                    onDownloadItem = { triggerDownloadRequest(it) },
+                                    onAddToPlaylist = { pendingPlaylistPickerItem = it },
+                                    onClearLocalHistory = {
+                                        scope.launch { vm.database.clearWatchHistory() }
+                                    },
+                                    onRefreshGoogleSync = { vm.refreshGoogleSync() },
+                                    onCreateLocalPlaylist = { name ->
+                                        scope.launch { vm.database.createPlaylist(name) }
+                                    },
+                                    onOpenLocalPlaylist = { vm.openLocalPlaylist(it) },
+                                    onOpenGooglePlaylist = { pl ->
+                                        vm.openPlaylistOrMix(
+                                            playlistId = pl.id,
+                                            seedVideoId = null,
+                                            mode = contentMode
+                                        )
+                                    },
+                                    onOpenActions = { pendingActionItem = it },
+                                    onSwipeToQueue = { handleEnqueue(it, playNext = true) }
+                                )
+                            }
+                            else -> {
+                                SettingsScreen(
+                                    settings = settings,
+                                    engineState = engineState,
+                                    updateState = updateState,
+                                    bottomPadding = bottomPad,
+                                    onSignInGoogle = { showGoogleLogin = true },
+                                    onSignOutGoogle = { vm.signOutGoogle() },
+                                    onSyncGoogleNow = { vm.refreshGoogleSync() },
+                                    onPickDownloadFolder = { folderPickerLauncher.launch(null) },
+                                    onAskLocationChange = { ask ->
+                                        scope.launch { vm.settingsRepo.setAskDownloadLocation(ask) }
+                                    },
+                                    onAskFormatQualityChange = { ask ->
+                                        scope.launch { vm.settingsRepo.setAskFormatQuality(ask) }
+                                    },
+                                    onUpdateDefaultFormats = { mode, vCont, vQ, aFmt, aBr, eMeta, eThumb, eSubs ->
+                                        scope.launch {
+                                            vm.settingsRepo.saveDefaultFormats(
+                                                mode, vCont, vQ, aFmt, aBr, eMeta, eThumb, eSubs, settings.defaultDownloadLyrics
+                                            )
+                                        }
+                                    },
+                                    onDefaultDownloadLyricsChange = { v ->
+                                        scope.launch { vm.settingsRepo.setDefaultDownloadLyrics(v) }
+                                    },
+                                    onLanguageChange = { lang ->
+                                        scope.launch { vm.settingsRepo.setLanguage(lang) }
+                                    },
+                                    onThemeChange = { theme ->
+                                        scope.launch { vm.settingsRepo.setTheme(theme) }
+                                    },
+                                    onDynamicColorChange = { enabled ->
+                                        scope.launch { vm.settingsRepo.setDynamicColor(enabled) }
+                                    },
+                                    onMaxConcurrentDownloadsChange = { count ->
+                                        scope.launch { vm.settingsRepo.setMaxConcurrentDownloads(count) }
+                                    },
+                                    onConcurrentFragmentsChange = { count ->
+                                        scope.launch { vm.settingsRepo.setConcurrentFragments(count) }
+                                    },
+                                    onPreviewVideoQualityChange = { q ->
+                                        scope.launch { vm.settingsRepo.setPreviewVideoQuality(q) }
+                                    },
+                                    onPreviewAudioQualityChange = { q ->
+                                        scope.launch { vm.settingsRepo.setPreviewAudioQuality(q) }
+                                    },
+                                    onSponsorBlockEnabledChange = { en ->
+                                        scope.launch { vm.settingsRepo.setSponsorBlockEnabled(en) }
+                                    },
+                                    onSponsorBlockAccurateCutChange = { acc ->
+                                        scope.launch { vm.settingsRepo.setSponsorBlockAccurateCut(acc) }
+                                    },
+                                    onToggleSponsorCategory = { cat ->
+                                        scope.launch { vm.settingsRepo.toggleSponsorBlockCategory(cat) }
+                                    },
+                                    onMusixmatchApiKeyChange = { key ->
+                                        scope.launch {
+                                            vm.settingsRepo.setMusixmatchApiKey(key)
+                                            if (!key.isNullOrBlank()) {
+                                                snackbarHostState.showSnackbar(strings.musixmatchApiKeySaved)
+                                            }
+                                        }
+                                    },
+                                    onAutoCheckUpdatesChange = { enabled ->
+                                        scope.launch { vm.settingsRepo.setAutoCheckUpdates(enabled) }
+                                    },
+                                    onUpdateSourceUrlChange = { url ->
+                                        scope.launch {
+                                            vm.settingsRepo.setUpdateSourceUrl(url)
+                                            snackbarHostState.showSnackbar(strings.updateSourceSavedToast)
+                                        }
+                                    },
+                                    onCheckUpdatesNow = { sourceUrl ->
+                                        vm.appUpdateManager.checkForUpdates(manual = true, sourceOverride = sourceUrl)
+                                    },
+                                    onOpenUpdateDialog = {
+                                        vm.appUpdateManager.openUpdateDialogIfAvailable()
+                                    },
+                                    onUpdateYtDlp = {
+                                        scope.launch {
+                                            runCatching { vm.ytDlpEngine.updateYtDlp() }
+                                                .onSuccess { status ->
+                                                    Toast.makeText(
+                                                        context,
+                                                        "yt-dlp: $status",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                                .onFailure { err ->
+                                                    Toast.makeText(
+                                                        context,
+                                                        err.message ?: "Update failed",
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
+                                                }
+                                        }
+                                    },
+                                    onOpenLogs = { showLogs = true }
+                                )
+                            }
+                        }
+
+                        if (playlistState.isOpen && playerState.hasActiveSession && !playerExpanded) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(bottom = 8.dp),
+                                contentAlignment = androidx.compose.ui.Alignment.BottomCenter
+                            ) {
+                                MiniPlayerBar(
+                                    state = playerState,
+                                    onExpand = { playerExpanded = true },
+                                    onTogglePlayPause = { vm.playerController.togglePlayPause() },
+                                    onNext = { vm.playerController.skipNext() },
+                                    onClose = { vm.playerController.stopAndClear() }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Expandable Full-Screen Player Overlay
+                AnimatedVisibility(
+                    visible = playerExpanded && playerState.hasActiveSession,
+                    enter = slideInVertically { it },
+                    exit = slideOutVertically { it }
+                ) {
+                    FullPlayerSheet(
+                        state = playerState,
+                        exoPlayer = vm.playerController.exoPlayer,
+                        onCollapse = { playerExpanded = false },
+                        onSwitchMode = { vm.playerController.switchPlaybackMode(it) },
+                        onTogglePlayPause = { vm.playerController.togglePlayPause() },
+                        onSeekTo = { vm.playerController.seekTo(it) },
+                        onSkipNext = { vm.playerController.skipNext() },
+                        onSkipPrevious = { vm.playerController.skipPrevious() },
+                        onToggleShuffle = { vm.playerController.toggleShuffle() },
+                        onCycleRepeat = { vm.playerController.cycleRepeatMode() },
+                        onSelectVideoQuality = { vm.playerController.selectVideoQuality(it) },
+                        onSelectAudioTrack = { vm.playerController.selectAudioTrack(it) },
+                        onSetSpeed = { vm.playerController.setPlaybackSpeed(it) },
+                        onPlayQueueIndex = { idx ->
+                            playerState.queue.getOrNull(idx)?.let { target ->
+                                vm.playerController.playItem(
+                                    item = target,
+                                    preferredMode = playerState.playbackMode,
+                                    queue = playerState.queue,
+                                    startIndex = idx
+                                )
+                            }
+                        },
+                        onToggleQueueLock = { vm.playerController.toggleQueueLock() },
+                        onMoveQueueItem = { from, to -> vm.playerController.moveQueueItem(from, to) },
+                        onRemoveQueueItem = { idx -> vm.playerController.removeQueueItem(idx) },
+                        onUndoSponsorSkip = { vm.playerController.undoLastSponsorSkip() },
+                        onDownloadClick = { triggerDownloadRequest(it) },
+                        onAddToPlaylistClick = { pendingPlaylistPickerItem = it },
+                        onToggleRomaji = { vm.playerController.toggleRomaji() },
+                        onSaveLyricsOffline = { vm.playerController.saveCurrentLyricsOffline() },
+                        onDeleteLyricsOffline = { vm.playerController.deleteCurrentLyricsOffline() },
+                        onRetryLyrics = { vm.playerController.retryLyrics() },
+                        onLoadLyricsCandidates = { vm.playerController.loadLyricsCandidates(it) },
+                        onSelectLyricsCandidate = { vm.playerController.selectLyricsCandidate(it) },
+                        onRateVideo = { rating ->
+                            vm.playerController.setLikeRating(rating) { ok, applied, needsSignIn ->
+                                scope.launch {
+                                    val msg = when {
+                                        needsSignIn -> strings.signInToRateToast
+                                        !ok -> strings.playlistAddFailedToast
+                                        applied == LikeRating.LIKE -> strings.likedAddedToast
+                                        applied == LikeRating.DISLIKE -> strings.dislikedToast
+                                        else -> strings.likedRemovedToast
+                                    }
+                                    snackbarHostState.showSnackbar(msg)
+                                }
+                            }
+                        },
+                        onSelectSubtitle = { vm.playerController.selectSubtitleTrack(it) },
+                        onEnterPip = onEnterPip
+                    )
+                }
+
+                pendingActionItem?.let { actionTarget ->
+                    MediaActionSheet(
+                        item = actionTarget,
+                        isGoogleSignedIn = settings.isGoogleSignedIn,
+                        onDismiss = { pendingActionItem = null },
+                        onPlay = { target, mode ->
+                            if (target.isPlaylist) {
+                                scope.launch {
+                                    val tracks = vm.resolvePlaylistTracks(target)
+                                    tracks.firstOrNull()?.let { first ->
+                                        vm.playerController.playItem(first, queue = tracks, startIndex = 0)
+                                        playerExpanded = true
+                                    }
+                                }
+                            } else {
+                                vm.playerController.playItem(target, preferredMode = mode)
+                            }
+                        },
+                        onPlayNext = { handleEnqueue(it, playNext = true) },
+                        onAddToQueue = { handleEnqueue(it, playNext = false) },
+                        onDownload = { target ->
+                            if (target.isPlaylist) {
+                                scope.launch {
+                                    val tracks = vm.resolvePlaylistTracks(target)
+                                    val lead = tracks.firstOrNull() ?: return@launch
+                                    triggerDownloadRequest(lead, batchItems = tracks)
+                                }
+                            } else {
+                                triggerDownloadRequest(target)
+                            }
+                        },
+                        onAddToPlaylist = { pendingPlaylistPickerItem = it },
+                        onQuickLike = { target ->
+                            scope.launch {
+                                val ok = vm.quickLikeItem(target)
+                                snackbarHostState.showSnackbar(
+                                    if (ok) strings.likedAddedToast else strings.playlistAddFailedToast
+                                )
+                            }
+                        },
+                        onShare = { handleShareItem(it) }
+                    )
+                }
+
+                if (showGoogleLogin) {
+                    GoogleLoginScreen(
+                        onCookiesCaptured = { cookies ->
+                            showGoogleLogin = false
+                            vm.handleGoogleCookiesCaptured(cookies)
+                        },
+                        onBack = { showGoogleLogin = false }
+                    )
+                }
+
+                if (updateState.showUpdateDialog && updateState.availableUpdate != null) {
+                    UpdateDialog(
+                        updateState = updateState,
+                        onDownloadAndInstall = { vm.appUpdateManager.downloadAndInstall() },
+                        onDismiss = { vm.appUpdateManager.dismissDialog() },
+                        onIgnoreVersion = { vm.appUpdateManager.ignoreCurrentAvailableUpdate() }
+                    )
+                }
+
+                if (showLogs) {
+                    LogsScreen(
+                        logger = vm.logger,
+                        onBack = { showLogs = false }
+                    )
+                }
+
+                pendingDownloadSheet?.let { req ->
+                    DownloadSheet(
+                        item = req.item,
+                        batchItems = req.batchItems,
+                        settings = settings,
+                        initialModeOverride = req.initialModeOverride,
+                        locationOnlyMode = req.locationOnlyMode,
+                        onResolveInfo = { vm.resolveMediaInfoForSheet(it) },
+                        onPickFolder = { folderPickerLauncher.launch(null) },
+                        onConfirm = { config, dontAskLoc, dontAskFmt ->
+                            vm.executeDownload(config, req.batchItems, dontAskLoc, dontAskFmt)
+                            pendingDownloadSheet = null
+                            scope.launch {
+                                snackbarHostState.showSnackbar(strings.downloadQueuedToast)
+                            }
+                        },
+                        onDismiss = { pendingDownloadSheet = null }
+                    )
+                }
+
+                pendingPlaylistPickerItem?.let { target ->
+                    PlaylistPickerDialog(
+                        localPlaylists = localPlaylists,
+                        youtubePlaylists = remotePickerPlaylists.youtubePlaylists,
+                        ytMusicPlaylists = remotePickerPlaylists.ytMusicPlaylists,
+                        isGoogleSignedIn = settings.isGoogleSignedIn,
+                        isLoadingRemote = remotePickerPlaylists.isLoading,
+                        initialTab = when {
+                            !settings.isGoogleSignedIn -> 0
+                            contentMode == ContentMode.YOUTUBE_MUSIC -> 2
+                            else -> 0
+                        },
+                        onRefreshRemote = { mode -> vm.refreshWritableRemotePlaylists(mode) },
+                        onSelectLocalPlaylist = { pl ->
+                            scope.launch {
+                                vm.database.addTrackToPlaylist(pl.id, target)
+                                snackbarHostState.showSnackbar(strings.addedToPlaylistMsg(pl.title))
+                            }
+                        },
+                        onCreateLocalAndAdd = { name ->
+                            scope.launch {
+                                val created = vm.database.createPlaylist(name)
+                                vm.database.addTrackToPlaylist(created.id, target)
+                                snackbarHostState.showSnackbar(strings.addedToPlaylistMsg(created.title))
+                            }
+                        },
+                        onSelectRemotePlaylist = { pl, mode ->
+                            scope.launch {
+                                val ok = vm.addItemToRemotePlaylist(target, pl, mode)
+                                snackbarHostState.showSnackbar(
+                                    if (ok) strings.addedToPlaylistMsg(pl.title) else strings.playlistAddFailedToast
+                                )
+                            }
+                        },
+                        onCreateRemoteAndAdd = { name, mode ->
+                            scope.launch {
+                                val created = vm.createRemotePlaylistAndAdd(target, name, mode)
+                                snackbarHostState.showSnackbar(
+                                    if (created != null) strings.addedToPlaylistMsg(created.title)
+                                    else strings.playlistAddFailedToast
+                                )
+                            }
+                        },
+                        onSignInGoogle = { showGoogleLogin = true },
+                        onDismiss = { pendingPlaylistPickerItem = null }
+                    )
+                }
+            }
+        }
+    }
+}

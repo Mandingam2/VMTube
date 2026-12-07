@@ -1,0 +1,210 @@
+package com.vmtube.app.core.storage
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.documentfile.provider.DocumentFile
+import com.vmtube.app.core.log.AppLogger
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+
+class StorageManager(
+    private val context: Context,
+    private val logger: AppLogger
+) {
+    fun saveStagedFile(
+        stagedFile: File,
+        desiredDisplayName: String,
+        mimeType: String,
+        treeUriString: String?
+    ): SavedFileResult {
+        require(stagedFile.exists() && stagedFile.length() > 0L) {
+            "Staged download file is missing or empty: ${stagedFile.absolutePath}"
+        }
+        val ext = stagedFile.extension.lowercase().ifBlank { "bin" }
+        val cleanBase = sanitizeFileName(desiredDisplayName.ifBlank { stagedFile.nameWithoutExtension })
+        val fullName = if (cleanBase.endsWith(".$ext", ignoreCase = true)) {
+            cleanBase
+        } else {
+            "$cleanBase.$ext"
+        }
+
+        if (!treeUriString.isNullOrBlank()) {
+            val savedViaSaf = runCatching {
+                saveToSafTree(stagedFile, fullName, mimeType, Uri.parse(treeUriString))
+            }
+            savedViaSaf.onSuccess { return it }
+            savedViaSaf.onFailure {
+                logger.warn("StorageManager", "SAF save failed, falling back to MediaStore Downloads/VMTube", it)
+            }
+        }
+
+        return saveToMediaStoreDownloads(stagedFile, fullName, mimeType)
+    }
+
+    private fun saveToSafTree(
+        stagedFile: File,
+        desiredFileName: String,
+        mimeType: String,
+        treeUri: Uri
+    ): SavedFileResult {
+        val rootDir = DocumentFile.fromTreeUri(context, treeUri)
+            ?: throw IOException("Cannot open destination folder URI: $treeUri")
+        if (!rootDir.canWrite()) {
+            throw IOException("No write permission for destination folder: $treeUri")
+        }
+
+        val uniqueName = resolveUniqueDocumentName(rootDir, desiredFileName)
+        val created = rootDir.createFile(mimeType, uniqueName)
+            ?: throw IOException("Failed to create file '$uniqueName' in SAF folder")
+
+        context.contentResolver.openOutputStream(created.uri)?.use { out ->
+            FileInputStream(stagedFile).use { input ->
+                input.copyTo(out, BUFFER_SIZE)
+            }
+        } ?: throw IOException("Cannot open output stream for ${created.uri}")
+
+        val size = getFileSize(created.uri.toString()).takeIf { it > 0L } ?: stagedFile.length()
+        return SavedFileResult(
+            uriString = created.uri.toString(),
+            fileName = created.name ?: uniqueName,
+            sizeBytes = size
+        )
+    }
+
+    private fun resolveUniqueDocumentName(dir: DocumentFile, desiredName: String): String {
+        val existingNames = dir.listFiles().mapNotNull { it.name?.lowercase() }.toHashSet()
+        if (!existingNames.contains(desiredName.lowercase())) return desiredName
+
+        val dot = desiredName.lastIndexOf('.')
+        val stem = if (dot > 0) desiredName.substring(0, dot) else desiredName
+        val ext = if (dot > 0) desiredName.substring(dot) else ""
+        var index = 2
+        while (index < 999) {
+            val candidate = "$stem ($index)$ext"
+            if (!existingNames.contains(candidate.lowercase())) return candidate
+            index++
+        }
+        return "${stem}_${System.currentTimeMillis()}$ext"
+    }
+
+    private fun saveToMediaStoreDownloads(
+        stagedFile: File,
+        desiredFileName: String,
+        mimeType: String
+    ): SavedFileResult {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, desiredFileName)
+            put(MediaStore.Downloads.MIME_TYPE, mimeType)
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/VMTube")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+
+        val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("Failed to insert MediaStore entry in Downloads/VMTube")
+
+        try {
+            resolver.openOutputStream(itemUri)?.use { out ->
+                FileInputStream(stagedFile).use { input ->
+                    input.copyTo(out, BUFFER_SIZE)
+                }
+            } ?: throw IOException("Failed to open MediaStore output stream for $itemUri")
+
+            val doneValues = ContentValues().apply {
+                put(MediaStore.Downloads.IS_PENDING, 0)
+            }
+            resolver.update(itemUri, doneValues, null, null)
+            val size = getFileSize(itemUri.toString()).takeIf { it > 0L } ?: stagedFile.length()
+            return SavedFileResult(
+                uriString = itemUri.toString(),
+                fileName = desiredFileName,
+                sizeBytes = size
+            )
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(itemUri, null, null) }
+            throw t
+        }
+    }
+
+    fun exists(uriString: String?): Boolean {
+        val raw = uriString?.trim().orEmpty()
+        if (raw.isEmpty()) return false
+        val uri = Uri.parse(raw)
+        if (uri.scheme == "file") {
+            return uri.path?.let { File(it).exists() } == true
+        }
+        return runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+        }.getOrElse {
+            runCatching {
+                DocumentFile.fromSingleUri(context, uri)?.exists() == true
+            }.getOrDefault(false)
+        }
+    }
+
+    fun delete(uriString: String?): Boolean {
+        val raw = uriString?.trim().orEmpty()
+        if (raw.isEmpty()) return false
+        val uri = Uri.parse(raw)
+        if (uri.scheme == "file") {
+            return uri.path?.let { File(it).delete() } == true
+        }
+        val deletedDoc = runCatching {
+            DocumentFile.fromSingleUri(context, uri)?.delete() == true
+        }.getOrDefault(false)
+        if (deletedDoc) return true
+        return runCatching {
+            context.contentResolver.delete(uri, null, null) > 0
+        }.getOrDefault(false)
+    }
+
+    fun getFileSize(uriString: String?): Long {
+        val raw = uriString?.trim().orEmpty()
+        if (raw.isEmpty()) return 0L
+        val uri = Uri.parse(raw)
+        if (uri.scheme == "file") {
+            return uri.path?.let { File(it).length() } ?: 0L
+        }
+        return runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { fd ->
+                val len = fd.length
+                if (len > 0L) len else 0L
+            } ?: 0L
+        }.getOrElse {
+            runCatching {
+                DocumentFile.fromSingleUri(context, uri)?.length() ?: 0L
+            }.getOrDefault(0L)
+        }
+    }
+
+    fun getFolderDisplayName(treeUri: Uri): String {
+        val doc = DocumentFile.fromTreeUri(context, treeUri)
+        val docName = doc?.name?.trim()
+        if (!docName.isNullOrEmpty()) return docName
+        val lastSeg = treeUri.lastPathSegment.orEmpty()
+        return lastSeg.substringAfterLast(':').substringAfterLast('/').ifBlank { "VMTube" }
+    }
+
+    data class SavedFileResult(
+        val uriString: String,
+        val fileName: String,
+        val sizeBytes: Long
+    )
+
+    companion object {
+        private const val BUFFER_SIZE = 64 * 1024
+        private val INVALID_FILE_CHARS = Regex("""[\\/*?:"<>|\u0000-\u001F]""")
+        private val WHITESPACE_REGEX = Regex("""\s+""")
+
+        fun sanitizeFileName(raw: String, maxLength: Int = 140): String {
+            val noInvalid = INVALID_FILE_CHARS.replace(raw, " ")
+            val collapsed = WHITESPACE_REGEX.replace(noInvalid, " ").trim().trim('.', ' ')
+            val safe = collapsed.ifBlank { "VMTube_Media" }
+            return if (safe.length > maxLength) safe.substring(0, maxLength).trim() else safe
+        }
+    }
+}

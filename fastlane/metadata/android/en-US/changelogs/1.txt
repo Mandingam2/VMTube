@@ -1,0 +1,5 @@
+• Initial VMTube 1.0.0 release
+• Custom YouTube-style video player + Picture-in-Picture
+• Synced Audio ↔ Video switching, multi-source lyrics & offline Romaji
+• Audio/video downloads, SponsorBlock & drag-to-reorder queue
+• Built-in multi-source updater (IzzyOnDroid / Codeberg / GitHub)

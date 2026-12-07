@@ -1,0 +1,803 @@
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+
+package com.vmtube.app.ui.screens
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CloudQueue
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import com.vmtube.app.core.i18n.LocalAppStrings
+import com.vmtube.app.core.model.ContentMode
+import com.vmtube.app.core.model.DownloadJob
+import com.vmtube.app.core.model.DownloadMode
+import com.vmtube.app.core.model.DownloadStatus
+import com.vmtube.app.core.model.DownloadedMedia
+import com.vmtube.app.core.model.LocalPlaylist
+import com.vmtube.app.core.model.MediaItem
+import com.vmtube.app.core.model.PlaybackMode
+import com.vmtube.app.core.model.PlaylistDetails
+import com.vmtube.app.core.model.WatchHistoryEntry
+import com.vmtube.app.core.util.UrlParser
+import com.vmtube.app.ui.components.ContentModeToggle
+import com.vmtube.app.ui.components.MediaCompactRow
+import com.vmtube.app.ui.components.OfflineStatusBadge
+import com.vmtube.app.ui.components.SwipeToQueueContainer
+import com.vmtube.app.ui.theme.InfoBlue
+import com.vmtube.app.ui.theme.SuccessGreen
+
+@Composable
+fun LibraryScreen(
+    contentMode: ContentMode,
+    downloads: List<DownloadedMedia>,
+    jobs: List<DownloadJob>,
+    localHistory: List<WatchHistoryEntry>,
+    googleHistory: List<MediaItem>,
+    localPlaylists: List<LocalPlaylist>,
+    googlePlaylists: List<PlaylistDetails>,
+    isGoogleSignedIn: Boolean,
+    isSyncingGoogle: Boolean,
+    bottomPadding: Dp,
+    onContentModeChange: (ContentMode) -> Unit,
+    onPlayDownloaded: (DownloadedMedia, PlaybackMode) -> Unit,
+    onDownloadMissingVersion: (DownloadedMedia, DownloadMode) -> Unit,
+    onDeleteDownloaded: (DownloadedMedia) -> Unit,
+    onCancelJob: (String) -> Unit,
+    onRetryJob: (String) -> Unit,
+    onClearCompletedJobs: () -> Unit,
+    onPlayHistoryItem: (MediaItem, List<MediaItem>) -> Unit,
+    onDownloadItem: (MediaItem) -> Unit,
+    onAddToPlaylist: (MediaItem) -> Unit,
+    onClearLocalHistory: () -> Unit,
+    onRefreshGoogleSync: () -> Unit,
+    onCreateLocalPlaylist: (String) -> Unit,
+    onOpenLocalPlaylist: (LocalPlaylist) -> Unit,
+    onOpenGooglePlaylist: (PlaylistDetails) -> Unit,
+    onOpenActions: (MediaItem) -> Unit,
+    onSwipeToQueue: (MediaItem) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val haptic = LocalHapticFeedback.current
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val tabs = listOf(
+        strings.libraryDownloadsTab,
+        strings.libraryQueueTab,
+        strings.libraryHistoryTab,
+        strings.libraryPlaylistsTab
+    )
+
+    var pendingDeleteMedia by remember { mutableStateOf<DownloadedMedia?>(null) }
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+    var historySubTab by remember { mutableIntStateOf(0) } // 0 = Local, 1 = Google
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        TopAppBar(
+            title = { Text(strings.navLibrary) },
+            actions = {
+                ContentModeToggle(
+                    mode = contentMode,
+                    onModeChange = onContentModeChange
+                )
+                if (isGoogleSignedIn) {
+                    IconButton(onClick = onRefreshGoogleSync, enabled = !isSyncingGoogle) {
+                        if (isSyncingGoogle) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.Refresh, contentDescription = strings.googleSyncNowBtn)
+                        }
+                    }
+                }
+            }
+        )
+
+        PrimaryTabRow(selectedTabIndex = selectedTab) {
+            tabs.forEachIndexed { idx, label ->
+                val countSuffix = when (idx) {
+                    1 -> jobs.count {
+                        it.status == DownloadStatus.QUEUED ||
+                            it.status == DownloadStatus.DOWNLOADING ||
+                            it.status == DownloadStatus.PROCESSING
+                    }.takeIf { it > 0 }?.let { " ($it)" }.orEmpty()
+                    else -> ""
+                }
+                Tab(
+                    selected = selectedTab == idx,
+                    onClick = { selectedTab = idx },
+                    text = { Text("$label$countSuffix", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                )
+            }
+        }
+
+        when (selectedTab) {
+            0 -> {
+                // Downloads tab
+                if (downloads.isEmpty()) {
+                    EmptyLibraryState(strings.downloadsEmptyTitle, strings.downloadsEmptySub)
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(
+                            start = 14.dp,
+                            end = 14.dp,
+                            top = 12.dp,
+                            bottom = bottomPadding + 16.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(downloads, key = { it.mediaId }) { item ->
+                            val asMedia = item.toMediaItem()
+                            SwipeToQueueContainer(
+                                onSwipeToQueue = { onSwipeToQueue(asMedia) }
+                            ) {
+                                DownloadedMediaCard(
+                                    item = item,
+                                    onPlay = onPlayDownloaded,
+                                    onDownloadMissing = onDownloadMissingVersion,
+                                    onRequestDelete = { pendingDeleteMedia = item },
+                                    onLongPress = { onOpenActions(asMedia) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            1 -> {
+                // Download queue tab
+                if (jobs.isEmpty()) {
+                    EmptyLibraryState(strings.queueEmptyTitle, strings.queueEmptySub)
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(
+                            start = 14.dp,
+                            end = 14.dp,
+                            top = 12.dp,
+                            bottom = bottomPadding + 16.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val hasFinished = jobs.any {
+                            it.status == DownloadStatus.DONE ||
+                                it.status == DownloadStatus.ERROR ||
+                                it.status == DownloadStatus.CANCELLED
+                        }
+                        if (hasFinished) {
+                            item {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    TextButton(onClick = onClearCompletedJobs) {
+                                        Text(strings.queueClearFinishedBtn)
+                                    }
+                                }
+                            }
+                        }
+                        items(jobs, key = { it.jobId }) { job ->
+                            DownloadJobCard(
+                                job = job,
+                                onCancel = { onCancelJob(job.jobId) },
+                                onRetry = { onRetryJob(job.jobId) }
+                            )
+                        }
+                    }
+                }
+            }
+            2 -> {
+                // History tab (Local + optional Google Sync)
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = historySubTab == 0,
+                                onClick = { historySubTab = 0 },
+                                label = { Text(strings.historyLocalTab) }
+                            )
+                            if (isGoogleSignedIn) {
+                                FilterChip(
+                                    selected = historySubTab == 1,
+                                    onClick = {
+                                        historySubTab = 1
+                                        if (googleHistory.isEmpty()) onRefreshGoogleSync()
+                                    },
+                                    label = { Text(strings.historyGoogleTab) }
+                                )
+                            }
+                        }
+                        if (historySubTab == 0 && localHistory.isNotEmpty()) {
+                            TextButton(onClick = onClearLocalHistory) {
+                                Text(strings.clearHistoryBtn)
+                            }
+                        }
+                    }
+
+                    val list: List<MediaItem> = if (historySubTab == 1 && isGoogleSignedIn) {
+                        googleHistory
+                    } else {
+                        localHistory.map { it.toMediaItem() }
+                    }
+
+                    if (historySubTab == 1 && isGoogleSignedIn && isSyncingGoogle && list.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    } else if (list.isEmpty()) {
+                        EmptyLibraryState(strings.historyEmptyTitle, strings.historyEmptySub)
+                    } else {
+                        val dlMap = downloads.associateBy { it.mediaId }
+                        LazyColumn(
+                            contentPadding = PaddingValues(
+                                start = 14.dp,
+                                end = 14.dp,
+                                top = 4.dp,
+                                bottom = bottomPadding + 16.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(list, key = { "${historySubTab}_${it.id}" }) { media ->
+                                MediaCompactRow(
+                                    item = media,
+                                    downloaded = dlMap[media.id],
+                                    onPlay = { clicked, _ -> onPlayHistoryItem(clicked, list) },
+                                    onDownload = onDownloadItem,
+                                    onAddToPlaylist = onAddToPlaylist,
+                                    onLongPress = onOpenActions,
+                                    onSwipeToQueue = onSwipeToQueue
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            3 -> {
+                // Playlists tab (Local + Google Sync)
+                LazyColumn(
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 12.dp,
+                        bottom = bottomPadding + 16.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = strings.playlistsLocalHeader,
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Button(onClick = { showCreatePlaylistDialog = true }) {
+                                Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(strings.newPlaylistBtn)
+                            }
+                        }
+                    }
+
+                    items(localPlaylists, key = { "loc_${it.id}" }) { pl ->
+                        val plAsMedia = MediaItem(
+                            id = pl.id,
+                            title = pl.title,
+                            author = strings.trackCountFormat(pl.itemCount),
+                            thumbnailUrl = pl.thumbnailUrl,
+                            contentMode = contentMode,
+                            isPlaylist = true,
+                            playlistId = pl.id
+                        )
+                        SwipeToQueueContainer(onSwipeToQueue = { onSwipeToQueue(plAsMedia) }) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .combinedClickable(
+                                        onClick = { onOpenLocalPlaylist(pl) },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onOpenActions(plAsMedia)
+                                        }
+                                    )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.size(56.dp)
+                                    ) {
+                                        if (pl.thumbnailUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = pl.thumbnailUrl,
+                                                contentDescription = pl.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(Icons.Rounded.PlaylistPlay, null)
+                                            }
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(pl.title, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            text = strings.trackCountFormat(pl.itemCount),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (isGoogleSignedIn) {
+                        item {
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = strings.playlistsGoogleHeader,
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                if (isSyncingGoogle) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    IconButton(onClick = onRefreshGoogleSync, modifier = Modifier.size(32.dp)) {
+                                        Icon(
+                                            Icons.Rounded.Refresh,
+                                            contentDescription = strings.googleSyncNowBtn,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (googlePlaylists.isEmpty() && !isSyncingGoogle) {
+                            item {
+                                Text(
+                                    text = strings.googleLibraryEmptyHint,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 6.dp)
+                                )
+                            }
+                        } else {
+                            items(googlePlaylists, key = { "g_${it.id}" }) { pl ->
+                                val plAsMedia = MediaItem(
+                                    id = pl.id,
+                                    title = pl.title,
+                                    author = pl.author,
+                                    thumbnailUrl = pl.thumbnailUrl,
+                                    contentMode = contentMode,
+                                    isPlaylist = true,
+                                    playlistId = pl.id
+                                )
+                                SwipeToQueueContainer(onSwipeToQueue = { onSwipeToQueue(plAsMedia) }) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .combinedClickable(
+                                                onClick = { onOpenGooglePlaylist(pl) },
+                                                onLongClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    onOpenActions(plAsMedia)
+                                                }
+                                            )
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.size(56.dp)
+                                            ) {
+                                                if (pl.thumbnailUrl.isNotBlank()) {
+                                                    AsyncImage(
+                                                        model = pl.thumbnailUrl,
+                                                        contentDescription = pl.title,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                } else {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Icon(Icons.Rounded.CloudQueue, null)
+                                                    }
+                                                }
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(pl.title, style = MaterialTheme.typography.titleSmall)
+                                                if (pl.author.isNotBlank()) {
+                                                    Text(
+                                                        text = pl.author,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                    }
+                    }
+                }
+            }
+        }
+    }
+
+    pendingDeleteMedia?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteMedia = null },
+            title = { Text(strings.deleteConfirmTitle) },
+            text = { Text(strings.deleteConfirmBody) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteDownloaded(target)
+                        pendingDeleteMedia = null
+                    }
+                ) {
+                    Text(strings.deleteFilesBtn, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteMedia = null }) {
+                    Text(strings.cancelBtn)
+                }
+            }
+        )
+    }
+
+    if (showCreatePlaylistDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreatePlaylistDialog = false },
+            title = { Text(strings.newPlaylistBtn) },
+            text = {
+                OutlinedTextField(
+                    value = newPlaylistName,
+                    onValueChange = { newPlaylistName = it },
+                    singleLine = true,
+                    placeholder = { Text(strings.playlistNameHint) }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val clean = newPlaylistName.trim()
+                        if (clean.isNotEmpty()) {
+                            onCreateLocalPlaylist(clean)
+                            newPlaylistName = ""
+                            showCreatePlaylistDialog = false
+                        }
+                    }
+                ) {
+                    Text(strings.createBtn)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreatePlaylistDialog = false }) {
+                    Text(strings.cancelBtn)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DownloadedMediaCard(
+    item: DownloadedMedia,
+    onPlay: (DownloadedMedia, PlaybackMode) -> Unit,
+    onDownloadMissing: (DownloadedMedia, DownloadMode) -> Unit,
+    onRequestDelete: () -> Unit,
+    onLongPress: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val haptic = LocalHapticFeedback.current
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .combinedClickable(
+                onClick = {
+                    val mode = if (item.hasVideo) PlaybackMode.VIDEO else PlaybackMode.AUDIO
+                    onPlay(item, mode)
+                },
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress()
+                }
+            )
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AsyncImage(
+                    model = item.thumbnailUrl,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(width = 96.dp, height = 62.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (item.author.isNotBlank()) {
+                        Text(
+                            text = item.author,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    OfflineStatusBadge(downloaded = item)
+                }
+                IconButton(onClick = onRequestDelete) {
+                    Icon(
+                        Icons.Rounded.Delete,
+                        contentDescription = strings.deleteFilesBtn,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Format summary & quick Play/Download buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (item.hasVideo) {
+                    Button(
+                        onClick = { onPlay(item, PlaybackMode.VIDEO) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Videocam, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        val size = UrlParser.formatFileSize(item.videoSizeBytes)
+                        val lbl = listOfNotNull(item.videoFormatLabel, size.takeIf { it.isNotEmpty() }).joinToString(" • ")
+                        Text(lbl.ifBlank { strings.playVideoBtn }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { onDownloadMissing(item, DownloadMode.VIDEO) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Download, null, Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(strings.downloadMissingVideo, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+
+                if (item.hasAudio) {
+                    Button(
+                        onClick = { onPlay(item, PlaybackMode.AUDIO) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Audiotrack, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        val size = UrlParser.formatFileSize(item.audioSizeBytes)
+                        val lbl = listOfNotNull(item.audioFormatLabel, size.takeIf { it.isNotEmpty() }).joinToString(" • ")
+                        Text(lbl.ifBlank { strings.playAudioBtn }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { onDownloadMissing(item, DownloadMode.AUDIO) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Download, null, Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(strings.downloadMissingAudio, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadJobCard(
+    job: DownloadJob,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AsyncImage(
+                    model = job.thumbnailUrl,
+                    contentDescription = job.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(width = 72.dp, height = 46.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = job.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val statusTxt = when (job.status) {
+                        DownloadStatus.QUEUED -> strings.statusQueued
+                        DownloadStatus.DOWNLOADING -> "${strings.statusDownloading} • ${job.progressPercent.toInt()}%"
+                        DownloadStatus.PROCESSING -> strings.statusProcessing
+                        DownloadStatus.DONE -> strings.statusDone
+                        DownloadStatus.ERROR -> strings.statusError
+                        DownloadStatus.CANCELLED -> strings.statusCancelled
+                    }
+                    val meta = listOfNotNull(
+                        job.formatLabel,
+                        statusTxt,
+                        job.speedText.takeIf { it.isNotBlank() && job.status == DownloadStatus.DOWNLOADING },
+                        job.etaText.takeIf { it.isNotBlank() && job.status == DownloadStatus.DOWNLOADING }
+                    ).joinToString(" • ")
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (job.status) {
+                            DownloadStatus.DONE -> SuccessGreen
+                            DownloadStatus.ERROR -> MaterialTheme.colorScheme.error
+                            DownloadStatus.PROCESSING -> InfoBlue
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                when (job.status) {
+                    DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.PROCESSING -> {
+                        IconButton(onClick = onCancel) {
+                            Icon(Icons.Rounded.Cancel, contentDescription = strings.cancelBtn)
+                        }
+                    }
+                    DownloadStatus.ERROR, DownloadStatus.CANCELLED -> {
+                        IconButton(onClick = onRetry) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = strings.retryDownloadBtn)
+                        }
+                    }
+                    DownloadStatus.DONE -> Unit
+                }
+            }
+
+            if (job.status == DownloadStatus.DOWNLOADING || job.status == DownloadStatus.PROCESSING) {
+                if (job.status == DownloadStatus.PROCESSING || job.progressPercent <= 0f) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                } else {
+                    LinearProgressIndicator(
+                        progress = { (job.progressPercent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            if (job.status == DownloadStatus.ERROR && !job.errorMessage.isNullOrBlank()) {
+                Text(
+                    text = job.errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyLibraryState(title: String, subtitle: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

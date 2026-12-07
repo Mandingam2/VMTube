@@ -1,0 +1,1450 @@
+package com.vmtube.app.ui.components
+
+import android.app.Activity
+import android.content.Context
+import android.media.AudioManager
+import android.provider.Settings
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.ZoomOutMap
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.vmtube.app.core.i18n.LocalAppStrings
+import com.vmtube.app.core.model.SponsorBlockCategory
+import com.vmtube.app.core.model.SponsorBlockSegment
+import com.vmtube.app.core.util.UrlParser
+import com.vmtube.app.player.PlayerUiState
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private val YouTubeAccentRed = Color(0xFFFF0033)
+
+private enum class VerticalHudKind {
+    BRIGHTNESS,
+    VOLUME
+}
+
+/**
+ * Modern YouTube-style custom Jetpack Compose video player built over ExoPlayer's
+ * hardware video surface (`useController = false`).
+ *
+ * Supports:
+ * - Auto-hiding clean gradient overlay synchronized with immersive system bars
+ * - Double-tap left/right accumulating ±10s seek with animated side ripple
+ * - Long-press temporary 2x playback speed boost
+ * - Fullscreen vertical slide gestures for brightness (left) and volume (right)
+ * - Fullscreen pinch-to-zoom (Fit ↔ Zoom to fill) + toggle button
+ * - Screen lock (anti-accidental touch)
+ * - Custom YouTube-style seekbar with buffer track, SponsorBlock markers & scrub preview bubble
+ * - Integrated Quality, Speed, Audio Track, Subtitles, PiP, Audio↔Video switch & Fullscreen buttons
+ */
+@OptIn(UnstableApi::class)
+@Composable
+fun CustomVideoPlayer(
+    state: PlayerUiState,
+    exoPlayer: ExoPlayer,
+    isFullscreen: Boolean,
+    controlsVisible: Boolean,
+    pauseAutoHide: Boolean,
+    onControlsVisibleChange: (Boolean) -> Unit,
+    onToggleFullscreen: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSwitchToAudio: () -> Unit,
+    onOpenQualitySheet: () -> Unit,
+    onOpenSpeedSheet: () -> Unit,
+    onOpenAudioTrackSheet: () -> Unit,
+    onOpenSubtitlesSheet: () -> Unit,
+    onEnterPip: () -> Unit,
+    onUndoSponsorSkip: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalAppStrings.current
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+
+    var isZoomedToFill by remember { mutableStateOf(false) }
+    var isScreenLocked by remember { mutableStateOf(false) }
+    var lockPromptVisible by remember { mutableStateOf(false) }
+    var showRemainingTime by remember { mutableStateOf(false) }
+
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+    var scrubStartMs by remember { mutableLongStateOf(0L) }
+
+    var interactionNonce by remember { mutableIntStateOf(0) }
+
+    // Double-tap accumulating seek feedback
+    var seekOverlaySide by remember { mutableIntStateOf(0) } // -1 = left, +1 = right, 0 = hidden
+    var seekAccumSeconds by remember { mutableIntStateOf(0) }
+    var seekFeedbackNonce by remember { mutableIntStateOf(0) }
+    var lastDoubleTapMs by remember { mutableLongStateOf(0L) }
+
+    // Long-press 2x speed boost
+    var isBoost2xActive by remember { mutableStateOf(false) }
+
+    // Brightness / Volume vertical drag HUD
+    var activeHudKind by remember { mutableStateOf<VerticalHudKind?>(null) }
+    var activeHudFraction by remember { mutableFloatStateOf(0.5f) }
+    var hudHideNonce by remember { mutableIntStateOf(0) }
+
+    // Zoom status pill toast
+    var zoomBannerText by remember { mutableStateOf<String?>(null) }
+    var zoomBannerNonce by remember { mutableIntStateOf(0) }
+
+    val latestState by rememberUpdatedState(state)
+    val latestControlsVisible by rememberUpdatedState(controlsVisible)
+    val latestLocked by rememberUpdatedState(isScreenLocked)
+    val latestIsFullscreen by rememberUpdatedState(isFullscreen)
+    val latestBoost2x by rememberUpdatedState(isBoost2xActive)
+    val latestZoomed by rememberUpdatedState(isZoomedToFill)
+
+    // Restore playback speed cleanly if player leaves composition during 2x hold
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isBoost2xActive) {
+                exoPlayer.setPlaybackSpeed(latestState.playbackSpeed)
+            }
+        }
+    }
+
+    // Unlock screen & restore auto brightness cleanly when leaving fullscreen
+    DisposableEffect(isFullscreen) {
+        if (!isFullscreen) {
+            isScreenLocked = false
+            lockPromptVisible = false
+            isZoomedToFill = false
+        }
+        onDispose {
+            if (isFullscreen) {
+                resetWindowBrightness(activity)
+            }
+        }
+    }
+
+    // Auto-hide controls after 3.5s while playing
+    LaunchedEffect(controlsVisible, state.isPlaying, isScrubbing, pauseAutoHide, isScreenLocked, interactionNonce) {
+        if (controlsVisible && state.isPlaying && !isScrubbing && !pauseAutoHide && !isScreenLocked) {
+            delay(3500L)
+            onControlsVisibleChange(false)
+        }
+    }
+
+    // Auto-hide lock prompt pill
+    LaunchedEffect(lockPromptVisible, isScreenLocked) {
+        if (lockPromptVisible && isScreenLocked) {
+            delay(2500L)
+            lockPromptVisible = false
+        }
+    }
+
+    // Auto-hide double-tap seek indicator
+    LaunchedEffect(seekFeedbackNonce) {
+        if (seekOverlaySide != 0) {
+            delay(750L)
+            seekOverlaySide = 0
+            seekAccumSeconds = 0
+        }
+    }
+
+    // Auto-hide brightness/volume HUD shortly after drag release
+    LaunchedEffect(hudHideNonce) {
+        if (activeHudKind != null) {
+            delay(850L)
+            activeHudKind = null
+        }
+    }
+
+    // Auto-hide zoom banner
+    LaunchedEffect(zoomBannerNonce) {
+        if (zoomBannerText != null) {
+            delay(1100L)
+            zoomBannerText = null
+        }
+    }
+
+    val durMs = state.durationMs.coerceAtLeast(1L)
+    val currentFraction = if (isScrubbing) {
+        scrubFraction
+    } else {
+        (state.positionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+    }
+    val bufferedFraction = (state.bufferedPositionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+
+    val canSkipPrevious = state.queueIndex > 0 || state.positionMs > 4000L
+    val canSkipNext = state.queueIndex >= 0 && state.queueIndex < state.queue.lastIndex
+
+    Box(
+        modifier = modifier
+            .background(Color.Black)
+            .clip(if (isFullscreen) RoundedCornerShape(0.dp) else RoundedCornerShape(18.dp))
+    ) {
+        // 1. Hardware Video Surface (ExoPlayer, no Media3 XML controls)
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    resizeMode = if (isZoomedToFill) {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    } else {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                    player = exoPlayer
+                }
+            },
+            update = { view ->
+                if (view.player !== exoPlayer) view.player = exoPlayer
+                val targetResize = if (isZoomedToFill) {
+                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                } else {
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+                if (view.resizeMode != targetResize) {
+                    view.resizeMode = targetResize
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // 2. Gesture Layer: Tap, Double-Tap ±10s, Long-Press 2x, Fullscreen Brightness/Volume & Pinch-to-Zoom
+        val edgeExclusionPx = with(density) { 44.dp.toPx() }
+        val touchSlopPx = with(density) { 14.dp.toPx() }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                // Tap / Double-Tap / Long-Press 2x speed
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onPress = {
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                if (isBoost2xActive) {
+                                    isBoost2xActive = false
+                                    exoPlayer.setPlaybackSpeed(latestState.playbackSpeed)
+                                }
+                            }
+                        },
+                        onLongPress = {
+                            if (!latestLocked && latestState.isPlaying && !latestState.isLoadingStream) {
+                                isBoost2xActive = true
+                                exoPlayer.setPlaybackSpeed(2.0f)
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            }
+                        },
+                        onTap = {
+                            if (latestLocked) {
+                                lockPromptVisible = !lockPromptVisible
+                            } else {
+                                val next = !latestControlsVisible
+                                onControlsVisibleChange(next)
+                                if (next) interactionNonce++
+                            }
+                        },
+                        onDoubleTap = { offset ->
+                            if (latestLocked) {
+                                lockPromptVisible = true
+                                return@detectTapGestures
+                            }
+                            val width = size.width.toFloat().coerceAtLeast(1f)
+                            val now = System.currentTimeMillis()
+                            when {
+                                offset.x < width * 0.38f -> {
+                                    val newPos = (latestState.positionMs - 10_000L).coerceAtLeast(0L)
+                                    onSeekTo(newPos)
+                                    val stack = seekOverlaySide == -1 && (now - lastDoubleTapMs) < 850L
+                                    seekAccumSeconds = if (stack) seekAccumSeconds + 10 else 10
+                                    seekOverlaySide = -1
+                                    lastDoubleTapMs = now
+                                    seekFeedbackNonce++
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                offset.x > width * 0.62f -> {
+                                    val maxPos = latestState.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+                                    val newPos = (latestState.positionMs + 10_000L).coerceAtMost(maxPos)
+                                    onSeekTo(newPos)
+                                    val stack = seekOverlaySide == 1 && (now - lastDoubleTapMs) < 850L
+                                    seekAccumSeconds = if (stack) seekAccumSeconds + 10 else 10
+                                    seekOverlaySide = 1
+                                    lastDoubleTapMs = now
+                                    seekFeedbackNonce++
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                else -> {
+                                    onTogglePlayPause()
+                                    onControlsVisibleChange(true)
+                                    interactionNonce++
+                                }
+                            }
+                        }
+                    )
+                }
+                // Fullscreen vertical brightness/volume drag & pinch-to-zoom
+                .pointerInput(isFullscreen, isScreenLocked) {
+                    if (!isFullscreen || isScreenLocked) return@pointerInput
+                    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val startPos = down.position
+                        val totalWidth = size.width.toFloat().coerceAtLeast(1f)
+                        val totalHeight = size.height.toFloat().coerceAtLeast(1f)
+
+                        // Leave top/bottom edge untouched for Android system bars swipe
+                        val inSystemEdge = startPos.y < edgeExclusionPx || startPos.y > totalHeight - edgeExclusionPx
+
+                        var dragMode: VerticalHudKind? = null
+                        var cumulativeZoom = 1f
+                        var zoomToggledThisGesture = false
+                        var startBrightness = 0.5f
+                        var startVolumeFrac = 0.5f
+                        var totalDx = 0f
+                        var totalDy = 0f
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val activeChanges = event.changes.filter { it.pressed }
+                            if (activeChanges.isEmpty()) break
+
+                            // 2-finger pinch-to-zoom
+                            if (activeChanges.size >= 2) {
+                                val zoomChange = event.calculateZoom()
+                                if (zoomChange != 1f) {
+                                    cumulativeZoom *= zoomChange
+                                    activeChanges.forEach { it.consume() }
+                                    if (!zoomToggledThisGesture) {
+                                        if (cumulativeZoom > 1.15f && !latestZoomed) {
+                                            isZoomedToFill = true
+                                            zoomToggledThisGesture = true
+                                            zoomBannerText = strings.playerZoomFill
+                                            zoomBannerNonce++
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        } else if (cumulativeZoom < 0.87f && latestZoomed) {
+                                            isZoomedToFill = false
+                                            zoomToggledThisGesture = true
+                                            zoomBannerText = strings.playerZoomFit
+                                            zoomBannerNonce++
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                }
+                                continue
+                            }
+
+                            if (zoomToggledThisGesture || inSystemEdge || latestBoost2x) continue
+
+                            val change = activeChanges.first()
+                            val delta = change.position - change.previousPosition
+                            totalDx += delta.x
+                            totalDy += delta.y
+
+                            if (dragMode == null) {
+                                if (abs(totalDy) > touchSlopPx && abs(totalDy) > abs(totalDx) * 1.35f) {
+                                    dragMode = if (startPos.x < totalWidth / 2f) {
+                                        VerticalHudKind.BRIGHTNESS
+                                    } else {
+                                        VerticalHudKind.VOLUME
+                                    }
+                                    if (dragMode == VerticalHudKind.BRIGHTNESS) {
+                                        startBrightness = readCurrentBrightness(activity, context)
+                                        activeHudFraction = startBrightness
+                                    } else {
+                                        val maxVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                            ?.coerceAtLeast(1) ?: 15
+                                        val curVol = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                                        startVolumeFrac = (curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+                                        activeHudFraction = startVolumeFrac
+                                    }
+                                    activeHudKind = dragMode
+                                }
+                            }
+
+                            val currentMode = dragMode
+                            if (currentMode != null && delta.y != 0f) {
+                                change.consume()
+                                // Full height drag = 100% range (slightly sensitive for thumb reach: 65% of height)
+                                val fracDelta = -(totalDy / (totalHeight * 0.65f))
+                                if (currentMode == VerticalHudKind.BRIGHTNESS) {
+                                    val target = (startBrightness + fracDelta).coerceIn(0.02f, 1f)
+                                    activeHudFraction = target
+                                    applyWindowBrightness(activity, target)
+                                } else if (audioManager != null) {
+                                    val target = (startVolumeFrac + fracDelta).coerceIn(0f, 1f)
+                                    activeHudFraction = target
+                                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    val newStep = (target * maxVol).roundToInt().coerceIn(0, maxVol)
+                                    if (newStep != audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) {
+                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newStep, 0)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (dragMode != null) {
+                            hudHideNonce++
+                        }
+                    }
+                }
+        )
+
+        // 3. Double-tap ±10s Side Ripple Feedback
+        AnimatedVisibility(
+            visible = seekOverlaySide == -1,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxHeight()
+                .fillMaxWidth(0.38f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.24f),
+                                Color.Transparent
+                            )
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Rounded.FastRewind,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Text(
+                        text = "-${seekAccumSeconds} s",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = seekOverlaySide == 1,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .fillMaxWidth(0.38f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.White.copy(alpha = 0.24f)
+                            )
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Rounded.FastForward,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp)
+                    )
+                    Text(
+                        text = "+${seekAccumSeconds} s",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        // 4. Long-press 2x Speed Pill (YouTube style at top-center)
+        AnimatedVisibility(
+            visible = isBoost2xActive,
+            enter = fadeIn() + scaleIn(initialScale = 0.9f),
+            exit = fadeOut() + scaleOut(targetScale = 0.9f),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .then(if (isFullscreen) Modifier.statusBarsPadding() else Modifier)
+                .padding(top = 14.dp)
+        ) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(50)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = strings.playerSpeed2xBadge,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.FastForward,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        // 5. Brightness / Volume Vertical Slide Pill HUD (Fullscreen)
+        AnimatedVisibility(
+            visible = activeHudKind != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .then(if (isFullscreen) Modifier.statusBarsPadding() else Modifier)
+                .padding(top = 18.dp)
+        ) {
+            val kind = activeHudKind
+            if (kind != null) {
+                val pct = (activeHudFraction * 100f).roundToInt().coerceIn(0, 100)
+                val icon = when {
+                    kind == VerticalHudKind.BRIGHTNESS -> Icons.Rounded.Brightness6
+                    pct == 0 -> Icons.AutoMirrored.Rounded.VolumeOff
+                    else -> Icons.AutoMirrored.Rounded.VolumeUp
+                }
+                Surface(
+                    color = Color.Black.copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(110.dp)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.28f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(activeHudFraction.coerceIn(0f, 1f))
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White)
+                            )
+                        }
+                        Text(
+                            text = "$pct%",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+
+        // 6. Pinch-to-Zoom Status Banner
+        AnimatedVisibility(
+            visible = zoomBannerText != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .then(if (isFullscreen) Modifier.statusBarsPadding() else Modifier)
+                .padding(top = 18.dp)
+        ) {
+            zoomBannerText?.let { banner ->
+                Surface(
+                    color = Color.Black.copy(alpha = 0.76f),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Text(
+                        text = banner,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+
+        // 7. Live Subtitles Pill (rises smoothly when overlay controls are visible)
+        val subtitleBottomPad by animateDpAsState(
+            targetValue = when {
+                isFullscreen && controlsVisible && !isScreenLocked -> 84.dp
+                isFullscreen -> 22.dp
+                controlsVisible -> 58.dp
+                else -> 12.dp
+            },
+            label = "subPad"
+        )
+        if (!state.currentSubtitleText.isNullOrBlank()) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = if (isFullscreen) 40.dp else 14.dp)
+                    .padding(bottom = subtitleBottomPad),
+                color = Color.Black.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text(
+                    text = state.currentSubtitleText,
+                    color = Color.White,
+                    style = if (isFullscreen) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        // 8. Buffering Spinner (visible even when controls are hidden)
+        if ((state.isLoadingStream || state.isBuffering) && !controlsVisible) {
+            CircularProgressIndicator(
+                color = Color.White,
+                strokeWidth = 3.dp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(40.dp)
+            )
+        }
+
+        // 9. Modern YouTube Controls Overlay
+        AnimatedVisibility(
+            visible = controlsVisible && !isScreenLocked,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Black.copy(alpha = 0.72f),
+                            0.28f to Color.Black.copy(alpha = 0.26f),
+                            0.72f to Color.Black.copy(alpha = 0.28f),
+                            1f to Color.Black.copy(alpha = 0.80f)
+                        )
+                    )
+            ) {
+                // TOP BAR
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .then(if (isFullscreen) Modifier.statusBarsPadding() else Modifier)
+                        .padding(
+                            horizontal = if (isFullscreen) 14.dp else 8.dp,
+                            vertical = if (isFullscreen) 8.dp else 4.dp
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    if (isFullscreen) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    interactionNonce++
+                                    onToggleFullscreen()
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = state.currentItem?.title.orEmpty(),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val author = state.currentItem?.author.orEmpty()
+                                if (author.isNotBlank()) {
+                                    Text(
+                                        text = author,
+                                        color = Color.White.copy(alpha = 0.75f),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        // Quick Audio mode switch in fullscreen
+                        if (isFullscreen) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        interactionNonce++
+                                        onToggleFullscreen()
+                                        onSwitchToAudio()
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Audiotrack,
+                                        contentDescription = strings.playerAudioMode,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = strings.playerAudioMode,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        }
+
+                        // Subtitles CC button with active indicator
+                        IconButton(
+                            onClick = {
+                                interactionNonce++
+                                onOpenSubtitlesSheet()
+                            },
+                            modifier = Modifier.size(if (isFullscreen) 40.dp else 36.dp)
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Subtitles,
+                                    contentDescription = strings.playerSubtitlesBtn,
+                                    tint = if (state.selectedSubtitleLang != null) YouTubeAccentRed else Color.White,
+                                    modifier = Modifier.size(if (isFullscreen) 22.dp else 20.dp)
+                                )
+                                if (state.selectedSubtitleLang != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 1.dp)
+                                            .size(width = 14.dp, height = 2.dp)
+                                            .background(YouTubeAccentRed, RoundedCornerShape(50))
+                                    )
+                                }
+                            }
+                        }
+
+                        // Quality button/pill (online video with qualities)
+                        if (!state.isOffline && state.availableVideoQualities.isNotEmpty()) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        interactionNonce++
+                                        onOpenQualitySheet()
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.HighQuality,
+                                        contentDescription = strings.playerQualityBtn,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = state.selectedVideoHeight?.let { "${it}p" } ?: "Auto",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+
+                        // Speed pill in fullscreen
+                        if (isFullscreen) {
+                            Spacer(Modifier.width(2.dp))
+                            Surface(
+                                color = if (state.playbackSpeed != 1.0f) {
+                                    YouTubeAccentRed.copy(alpha = 0.85f)
+                                } else {
+                                    Color.White.copy(alpha = 0.16f)
+                                },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        interactionNonce++
+                                        onOpenSpeedSheet()
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Speed,
+                                        contentDescription = strings.playerSpeedBtn,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "${state.playbackSpeed}x",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+
+                        // Multi-audio track button in fullscreen
+                        if (isFullscreen && !state.isOffline && state.availableAudioTracks.size > 1) {
+                            IconButton(
+                                onClick = {
+                                    interactionNonce++
+                                    onOpenAudioTrackSheet()
+                                },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Translate,
+                                    contentDescription = strings.playerAudioTrackBtn,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                        }
+
+                        // Screen Lock in fullscreen
+                        if (isFullscreen) {
+                            IconButton(
+                                onClick = {
+                                    isScreenLocked = true
+                                    lockPromptVisible = true
+                                    onControlsVisibleChange(false)
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                },
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LockOpen,
+                                    contentDescription = strings.playerLockScreenDesc,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                        }
+
+                        // PiP button
+                        IconButton(
+                            onClick = {
+                                interactionNonce++
+                                onEnterPip()
+                            },
+                            modifier = Modifier.size(if (isFullscreen) 40.dp else 36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PictureInPictureAlt,
+                                contentDescription = strings.pipBtnDesc,
+                                tint = Color.White,
+                                modifier = Modifier.size(if (isFullscreen) 21.dp else 19.dp)
+                            )
+                        }
+                    }
+                }
+
+                // CENTER TRANSPORT CLUSTER (Prev / Play-Pause / Next)
+                Row(
+                    modifier = Modifier.align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (isFullscreen) 42.dp else 26.dp)
+                ) {
+                    IconButton(
+                        onClick = {
+                            interactionNonce++
+                            onSkipPrevious()
+                        },
+                        enabled = canSkipPrevious,
+                        modifier = Modifier
+                            .size(if (isFullscreen) 48.dp else 40.dp)
+                            .background(Color.Black.copy(alpha = 0.42f), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = if (canSkipPrevious) 1f else 0.35f),
+                            modifier = Modifier.size(if (isFullscreen) 30.dp else 24.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(if (isFullscreen) 64.dp else 54.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.52f))
+                            .clickable(enabled = !state.isLoadingStream) {
+                                interactionNonce++
+                                onTogglePlayPause()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (state.isLoadingStream || state.isBuffering) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(if (isFullscreen) 34.dp else 28.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(if (isFullscreen) 38.dp else 32.dp)
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = {
+                            interactionNonce++
+                            onSkipNext()
+                        },
+                        enabled = canSkipNext,
+                        modifier = Modifier
+                            .size(if (isFullscreen) 48.dp else 40.dp)
+                            .background(Color.Black.copy(alpha = 0.42f), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = if (canSkipNext) 1f else 0.35f),
+                            modifier = Modifier.size(if (isFullscreen) 30.dp else 24.dp)
+                        )
+                    }
+                }
+
+                // BOTTOM AREA: SponsorBlock undo chip (fullscreen) + Timestamps + Custom YouTube Seekbar
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .padding(
+                            start = if (isFullscreen) 18.dp else 10.dp,
+                            end = if (isFullscreen) 18.dp else 10.dp,
+                            bottom = if (isFullscreen) 14.dp else 6.dp
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (isFullscreen) {
+                        state.lastSkippedSponsor?.let { skipped ->
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = strings.playerSponsorSkippedMsg(
+                                            strings.sponsorCategoryLabel(skipped.category)
+                                        ),
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            interactionNonce++
+                                            onUndoSponsorSkip()
+                                        }
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Rounded.Undo,
+                                            contentDescription = null,
+                                            tint = YouTubeAccentRed,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            strings.playerUndoSkipBtn,
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Time & Right Action Icons Row (YouTube places time + fullscreen just above/aligned with bar)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val displayPosMs = if (isScrubbing) (scrubFraction * durMs).toLong() else state.positionMs
+                        val timeText = if (showRemainingTime && state.durationMs > 0L) {
+                            val remainingSec = ((state.durationMs - displayPosMs).coerceAtLeast(0L)) / 1000L
+                            "-${UrlParser.formatDuration(remainingSec)} / ${UrlParser.formatDuration(state.durationMs / 1000L)}"
+                        } else {
+                            "${UrlParser.formatDuration(displayPosMs / 1000L)} / ${UrlParser.formatDuration(state.durationMs / 1000L)}"
+                        }
+                        Text(
+                            text = timeText,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    showRemainingTime = !showRemainingTime
+                                    interactionNonce++
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (isFullscreen) {
+                                IconButton(
+                                    onClick = {
+                                        isZoomedToFill = !isZoomedToFill
+                                        zoomBannerText = if (isZoomedToFill) strings.playerZoomFill else strings.playerZoomFit
+                                        zoomBannerNonce++
+                                        interactionNonce++
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isZoomedToFill) Icons.Rounded.FitScreen else Icons.Rounded.ZoomOutMap,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    interactionNonce++
+                                    onToggleFullscreen()
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Custom Modern YouTube Seekbar
+                    YouTubeSeekBar(
+                        progress = currentFraction,
+                        buffered = bufferedFraction,
+                        durationMs = state.durationMs,
+                        sponsorSegments = state.sponsorSegments,
+                        isScrubbing = isScrubbing,
+                        scrubStartMs = scrubStartMs,
+                        onScrubStart = { frac ->
+                            isScrubbing = true
+                            scrubStartMs = state.positionMs
+                            scrubFraction = frac
+                            interactionNonce++
+                        },
+                        onScrubMove = { frac ->
+                            scrubFraction = frac
+                        },
+                        onScrubEnd = { frac ->
+                            isScrubbing = false
+                            onSeekTo((frac * durMs).toLong())
+                            interactionNonce++
+                        }
+                    )
+                }
+            }
+        }
+
+        // 10. Screen Lock Unlock Pill (only UI shown when locked and user taps)
+        AnimatedVisibility(
+            visible = isScreenLocked && lockPromptVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 26.dp)
+        ) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.82f),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable {
+                        isScreenLocked = false
+                        lockPromptVisible = false
+                        onControlsVisibleChange(true)
+                        interactionNonce++
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "${strings.playerScreenLocked} • ${strings.playerUnlockScreen}",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun YouTubeSeekBar(
+    progress: Float,
+    buffered: Float,
+    durationMs: Long,
+    sponsorSegments: List<SponsorBlockSegment>,
+    isScrubbing: Boolean,
+    scrubStartMs: Long,
+    onScrubStart: (Float) -> Unit,
+    onScrubMove: (Float) -> Unit,
+    onScrubEnd: (Float) -> Unit
+) {
+    val thumbRadius by animateFloatAsState(if (isScrubbing) 8.5f else 6f, label = "ytThumb")
+    val trackHeight by animateFloatAsState(if (isScrubbing) 5f else 3f, label = "ytTrack")
+    val latestOnStart by rememberUpdatedState(onScrubStart)
+    val latestOnMove by rememberUpdatedState(onScrubMove)
+    val latestOnEnd by rememberUpdatedState(onScrubEnd)
+
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        val barWidthPx = with(LocalDensity.current) { maxWidth.toPx().coerceAtLeast(1f) }
+        var liveDragFraction by remember { mutableFloatStateOf(progress) }
+
+        // Floating Timestamp Preview Bubble while scrubbing
+        if (isScrubbing && durationMs > 0L) {
+            val previewMs = (progress * durationMs).toLong().coerceIn(0L, durationMs)
+            val deltaSec = ((previewMs - scrubStartMs) / 1000L)
+            val deltaText = when {
+                deltaSec > 0L -> " (+${deltaSec}s)"
+                deltaSec < 0L -> " (${deltaSec}s)"
+                else -> ""
+            }
+            val pillWidthPx = with(LocalDensity.current) { 104.dp.toPx() }
+            val centerX = (progress * barWidthPx - pillWidthPx / 2f)
+                .coerceIn(0f, (barWidthPx - pillWidthPx).coerceAtLeast(0f))
+            Surface(
+                color = Color.Black.copy(alpha = 0.86f),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .offset { IntOffset(centerX.roundToInt(), (-36).dp.roundToPx()) }
+            ) {
+                Text(
+                    text = "${UrlParser.formatDuration(previewMs / 1000L)}$deltaText",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(26.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        latestOnEnd(frac)
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            liveDragFraction = frac
+                            latestOnStart(frac)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val frac = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            liveDragFraction = frac
+                            latestOnMove(frac)
+                        },
+                        onDragEnd = {
+                            latestOnEnd(liveDragFraction)
+                        },
+                        onDragCancel = {
+                            latestOnEnd(liveDragFraction)
+                        }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val centerY = size.height / 2f
+                val trackH = trackHeight.dp.toPx()
+                val radiusPx = thumbRadius.dp.toPx()
+                val usableW = size.width
+
+                // 1. Background rail
+                drawLine(
+                    color = Color.White.copy(alpha = 0.28f),
+                    start = Offset(0f, centerY),
+                    end = Offset(usableW, centerY),
+                    strokeWidth = trackH,
+                    cap = StrokeCap.Round
+                )
+
+                // 2. Buffered rail
+                val bufX = (buffered.coerceIn(0f, 1f) * usableW)
+                if (bufX > 0f) {
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.50f),
+                        start = Offset(0f, centerY),
+                        end = Offset(bufX, centerY),
+                        strokeWidth = trackH,
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // 3. Active YouTube Red progress rail
+                val progX = (progress.coerceIn(0f, 1f) * usableW)
+                if (progX > 0f) {
+                    drawLine(
+                        color = YouTubeAccentRed,
+                        start = Offset(0f, centerY),
+                        end = Offset(progX, centerY),
+                        strokeWidth = trackH,
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // 4. SponsorBlock segment overlays
+                if (sponsorSegments.isNotEmpty() && durationMs > 0L) {
+                    val totalSec = durationMs / 1000.0
+                    sponsorSegments.filter { it.enabled }.forEach { seg ->
+                        val startFrac = (seg.startSec / totalSec).toFloat().coerceIn(0f, 1f)
+                        val endFrac = (seg.endSec / totalSec).toFloat().coerceIn(startFrac, 1f)
+                        val x = startFrac * usableW
+                        val w = ((endFrac - startFrac) * usableW).coerceAtLeast(3f)
+                        drawRoundRect(
+                            color = sponsorCategoryColor(seg.category),
+                            topLeft = Offset(x, centerY - trackH / 2f),
+                            size = Size(w, trackH),
+                            cornerRadius = CornerRadius(trackH / 2f, trackH / 2f)
+                        )
+                    }
+                }
+
+                // 5. Scrubbing halo & thumb
+                if (isScrubbing) {
+                    drawCircle(
+                        color = YouTubeAccentRed.copy(alpha = 0.30f),
+                        radius = radiusPx * 1.75f,
+                        center = Offset(progX, centerY)
+                    )
+                }
+                drawCircle(
+                    color = YouTubeAccentRed,
+                    radius = radiusPx,
+                    center = Offset(progX, centerY)
+                )
+            }
+        }
+    }
+}
+
+private fun readCurrentBrightness(activity: Activity?, context: Context): Float {
+    val winBrightness = activity?.window?.attributes?.screenBrightness ?: -1f
+    if (winBrightness in 0f..1f) return winBrightness
+    val sys = runCatching {
+        Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+    }.getOrDefault(128)
+    return (sys / 255f).coerceIn(0.05f, 1f)
+}
+
+private fun applyWindowBrightness(activity: Activity?, fraction: Float) {
+    val window = activity?.window ?: return
+    val params = window.attributes
+    params.screenBrightness = fraction.coerceIn(0.02f, 1f)
+    window.attributes = params
+}
+
+private fun resetWindowBrightness(activity: Activity?) {
+    val window = activity?.window ?: return
+    val params = window.attributes
+    if (params.screenBrightness >= 0f) {
+        params.screenBrightness = -1f
+        window.attributes = params
+    }
+}
+
+internal fun sponsorCategoryColor(cat: SponsorBlockCategory): Color = when (cat) {
+    SponsorBlockCategory.SPONSOR -> Color(0xFF00D400)
+    SponsorBlockCategory.MUSIC_OFFTOPIC -> Color(0xFFFF9900)
+    SponsorBlockCategory.INTRO -> Color(0xFF00D9E8)
+    SponsorBlockCategory.OUTRO -> Color(0xFF3B82F6)
+    SponsorBlockCategory.SELFPROMO -> Color(0xFFEAB308)
+    SponsorBlockCategory.INTERACTION -> Color(0xFFC026D3)
+}
