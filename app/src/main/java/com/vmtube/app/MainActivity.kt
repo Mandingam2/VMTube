@@ -215,8 +215,8 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
-        private const val ACTION_PIP_PREV = "com.vmtube.app.PIP_PREV"
-        private const val ACTION_PIP_PLAY_PAUSE = "com.vmtube.app.PIP_PLAY_PAUSE"
-        private const val ACTION_PIP_NEXT = "com.vmtube.app.PIP_NEXT"
+        private const val ACTION_PIP_PREV = "${BuildConfig.APPLICATION_ID}.PIP_PREV"
+        private const val ACTION_PIP_PLAY_PAUSE = "${BuildConfig.APPLICATION_ID}.PIP_PLAY_PAUSE"
+        private const val ACTION_PIP_NEXT = "${BuildConfig.APPLICATION_ID}.PIP_NEXT"
     }
 }

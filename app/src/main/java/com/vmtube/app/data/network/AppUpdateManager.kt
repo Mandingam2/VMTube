@@ -118,7 +118,7 @@ class AppUpdateManager(
                 val parsed = AppUpdateParser.parseUpdatePayload(
                     rawBody = rawBody,
                     endpoint = endpoint,
-                    packageName = BuildConfig.APPLICATION_ID,
+                    packageName = BuildConfig.APPLICATION_ID.removeSuffix(".debug"),
                     preferredLanguage = settings.language,
                     supportedAbis = Build.SUPPORTED_ABIS.toList()
                 )
