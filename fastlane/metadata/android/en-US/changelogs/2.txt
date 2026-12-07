@@ -1,0 +1,2 @@
+• Fixed Release build crash on startup (AGP partial R8 optimization incompatibility with OkHttp / kotlin.text)
+• Added side-by-side VMTube Debug build variant for testing

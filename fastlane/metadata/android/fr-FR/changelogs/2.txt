@@ -1,0 +1,2 @@
+• Correctif crash au lancement sur la version Release (incompatibilité R8 partiel avec OkHttp / kotlin.text)
+• Variante VMTube Debug côte-à-côte pour les tests
