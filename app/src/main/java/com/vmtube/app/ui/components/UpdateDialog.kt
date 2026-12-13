@@ -36,12 +36,14 @@ import com.vmtube.app.BuildConfig
 import com.vmtube.app.core.i18n.LocalAppStrings
 import com.vmtube.app.data.network.AppUpdateStatus
 import com.vmtube.app.data.network.AppUpdateUiState
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
 fun UpdateDialog(
     updateState: AppUpdateUiState,
     onDownloadAndInstall: () -> Unit,
+    onCancelDownload: () -> Unit,
     onDismiss: () -> Unit,
     onIgnoreVersion: () -> Unit
 ) {
@@ -104,9 +106,9 @@ fun UpdateDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 update.apkSizeBytes?.takeIf { it > 0L }?.let { bytes ->
-                    val mb = bytes / (1024.0 * 1024.0)
+                    val mbStr = String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
                     Text(
-                        text = "APK • %.1f Mo".format(mb),
+                        text = "APK • $mbStr Mo",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -135,13 +137,13 @@ fun UpdateDialog(
 
                 if (updateState.status == AppUpdateStatus.DOWNLOADING) {
                     val pct = (updateState.downloadProgress * 100f).roundToInt().coerceIn(0, 100)
-                    val dlMb = updateState.downloadedBytes / (1024.0 * 1024.0)
-                    val totalMb = updateState.totalBytes / (1024.0 * 1024.0)
+                    val dlStr = String.format(Locale.US, "%.1f", updateState.downloadedBytes / (1024.0 * 1024.0))
+                    val totalStr = String.format(Locale.US, "%.1f", updateState.totalBytes / (1024.0 * 1024.0))
                     Text(
                         text = if (updateState.totalBytes > 0L) {
-                            "${strings.updateDownloadingMsg} $pct% (%.1f / %.1f Mo)".format(dlMb, totalMb)
+                            "${strings.updateDownloadingMsg} $pct% ($dlStr / $totalStr Mo)"
                         } else {
-                            "${strings.updateDownloadingMsg} %.1f Mo".format(dlMb)
+                            "${strings.updateDownloadingMsg} $dlStr Mo"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary
@@ -243,11 +245,14 @@ fun UpdateDialog(
             }
         },
         dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                enabled = !isBusy
-            ) {
-                Text(strings.updateLaterBtn)
+            if (isBusy) {
+                TextButton(onClick = onCancelDownload) {
+                    Text(strings.cancelBtn)
+                }
+            } else {
+                TextButton(onClick = onDismiss) {
+                    Text(strings.updateLaterBtn)
+                }
             }
         }
     )

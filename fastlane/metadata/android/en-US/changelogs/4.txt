@@ -1,0 +1,2 @@
+• Fixed crash when starting an in-app update download (`UnknownFormatConversionException`)
+• Added download cancellation support and extended read timeout (120s) for large APK updates

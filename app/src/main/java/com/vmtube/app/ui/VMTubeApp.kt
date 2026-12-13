@@ -1543,6 +1543,7 @@ fun VMTubeApp(
                     UpdateDialog(
                         updateState = updateState,
                         onDownloadAndInstall = { vm.appUpdateManager.downloadAndInstall() },
+                        onCancelDownload = { vm.appUpdateManager.cancelDownload() },
                         onDismiss = { vm.appUpdateManager.dismissDialog() },
                         onIgnoreVersion = { vm.appUpdateManager.ignoreCurrentAvailableUpdate() }
                     )

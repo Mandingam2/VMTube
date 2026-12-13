@@ -1,0 +1,2 @@
+• Correctif du crash lors du lancement du téléchargement d'une mise à jour dans l'application
+• Ajout du bouton Annuler pendant le téléchargement de la mise à jour et délai réseau étendu (120 s)

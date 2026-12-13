@@ -27,6 +27,7 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 enum class AppUpdateStatus {
     IDLE,
@@ -199,6 +200,23 @@ class AppUpdateManager(
         _state.update { it.copy(showUpdateDialog = false) }
     }
 
+    fun cancelDownload() {
+        if (_state.value.status == AppUpdateStatus.DOWNLOADING ||
+            _state.value.status == AppUpdateStatus.VERIFYING
+        ) {
+            activeJob?.cancel()
+            activeJob = null
+            _state.update {
+                it.copy(
+                    status = if (it.availableUpdate != null) AppUpdateStatus.UPDATE_AVAILABLE else AppUpdateStatus.IDLE,
+                    downloadProgress = 0f,
+                    downloadedBytes = 0L,
+                    errorMessage = null
+                )
+            }
+        }
+    }
+
     fun ignoreCurrentAvailableUpdate() {
         val version = _state.value.availableUpdate?.versionName ?: return
         scope.launch {
@@ -249,12 +267,17 @@ class AppUpdateManager(
                     )
                 }
 
+                val downloadClient = httpClient.newBuilder()
+                    .readTimeout(120, TimeUnit.SECONDS)
+                    .writeTimeout(60, TimeUnit.SECONDS)
+                    .build()
+
                 val req = Request.Builder()
                     .url(update.apkDownloadUrl)
                     .header("User-Agent", "VMTube/${BuildConfig.VERSION_NAME} (Android)")
                     .build()
 
-                httpClient.newCall(req).execute().use { resp ->
+                downloadClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         throw IllegalStateException("HTTP ${resp.code}")
                     }
@@ -342,21 +365,27 @@ class AppUpdateManager(
         }
 
         _state.update { it.copy(needsInstallPermission = false) }
-        val apkUri = FileProvider.getUriForFile(
-            context,
-            "${BuildConfig.APPLICATION_ID}.fileprovider",
-            apkFile
-        )
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(apkUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
         return runCatching {
+            val apkUri = FileProvider.getUriForFile(
+                context,
+                "${BuildConfig.APPLICATION_ID}.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
             context.startActivity(installIntent)
             true
-        }.onFailure {
-            logger.error("AppUpdate", "Failed to launch package installer", it)
+        }.onFailure { err ->
+            logger.error("AppUpdate", "Failed to launch package installer", err)
+            _state.update {
+                it.copy(
+                    status = AppUpdateStatus.ERROR,
+                    errorMessage = err.message ?: "Impossible de lancer l'installation de l'APK"
+                )
+            }
         }.getOrDefault(false)
     }
 
