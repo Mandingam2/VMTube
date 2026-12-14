@@ -1,0 +1,2 @@
+• Fixed runaway downward scroll when dragging items from the top of the playback queue
+• Fixed Bluetooth (AVRCP) media metadata and artwork display (title, artist/creator, album for music, and thumbnail/album art) plus Next/Previous hardware control support

@@ -1,0 +1,2 @@
+• Correctif du glisser-déposer tout en haut de la file d'attente (plus de défilement à pleine vitesse vers le bas)
+• Correctif des métadonnées Bluetooth (AVRCP) : titre de la musique/vidéo, créateur/artiste, album (musique) et miniature/pochette affichés sur les appareils compatibles, avec prise en charge des boutons Suivant/Précédent

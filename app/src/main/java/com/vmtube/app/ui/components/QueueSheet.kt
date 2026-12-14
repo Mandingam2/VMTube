@@ -99,6 +99,7 @@ fun QueueBottomSheet(
 
     // Container-level drag state: survives scrolling & recycling across the entire queue
     var draggingKey by remember { mutableStateOf<String?>(null) }
+    var dragStartY by remember { mutableFloatStateOf(0f) }
     var pointerY by remember { mutableFloatStateOf(0f) }
     var fingerOffsetInItem by remember { mutableFloatStateOf(0f) }
     var draggingItemHeight by remember { mutableFloatStateOf(0f) }
@@ -119,9 +120,19 @@ fun QueueBottomSheet(
     val latestLocked by rememberUpdatedState(state.isQueueLocked)
 
     val handleHitWidthPx = with(density) { 64.dp.toPx() }
-    val edgeScrollZonePx = with(density) { 88.dp.toPx() }
-    val minScrollPxPerFrame = with(density) { 3.dp.toPx() }
-    val maxScrollPxPerFrame = with(density) { 18.dp.toPx() }
+    val edgeScrollZonePx = with(density) { 56.dp.toPx() }
+    val dragActivationSlopPx = with(density) { 12.dp.toPx() }
+    val minScrollPxPerSec = with(density) { 120.dp.toPx() }
+    val maxScrollPxPerSec = with(density) { 420.dp.toPx() }
+
+    fun moveItemPreservingAnchor(from: Int, to: Int) {
+        val firstIdx = listState.firstVisibleItemIndex
+        val firstOff = listState.firstVisibleItemScrollOffset
+        latestOnMove(from, to)
+        if (from == firstIdx || to == firstIdx) {
+            listState.requestScrollToItem(firstIdx, firstOff)
+        }
+    }
 
     fun performSwapIfNeeded() {
         val activeKey = draggingKey ?: return
@@ -155,7 +166,7 @@ fun QueueBottomSheet(
             }
             if (recoveryTarget >= 0 && recoveryTarget != liveIdx && recoveryTarget in latestStableKeys.indices) {
                 pendingSwapToIndex = recoveryTarget
-                latestOnMove(liveIdx, recoveryTarget)
+                moveItemPreservingAnchor(liveIdx, recoveryTarget)
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             }
             return
@@ -178,7 +189,7 @@ fun QueueBottomSheet(
         if (nextInfo != null && draggedCenterY > nextInfo.offset + nextInfo.size / 2f) {
             val to = liveIdx + 1
             pendingSwapToIndex = to
-            latestOnMove(liveIdx, to)
+            moveItemPreservingAnchor(liveIdx, to)
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             return
         }
@@ -187,36 +198,43 @@ fun QueueBottomSheet(
         if (prevInfo != null && draggedCenterY < prevInfo.offset + prevInfo.size / 2f) {
             val to = liveIdx - 1
             pendingSwapToIndex = to
-            latestOnMove(liveIdx, to)
+            moveItemPreservingAnchor(liveIdx, to)
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
     }
 
-    // Continuous 60fps auto-scroll loop while holding the dragged item near top/bottom edges
+    // Continuous time-based auto-scroll loop while dragging toward top/bottom edges
     LaunchedEffect(draggingKey) {
         if (draggingKey == null) return@LaunchedEffect
         var lastFrameNanos = 0L
         while (draggingKey != null) {
             withFrameNanos { frameNanos ->
-                if (lastFrameNanos == 0L) {
+                val dtSec = if (lastFrameNanos == 0L) {
                     lastFrameNanos = frameNanos
+                    0f
+                } else {
+                    val delta = ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    lastFrameNanos = frameNanos
+                    delta
                 }
-                val dtScale = ((frameNanos - lastFrameNanos) / 16_666_667f).coerceIn(0.5f, 2.5f)
-                lastFrameNanos = frameNanos
 
                 val layoutInfo = listState.layoutInfo
                 val viewportH = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).toFloat()
-                if (viewportH > 0f) {
+                if (dtSec > 0f && viewportH > 0f) {
                     val scrollDelta = when {
-                        pointerY > viewportH - edgeScrollZonePx && listState.canScrollForward -> {
+                        pointerY > dragStartY + dragActivationSlopPx &&
+                            pointerY > viewportH - edgeScrollZonePx &&
+                            listState.canScrollForward -> {
                             val intensity = ((pointerY - (viewportH - edgeScrollZonePx)) / edgeScrollZonePx)
-                                .coerceIn(0f, 1.4f)
-                            (minScrollPxPerFrame + (maxScrollPxPerFrame - minScrollPxPerFrame) * intensity) * dtScale
+                                .coerceIn(0f, 1f)
+                            (minScrollPxPerSec + (maxScrollPxPerSec - minScrollPxPerSec) * intensity) * dtSec
                         }
-                        pointerY < edgeScrollZonePx && listState.canScrollBackward -> {
+                        pointerY < dragStartY - dragActivationSlopPx &&
+                            pointerY < edgeScrollZonePx &&
+                            listState.canScrollBackward -> {
                             val intensity = ((edgeScrollZonePx - pointerY) / edgeScrollZonePx)
-                                .coerceIn(0f, 1.4f)
-                            -(minScrollPxPerFrame + (maxScrollPxPerFrame - minScrollPxPerFrame) * intensity) * dtScale
+                                .coerceIn(0f, 1f)
+                            -(minScrollPxPerSec + (maxScrollPxPerSec - minScrollPxPerSec) * intensity) * dtSec
                         }
                         else -> 0f
                     }
@@ -347,6 +365,7 @@ fun QueueBottomSheet(
                             draggingItemHeight = hitItem.size.toFloat()
                             val hitTopInContainer = hitItem.offset + contentTopOffset
                             fingerOffsetInItem = (down.position.y - hitTopInContainer).coerceIn(0f, hitItem.size.toFloat())
+                            dragStartY = down.position.y
                             pointerY = down.position.y
                             pendingSwapToIndex = -1
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -362,7 +381,7 @@ fun QueueBottomSheet(
                                     val vpH = (listState.layoutInfo.viewportEndOffset -
                                         listState.layoutInfo.viewportStartOffset).toFloat()
                                     pointerY = if (vpH > 0f) {
-                                        change.position.y.coerceIn(-edgeScrollZonePx * 0.4f, vpH + edgeScrollZonePx * 0.4f)
+                                        change.position.y.coerceIn(0f, vpH)
                                     } else {
                                         change.position.y
                                     }

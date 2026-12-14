@@ -4,8 +4,11 @@ package com.vmtube.app.player
 
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaMetadata
@@ -50,6 +53,7 @@ import com.vmtube.app.data.network.InnertubeClient
 import com.vmtube.app.data.network.LyricsRepository
 import com.vmtube.app.data.network.SponsorBlockClient
 import com.vmtube.app.data.settings.SettingsRepository
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +68,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicLong
 import androidx.media3.common.MediaItem as Media3Item
 
@@ -145,7 +151,17 @@ class PlayerController(
     private val _uiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
+    private val _currentMediaMetadata = MutableStateFlow(MediaMetadata.EMPTY)
+    val currentMediaMetadata: StateFlow<MediaMetadata> = _currentMediaMetadata.asStateFlow()
+
     private var mediaControllerFutureStarted = false
+    private var mediaControllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
+    private var metadataPublishJob: Job? = null
+    private val artworkCacheLock = Any()
+    private val artworkBytesCache = object : LinkedHashMap<String, ByteArray>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > 20
+    }
     private var loadJob: Job? = null
     private var sponsorJob: Job? = null
     private var counterpartJob: Job? = null
@@ -293,13 +309,24 @@ class PlayerController(
     }
 
     private fun ensureServiceConnected() {
-        if (mediaControllerFutureStarted) return
+        if (mediaController != null || mediaControllerFutureStarted) return
         mediaControllerFutureStarted = true
         runCatching {
             val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-            MediaController.Builder(context, token).buildAsync()
+            val future = MediaController.Builder(context, token).buildAsync()
+            mediaControllerFuture = future
+            future.addListener({
+                runCatching {
+                    mediaController = future.get()
+                }.onFailure {
+                    mediaControllerFutureStarted = false
+                    mediaControllerFuture = null
+                    logger.warn("PlayerController", "MediaController connection failed", it)
+                }
+            }, ContextCompat.getMainExecutor(context))
         }.onFailure {
             mediaControllerFutureStarted = false
+            mediaControllerFuture = null
             logger.warn("PlayerController", "Failed to bind PlaybackService", it)
         }
     }
@@ -511,6 +538,7 @@ class PlayerController(
                 errorMessage = null
             )
         }
+        publishMediaMetadata(normalizedItem, initialThumb, token)
 
         if (!normalizedItem.isPlaylist) {
             if (normalizedItem.title.isNotBlank() && normalizedItem.title != normalizedItem.id) {
@@ -562,6 +590,11 @@ class PlayerController(
                             isResolvingCounterpart = false
                         )
                     }
+                }
+                val updatedState = _uiState.value
+                val updatedCur = updatedState.currentItem
+                if (token == playGeneration.get() && updatedCur != null && updatedCur.id == normalizedItem.id) {
+                    publishMediaMetadata(updatedCur, updatedState.displayThumbnailUrl, token)
                 }
             }
         }
@@ -646,6 +679,7 @@ class PlayerController(
                 errorMessage = null
             )
         }
+        publishMediaMetadata(item, previewThumb, switchToken)
 
         if (!localUri.isNullOrBlank()) {
             prepareLocalUri(
@@ -706,6 +740,9 @@ class PlayerController(
                             isResolvingCounterpart = false
                         )
                     }
+                }
+                if (switchToken == playGeneration.get() && _uiState.value.currentItem?.id == item.id) {
+                    publishMediaMetadata(workingItem, resolvedThumb, switchToken)
                 }
 
                 loadOnlineAndPlay(
@@ -1150,7 +1187,12 @@ class PlayerController(
         )
 
         val displayThumb = computeDisplayThumbnail(updatedItem, mode)
-        val metadata = buildMediaMetadata(updatedItem, displayThumb)
+        val cachedThumbBytes = if (displayThumb.isNotBlank()) {
+            synchronized(artworkCacheLock) { artworkBytesCache[displayThumb] }
+        } else {
+            null
+        }
+        val metadata = buildMediaMetadata(updatedItem, displayThumb, cachedThumbBytes)
 
         // If item originally lacked real title/author (pasted link), now fetch lyrics with resolved title/author
         if (!updatedItem.isPlaylist && _uiState.value.lyrics == null &&
@@ -1267,7 +1309,7 @@ class PlayerController(
             val mergedItem = latestCur.copy(
                 title = if (latestCur.title.isBlank() || latestCur.title == latestCur.id) updatedItem.title else latestCur.title,
                 author = latestCur.author.ifBlank { updatedItem.author },
-                album = latestCur.album ?: updatedItem.album,
+                album = latestCur.album?.takeIf { it.isNotBlank() } ?: updatedItem.album,
                 durationSeconds = latestCur.durationSeconds ?: updatedItem.durationSeconds,
                 thumbnailUrl = pickHigherResThumb(latestCur.thumbnailUrl, info.thumbnailUrl, latestCur.id),
                 counterpartAudioId = latestCur.counterpartAudioId ?: updatedItem.counterpartAudioId,
@@ -1293,6 +1335,11 @@ class PlayerController(
                 errorMessage = null
             )
         }
+        val postState = _uiState.value
+        val postItem = postState.currentItem
+        if (expectedPlayToken == playGeneration.get() && postItem != null && postItem.id == item.id) {
+            publishMediaMetadata(postItem, postState.displayThumbnailUrl, expectedPlayToken)
+        }
     }
 
     private fun prepareLocalUri(
@@ -1303,7 +1350,13 @@ class PlayerController(
         displayThumb: String = computeDisplayThumbnail(item, _uiState.value.playbackMode)
     ) {
         applyHlsTrackConstraints(PlaybackMode.VIDEO, null, "best", null)
-        val metadata = buildMediaMetadata(item, displayThumb)
+        val cachedThumbBytes = if (displayThumb.isNotBlank()) {
+            synchronized(artworkCacheLock) { artworkBytesCache[displayThumb] }
+        } else {
+            null
+        }
+        val metadata = buildMediaMetadata(item, displayThumb, cachedThumbBytes)
+        publishMediaMetadata(item, displayThumb)
         val mediaItem = Media3Item.Builder()
             .setUri(uri)
             .setMediaMetadata(metadata)
@@ -1381,15 +1434,123 @@ class PlayerController(
         }
     }
 
+    private fun publishMediaMetadata(
+        item: MediaItem,
+        displayThumb: String,
+        playToken: Long = playGeneration.get()
+    ) {
+        val cachedBytes = if (displayThumb.isNotBlank()) {
+            synchronized(artworkCacheLock) { artworkBytesCache[displayThumb] }
+        } else {
+            null
+        }
+        _currentMediaMetadata.value = buildMediaMetadata(item, displayThumb, cachedBytes)
+
+        metadataPublishJob?.cancel()
+        if (displayThumb.isBlank() || cachedBytes != null) return
+
+        metadataPublishJob = scope.launch {
+            val downloadedBytes = fetchArtworkBytes(displayThumb) ?: return@launch
+            if (playToken != playGeneration.get()) return@launch
+            val curState = _uiState.value
+            val latestItem = curState.currentItem?.takeIf { it.id == item.id } ?: return@launch
+            val latestThumb = curState.displayThumbnailUrl.ifBlank { displayThumb }
+            if (latestThumb != displayThumb) return@launch
+            _currentMediaMetadata.value = buildMediaMetadata(latestItem, displayThumb, downloadedBytes)
+        }
+    }
+
+    private suspend fun fetchArtworkBytes(url: String): ByteArray? = withContext(Dispatchers.IO) {
+        if (url.isBlank()) return@withContext null
+        synchronized(artworkCacheLock) {
+            artworkBytesCache[url]?.let { return@withContext it }
+        }
+        runCatching {
+            val rawBytes: ByteArray? = if (url.startsWith("http://", ignoreCase = true) ||
+                url.startsWith("https://", ignoreCase = true)
+            ) {
+                val request = Request.Builder().url(url).build()
+                okHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) null else response.body?.bytes()
+                }
+            } else {
+                val uri = Uri.parse(url)
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }
+            if (rawBytes == null || rawBytes.isEmpty()) return@runCatching null
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            var sampleSize = 1
+            while (maxDim / sampleSize > 1024) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                ?: return@runCatching null
+            try {
+                val w = decoded.width
+                val h = decoded.height
+                val largest = maxOf(w, h)
+                val scaled: Bitmap = if (largest > 512) {
+                    val ratio = 512f / largest.toFloat()
+                    Bitmap.createScaledBitmap(
+                        decoded,
+                        (w * ratio).toInt().coerceAtLeast(1),
+                        (h * ratio).toInt().coerceAtLeast(1),
+                        true
+                    )
+                } else {
+                    decoded
+                }
+                try {
+                    ByteArrayOutputStream().use { out ->
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                        out.toByteArray()
+                    }
+                } finally {
+                    if (scaled !== decoded) {
+                        scaled.recycle()
+                    }
+                }
+            } finally {
+                decoded.recycle()
+            }
+        }.getOrNull()?.takeIf { it.isNotEmpty() }?.also { encoded ->
+            synchronized(artworkCacheLock) {
+                artworkBytesCache[url] = encoded
+            }
+        }
+    }
+
     private fun buildMediaMetadata(
         item: MediaItem,
-        displayThumb: String = item.thumbnailUrl
+        displayThumb: String = item.thumbnailUrl,
+        artworkBytes: ByteArray? = null
     ): MediaMetadata {
+        val resolvedTitle = item.title.takeIf { it.isNotBlank() && it != item.id } ?: "VMTube"
+        val resolvedArtist = item.author.takeIf { it.isNotBlank() }
+        val isMusic = item.contentMode == ContentMode.YOUTUBE_MUSIC ||
+            item.mediaKind == MediaKind.SONG ||
+            (_uiState.value.playbackMode == PlaybackMode.AUDIO && !item.counterpartAudioId.isNullOrBlank())
+        val resolvedAlbum = item.album?.takeIf { it.isNotBlank() }
+            ?: if (isMusic) resolvedArtist else null
         return MediaMetadata.Builder()
-            .setTitle(item.title)
-            .setArtist(item.author)
-            .setAlbumTitle(item.album)
+            .setTitle(resolvedTitle)
+            .setDisplayTitle(resolvedTitle)
+            .setArtist(resolvedArtist)
+            .setAlbumArtist(resolvedArtist)
+            .setSubtitle(resolvedArtist)
+            .setAlbumTitle(resolvedAlbum)
             .setArtworkUri(displayThumb.takeIf { it.isNotBlank() }?.let(Uri::parse))
+            .apply {
+                if (artworkBytes != null && artworkBytes.isNotEmpty()) {
+                    setArtworkData(artworkBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                }
+            }
+            .setMediaType(if (isMusic) MediaMetadata.MEDIA_TYPE_MUSIC else MediaMetadata.MEDIA_TYPE_VIDEO)
+            .setIsPlayable(true)
             .build()
     }
 
@@ -1562,6 +1723,19 @@ class PlayerController(
         _uiState.update { it.copy(repeatMode = next) }
     }
 
+    fun canSkipNext(): Boolean {
+        val state = _uiState.value
+        return state.queue.isNotEmpty() && (
+            (state.shuffleEnabled && state.queue.size > 1) ||
+                state.queueIndex + 1 < state.queue.size ||
+                state.repeatMode == Player.REPEAT_MODE_ALL
+            )
+    }
+
+    fun canSkipPrevious(): Boolean = _uiState.value.queue.isNotEmpty()
+
+    fun hasPreviousTrackItem(): Boolean = _uiState.value.queueIndex > 0
+
     fun skipNext() {
         val state = _uiState.value
         if (state.queue.isEmpty()) return
@@ -1613,8 +1787,10 @@ class PlayerController(
         lyricsCandidatesJob?.cancel()
         likeStatusJob?.cancel()
         subtitleJob?.cancel()
+        metadataPublishJob?.cancel()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
+        _currentMediaMetadata.value = MediaMetadata.EMPTY
         _uiState.value = PlayerUiState()
         scope.launch(Dispatchers.IO) {
             runCatching { settingsRepository.saveLastPlaybackSession(null) }
