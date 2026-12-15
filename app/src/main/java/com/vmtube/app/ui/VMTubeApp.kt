@@ -1299,6 +1299,7 @@ fun VMTubeApp(
                                     onSyncGoogleNow = { vm.refreshGoogleSync() },
                                     onHistorySyncModeChange = { mode -> vm.chooseHistorySyncMode(mode) },
                                     onRecommendationModeChange = { mode -> vm.setRecommendationMode(mode) },
+                                    onAutoplayChange = { enabled -> vm.playerController.setAutoplayEnabled(enabled) },
                                     onPickDownloadFolder = { folderPickerLauncher.launch(null) },
                                     onAskLocationChange = { ask ->
                                         scope.launch { vm.settingsRepo.setAskDownloadLocation(ask) }
@@ -1432,22 +1433,21 @@ fun VMTubeApp(
                         onSelectVideoQuality = { vm.playerController.selectVideoQuality(it) },
                         onSelectAudioTrack = { vm.playerController.selectAudioTrack(it) },
                         onSetSpeed = { vm.playerController.setPlaybackSpeed(it) },
-                        onPlayQueueIndex = { idx ->
-                            playerState.queue.getOrNull(idx)?.let { target ->
-                                vm.playerController.playItem(
-                                    item = target,
-                                    preferredMode = playerState.playbackMode,
-                                    queue = playerState.queue,
-                                    startIndex = idx
-                                )
-                            }
-                        },
+                        onPlayQueueIndex = { idx -> vm.playerController.playQueueIndex(idx) },
                         onToggleQueueLock = { vm.playerController.toggleQueueLock() },
+                        onToggleAutoplay = { vm.playerController.toggleAutoplay() },
                         onMoveQueueItem = { from, to -> vm.playerController.moveQueueItem(from, to) },
                         onRemoveQueueItem = { idx -> vm.playerController.removeQueueItem(idx) },
                         onUndoSponsorSkip = { vm.playerController.undoLastSponsorSkip() },
                         onDownloadClick = { triggerDownloadRequest(it) },
                         onAddToPlaylistClick = { pendingPlaylistPickerItem = it },
+                        onPlaySuggestion = { target ->
+                            vm.playerController.playItem(target, preferredMode = playerState.playbackMode)
+                        },
+                        onPlayNext = { handleEnqueue(it, playNext = true) },
+                        onAddToQueue = { handleEnqueue(it, playNext = false) },
+                        onMoreActions = { pendingActionItem = it },
+                        onRefreshSuggestions = { vm.playerController.refreshSuggestions() },
                         onToggleRomaji = { vm.playerController.toggleRomaji() },
                         onSaveLyricsOffline = { vm.playerController.saveCurrentLyricsOffline() },
                         onDeleteLyricsOffline = { vm.playerController.deleteCurrentLyricsOffline() },

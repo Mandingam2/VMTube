@@ -15,6 +15,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,25 +29,34 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAddCheck
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.FitScreen
@@ -58,10 +69,15 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.ThumbDown
+import androidx.compose.material.icons.rounded.ThumbDownOffAlt
+import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material.icons.rounded.ThumbUpOffAlt
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.CircularProgressIndicator
@@ -93,6 +109,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -103,11 +120,18 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import coil3.compose.AsyncImage
 import com.vmtube.app.core.i18n.LocalAppStrings
+import com.vmtube.app.core.model.ContentMode
+import com.vmtube.app.core.model.LikeRating
+import com.vmtube.app.core.model.MediaItem
+import com.vmtube.app.core.model.MediaKind
+import com.vmtube.app.core.model.QueueOrigin
 import com.vmtube.app.core.model.SponsorBlockCategory
 import com.vmtube.app.core.model.SponsorBlockSegment
 import com.vmtube.app.core.util.UrlParser
@@ -145,6 +169,8 @@ fun CustomVideoPlayer(
     isFullscreen: Boolean,
     controlsVisible: Boolean,
     pauseAutoHide: Boolean,
+    showSuggestionsPanel: Boolean = false,
+    onToggleSuggestionsPanel: (Boolean) -> Unit = {},
     onControlsVisibleChange: (Boolean) -> Unit,
     onToggleFullscreen: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -156,6 +182,13 @@ fun CustomVideoPlayer(
     onOpenSpeedSheet: () -> Unit,
     onOpenAudioTrackSheet: () -> Unit,
     onOpenSubtitlesSheet: () -> Unit,
+    onRateVideo: (LikeRating) -> Unit = {},
+    onAddToPlaylistClick: (MediaItem) -> Unit = {},
+    onPlaySuggestion: (MediaItem) -> Unit = {},
+    onPlayQueueIndex: (Int) -> Unit = {},
+    onPlayNext: (MediaItem) -> Unit = {},
+    onAddToQueue: (MediaItem) -> Unit = {},
+    onRefreshSuggestions: () -> Unit = {},
     onEnterPip: () -> Unit,
     onUndoSponsorSkip: () -> Unit,
     modifier: Modifier = Modifier
@@ -274,8 +307,12 @@ fun CustomVideoPlayer(
     }
     val bufferedFraction = (state.bufferedPositionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
 
-    val canSkipPrevious = state.queueIndex > 0 || state.positionMs > 4000L
-    val canSkipNext = state.queueIndex >= 0 && state.queueIndex < state.queue.lastIndex
+    val canSkipPrevious = state.queue.isNotEmpty() && (state.queueIndex > 0 || state.positionMs > 4000L)
+    val canSkipNext = state.queue.isNotEmpty() && (
+        state.queueIndex < state.queue.lastIndex ||
+            state.repeatMode == Player.REPEAT_MODE_ALL ||
+            (state.shuffleEnabled && state.queue.size > 1)
+        )
 
     val cornerRadiusDp = if (isFullscreen) 0.dp else 18.dp
     val cornerRadiusPx = with(density) { cornerRadiusDp.toPx() }
@@ -707,7 +744,7 @@ fun CustomVideoPlayer(
         // 7. Live Subtitles Pill (rises smoothly when overlay controls are visible)
         val subtitleBottomPad by animateDpAsState(
             targetValue = when {
-                isFullscreen && controlsVisible && !isScreenLocked -> 84.dp
+                isFullscreen && controlsVisible && !isScreenLocked && !showSuggestionsPanel -> 118.dp
                 isFullscreen -> 22.dp
                 controlsVisible -> 58.dp
                 else -> 12.dp
@@ -747,7 +784,7 @@ fun CustomVideoPlayer(
 
         // 9. Modern YouTube Controls Overlay
         AnimatedVisibility(
-            visible = controlsVisible && !isScreenLocked,
+            visible = controlsVisible && !isScreenLocked && !(isFullscreen && showSuggestionsPanel),
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -857,6 +894,24 @@ fun CustomVideoPlayer(
                                 }
                             }
                             Spacer(Modifier.width(4.dp))
+                        }
+
+                        // Compact Suggestions button inside inline portrait video player
+                        if (!isFullscreen) {
+                            IconButton(
+                                onClick = {
+                                    interactionNonce++
+                                    onToggleSuggestionsPanel(true)
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = strings.playerSuggestionsBtn,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
 
                         // Subtitles CC button with active indicator
@@ -1225,6 +1280,189 @@ fun CustomVideoPlayer(
                             interactionNonce++
                         }
                     )
+
+                    // Fullscreen YouTube-style Quick Actions & Suggestions row
+                    if (isFullscreen) {
+                        val activeVideo = state.currentItem
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (activeVideo != null && !activeVideo.isPlaylist) {
+                                    val isLiked = state.likeRating == LikeRating.LIKE
+                                    val isDisliked = state.likeRating == LikeRating.DISLIKE
+                                    Surface(
+                                        color = if (isLiked) YouTubeAccentRed.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(50),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable(enabled = !state.isUpdatingLike) {
+                                                interactionNonce++
+                                                onRateVideo(LikeRating.LIKE)
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isLiked) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
+                                                contentDescription = strings.likeBtn,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = strings.likeBtn,
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+
+                                    Surface(
+                                        color = if (isDisliked) Color.White.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(50),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable(enabled = !state.isUpdatingLike) {
+                                                interactionNonce++
+                                                onRateVideo(LikeRating.DISLIKE)
+                                            }
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isDisliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
+                                            contentDescription = strings.dislikeBtn,
+                                            tint = Color.White,
+                                            modifier = Modifier
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                                .size(16.dp)
+                                        )
+                                    }
+
+                                    Surface(
+                                        color = Color.White.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(50),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable {
+                                                interactionNonce++
+                                                onAddToPlaylistClick(activeVideo)
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                                contentDescription = strings.addToPlaylistTitle,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = strings.addToPlaylistTitle,
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                color = Color.White.copy(alpha = 0.18f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        interactionNonce++
+                                        onToggleSuggestionsPanel(true)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = strings.playerSuggestionsBtn,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = strings.playerSuggestionsBtn,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 10. Fullscreen Side Suggestions & Up Next Panel
+        AnimatedVisibility(
+            visible = isFullscreen && showSuggestionsPanel,
+            enter = slideInHorizontally { it } + fadeIn(),
+            exit = slideOutHorizontally { it } + fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.48f))
+                        .clickable { onToggleSuggestionsPanel(false) }
+                )
+                Surface(
+                    color = Color(0xF0121216),
+                    contentColor = Color.White,
+                    shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(356.dp)
+                        .fillMaxHeight()
+                        .pointerInput(Unit) { detectTapGestures { } }
+                ) {
+                    FullscreenSuggestionsDrawer(
+                        state = state,
+                        onClose = { onToggleSuggestionsPanel(false) },
+                        onRateVideo = onRateVideo,
+                        onAddToPlaylistClick = onAddToPlaylistClick,
+                        onPlaySuggestion = {
+                            onToggleSuggestionsPanel(false)
+                            onPlaySuggestion(it)
+                        },
+                        onPlayQueueIndex = {
+                            onToggleSuggestionsPanel(false)
+                            onPlayQueueIndex(it)
+                        },
+                        onPlayNext = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onPlayNext(it)
+                        },
+                        onAddToQueue = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onAddToQueue(it)
+                        },
+                        onRefreshSuggestions = onRefreshSuggestions
+                    )
                 }
             }
         }
@@ -1465,4 +1703,358 @@ internal fun sponsorCategoryColor(cat: SponsorBlockCategory): Color = when (cat)
     SponsorBlockCategory.OUTRO -> Color(0xFF3B82F6)
     SponsorBlockCategory.SELFPROMO -> Color(0xFFEAB308)
     SponsorBlockCategory.INTERACTION -> Color(0xFFC026D3)
+}
+
+@Composable
+private fun FullscreenSuggestionsDrawer(
+    state: PlayerUiState,
+    onClose: () -> Unit,
+    onRateVideo: (LikeRating) -> Unit,
+    onAddToPlaylistClick: (MediaItem) -> Unit,
+    onPlaySuggestion: (MediaItem) -> Unit,
+    onPlayQueueIndex: (Int) -> Unit,
+    onPlayNext: (MediaItem) -> Unit,
+    onAddToQueue: (MediaItem) -> Unit,
+    onRefreshSuggestions: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val currentItem = state.currentItem
+    val upcomingIndices = ((state.queueIndex + 1)..state.queue.lastIndex).take(3)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = YouTubeAccentRed,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = strings.suggestionsTitle,
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onRefreshSuggestions, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = strings.suggestionsRefreshDesc,
+                        tint = Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        if (currentItem != null && !currentItem.isPlaylist) {
+            val isLiked = state.likeRating == LikeRating.LIKE
+            val isDisliked = state.likeRating == LikeRating.DISLIKE
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = if (isLiked) YouTubeAccentRed.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable(enabled = !state.isUpdatingLike) { onRateVideo(LikeRating.LIKE) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isLiked) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
+                            contentDescription = strings.likeBtn,
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = strings.likeBtn,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                Surface(
+                    color = if (isDisliked) Color.White.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .clickable(enabled = !state.isUpdatingLike) { onRateVideo(LikeRating.DISLIKE) }
+                ) {
+                    Icon(
+                        imageVector = if (isDisliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
+                        contentDescription = strings.dislikeBtn,
+                        tint = Color.White,
+                        modifier = Modifier
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .size(15.dp)
+                    )
+                }
+                Surface(
+                    color = Color.White.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(50))
+                        .clickable { onAddToPlaylistClick(currentItem) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                            contentDescription = strings.addToPlaylistTitle,
+                            tint = Color.White,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = strings.addToPlaylistTitle,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (upcomingIndices.isNotEmpty()) {
+                item(key = "fs_up_next_hdr") {
+                    Text(
+                        text = strings.suggestionsUpNextHeader,
+                        color = YouTubeAccentRed,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                items(upcomingIndices, key = { idx -> "up_$idx" }) { idx ->
+                    val upItem = state.queue[idx]
+                    val origin = state.queueOrigins.getOrElse(idx) { QueueOrigin.CONTEXT }
+                    val isSquare = upItem.contentMode == ContentMode.YOUTUBE_MUSIC || upItem.mediaKind == MediaKind.SONG
+                    Surface(
+                        color = Color.White.copy(alpha = 0.09f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onPlayQueueIndex(idx) }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AsyncImage(
+                                model = upItem.thumbnailUrl,
+                                contentDescription = upItem.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(width = if (isSquare) 44.dp else 72.dp, height = 44.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White.copy(alpha = 0.1f))
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = upItem.title,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val meta = listOfNotNull(
+                                    upItem.author.takeIf { it.isNotBlank() },
+                                    upItem.durationText.takeIf { it.isNotBlank() }
+                                        ?: upItem.durationSeconds?.let { UrlParser.formatDuration(it) }
+                                ).joinToString(" • ")
+                                if (meta.isNotBlank()) {
+                                    Text(
+                                        text = meta,
+                                        color = Color.White.copy(alpha = 0.68f),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (origin == QueueOrigin.USER_QUEUED) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.PlaylistAddCheck,
+                                    contentDescription = strings.queueUserAddedBadge,
+                                    tint = YouTubeAccentRed,
+                                    modifier = Modifier
+                                        .padding(start = 4.dp)
+                                        .size(16.dp)
+                                )
+                            } else if (origin == QueueOrigin.AUTOPLAY) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = strings.queueAutoAddedBadge,
+                                    tint = Color.White.copy(alpha = 0.65f),
+                                    modifier = Modifier
+                                        .padding(start = 4.dp)
+                                        .size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "fs_suggestions_hdr") {
+                Text(
+                    text = strings.suggestionsForYouHeader,
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+
+            if (state.isLoadingSuggestions && state.suggestions.isEmpty()) {
+                item(key = "fs_suggestions_loading") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 20.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = strings.suggestionsLoading,
+                            color = Color.White.copy(alpha = 0.75f),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            } else if (state.suggestions.isEmpty()) {
+                item(key = "fs_suggestions_empty") {
+                    Text(
+                        text = strings.suggestionsEmpty,
+                        color = Color.White.copy(alpha = 0.7f),
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                }
+            } else {
+                items(state.suggestions, key = { "fs_sug_${it.id}" }) { suggested ->
+                    val isSquare = suggested.contentMode == ContentMode.YOUTUBE_MUSIC ||
+                        suggested.mediaKind == MediaKind.SONG
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onPlaySuggestion(suggested) }
+                            .padding(vertical = 4.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AsyncImage(
+                            model = suggested.thumbnailUrl,
+                            contentDescription = suggested.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(width = if (isSquare) 46.dp else 76.dp, height = 46.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.White.copy(alpha = 0.1f))
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = suggested.title,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val meta = listOfNotNull(
+                                suggested.author.takeIf { it.isNotBlank() },
+                                suggested.durationText.takeIf { it.isNotBlank() }
+                                    ?: suggested.durationSeconds?.let { UrlParser.formatDuration(it) }
+                            ).joinToString(" • ")
+                            if (meta.isNotBlank()) {
+                                Text(
+                                    text = meta,
+                                    color = Color.White.copy(alpha = 0.68f),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onPlayNext(suggested) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                contentDescription = strings.playNextBtn,
+                                tint = YouTubeAccentRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onAddToQueue(suggested) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                contentDescription = strings.addToQueueBtn,
+                                tint = Color.White.copy(alpha = 0.8f),
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

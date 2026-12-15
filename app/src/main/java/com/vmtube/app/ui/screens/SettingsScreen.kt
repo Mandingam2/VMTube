@@ -80,6 +80,7 @@ fun SettingsScreen(
     onSyncGoogleNow: () -> Unit,
     onHistorySyncModeChange: (HistorySyncMode) -> Unit,
     onRecommendationModeChange: (RecommendationMode) -> Unit,
+    onAutoplayChange: (Boolean) -> Unit,
     onPickDownloadFolder: () -> Unit,
     onAskLocationChange: (Boolean) -> Unit,
     onAskFormatQualityChange: (Boolean) -> Unit,
@@ -239,6 +240,18 @@ fun SettingsScreen(
                             )
                         }
                     }
+
+                    HorizontalDivider()
+                    SettingsSwitchRow(
+                        label = strings.settingsAutoplayLabel,
+                        checked = settings.autoplayEnabled,
+                        onCheckedChange = onAutoplayChange
+                    )
+                    Text(
+                        text = strings.settingsAutoplayDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

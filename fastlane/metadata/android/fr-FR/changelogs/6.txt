@@ -1,0 +1,4 @@
+• Lecture automatique intelligente (Autoplay) pour les musiques et vidéos selon l'algorithme de recommandations
+• Badge visuel style Spotify sur les musiques et vidéos ajoutées manuellement à la file d'attente
+• Bouton Suggestions en bas du lecteur portrait (carte À suivre, suggestions et actions rapides)
+• Bouton Suggestions, carte À suivre, boutons J'aime / Je n'aime pas et Ajouter à une playlist directement dans le lecteur vidéo

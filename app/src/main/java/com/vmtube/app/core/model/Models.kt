@@ -42,6 +42,13 @@ enum class RecommendationMode {
     BOTH
 }
 
+@Serializable
+enum class QueueOrigin {
+    CONTEXT,
+    USER_QUEUED,
+    AUTOPLAY
+}
+
 enum class ThemePreference {
     SYSTEM,
     DARK,
@@ -474,6 +481,7 @@ data class AppSettings(
     val historySyncMode: HistorySyncMode = HistorySyncMode.BOTH,
     val hasChosenHistorySyncMode: Boolean = false,
     val recommendationMode: RecommendationMode = RecommendationMode.BOTH,
+    val autoplayEnabled: Boolean = true,
     val musixmatchApiKey: String? = null,
     val autoCheckUpdates: Boolean = true,
     val updateSourceUrl: String = DEFAULT_UPDATE_SOURCE_URL,
@@ -513,6 +521,7 @@ data class LyricsCandidate(
 data class SavedPlaybackSession(
     val currentItem: MediaItem,
     val queue: List<MediaItem> = emptyList(),
+    val queueOrigins: List<QueueOrigin> = emptyList(),
     val queueIndex: Int = 0,
     val positionMs: Long = 0L,
     val playbackMode: PlaybackMode = PlaybackMode.VIDEO,

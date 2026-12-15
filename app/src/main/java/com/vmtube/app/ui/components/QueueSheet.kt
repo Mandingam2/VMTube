@@ -26,6 +26,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAddCheck
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -43,6 +46,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -72,6 +76,7 @@ import androidx.compose.ui.zIndex
 import androidx.media3.common.Player
 import coil3.compose.AsyncImage
 import com.vmtube.app.core.i18n.LocalAppStrings
+import com.vmtube.app.core.model.QueueOrigin
 import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.player.PlayerUiState
 
@@ -86,6 +91,7 @@ fun QueueBottomSheet(
     onDismiss: () -> Unit,
     onPlayQueueIndex: (Int) -> Unit,
     onToggleQueueLock: () -> Unit,
+    onToggleAutoplay: () -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
     onRemoveQueueItem: (Int) -> Unit,
     onToggleShuffle: () -> Unit,
@@ -335,6 +341,64 @@ fun QueueBottomSheet(
                 }
             }
 
+            // Autoplay continuation toggle pill (YouTube Music & Video recommendations)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (state.autoplayEnabled) {
+                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onToggleAutoplay)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (state.autoplayEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = strings.queueAutoplayLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = strings.queueAutoplayHint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = state.autoplayEnabled,
+                        onCheckedChange = { onToggleAutoplay() }
+                    )
+                }
+            }
+
             Spacer(Modifier.height(4.dp))
 
             // Smooth continuous drag-and-drop reorderable list (pointer tracked on container)
@@ -400,6 +464,7 @@ fun QueueBottomSheet(
                     val itemKey = stableKeys[index]
                     val isCurrent = index == state.queueIndex
                     val isDragging = itemKey == draggingKey
+                    val itemOrigin = state.queueOrigins.getOrElse(index) { QueueOrigin.CONTEXT }
                     val scale by animateFloatAsState(if (isDragging) 1.03f else 1f, label = "qScale")
                     val elevation by animateDpAsState(if (isDragging) 10.dp else 0.dp, label = "qElev")
 
@@ -496,16 +561,50 @@ fun QueueBottomSheet(
                                         ?: qItem.durationSeconds?.let { UrlParser.formatDuration(it) }
                                 ).joinToString(" • ")
                                 if (sub.isNotBlank()) {
-                                    Text(
-                                        text = sub,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (isCurrent) {
-                                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (itemOrigin == QueueOrigin.AUTOPLAY) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AutoAwesome,
+                                                contentDescription = strings.queueAutoAddedBadge,
+                                                tint = if (isCurrent) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                                },
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isCurrent) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (itemOrigin == QueueOrigin.USER_QUEUED) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                    modifier = Modifier.padding(start = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAddCheck,
+                                        contentDescription = strings.queueUserAddedBadge,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                                            .size(16.dp)
                                     )
                                 }
                             }
@@ -523,6 +622,28 @@ fun QueueBottomSheet(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+                if (state.isLoadingAutoplay) {
+                    item(key = "autoplay_loading_footer") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = strings.queueLoadingAutoplay,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }

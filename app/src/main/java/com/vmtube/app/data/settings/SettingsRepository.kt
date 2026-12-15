@@ -70,6 +70,7 @@ class SettingsRepository(private val context: Context) {
         val HISTORY_SYNC_MODE = stringPreferencesKey("history_sync_mode")
         val HAS_CHOSEN_HISTORY_SYNC_MODE = booleanPreferencesKey("has_chosen_history_sync_mode")
         val RECOMMENDATION_MODE = stringPreferencesKey("recommendation_mode")
+        val AUTOPLAY_ENABLED = booleanPreferencesKey("autoplay_enabled")
         val MUSIXMATCH_API_KEY = stringPreferencesKey("musixmatch_api_key")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val UPDATE_SOURCE_URL = stringPreferencesKey("update_source_url")
@@ -134,6 +135,7 @@ class SettingsRepository(private val context: Context) {
             recommendationMode = prefs[Keys.RECOMMENDATION_MODE]?.let {
                 runCatching { RecommendationMode.valueOf(it) }.getOrNull()
             } ?: RecommendationMode.BOTH,
+            autoplayEnabled = prefs[Keys.AUTOPLAY_ENABLED] ?: true,
             musixmatchApiKey = prefs[Keys.MUSIXMATCH_API_KEY]?.takeIf { it.isNotBlank() },
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             updateSourceUrl = prefs[Keys.UPDATE_SOURCE_URL]?.takeIf { it.isNotBlank() }
@@ -289,6 +291,12 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun setAutoplayEnabled(enabled: Boolean) {
+        context.dataStore.edit {
+            it[Keys.AUTOPLAY_ENABLED] = enabled
+        }
+    }
+
     suspend fun setMusixmatchApiKey(apiKey: String?) {
         val clean = apiKey?.trim().orEmpty()
         context.dataStore.edit {
@@ -349,20 +357,37 @@ class SettingsRepository(private val context: Context) {
                 prefs.remove(Keys.LAST_PLAYBACK_SESSION)
             } else {
                 // Cap stored queue size to 100 items around current index to keep DataStore compact
-                val trimmedQueue = if (session.queue.size > 100) {
+                val (trimmedQueue, trimmedOrigins, adjustedIdx) = if (session.queue.size > 100) {
                     val start = (session.queueIndex - 20).coerceAtLeast(0)
                     val end = (start + 100).coerceAtMost(session.queue.size)
-                    session.queue.subList(start, end)
+                    val qSlice = session.queue.subList(start, end)
+                    val oSlice = if (session.queueOrigins.size == session.queue.size) {
+                        session.queueOrigins.subList(start, end)
+                    } else {
+                        emptyList()
+                    }
+                    Triple(
+                        qSlice,
+                        oSlice,
+                        (session.queueIndex - start).coerceIn(0, (qSlice.size - 1).coerceAtLeast(0))
+                    )
                 } else {
-                    session.queue
+                    val oSlice = if (session.queueOrigins.size == session.queue.size) {
+                        session.queueOrigins
+                    } else {
+                        emptyList()
+                    }
+                    Triple(
+                        session.queue,
+                        oSlice,
+                        session.queueIndex.coerceIn(0, (session.queue.size - 1).coerceAtLeast(0))
+                    )
                 }
-                val adjustedIdx = if (session.queue.size > 100) {
-                    val start = (session.queueIndex - 20).coerceAtLeast(0)
-                    (session.queueIndex - start).coerceIn(0, (trimmedQueue.size - 1).coerceAtLeast(0))
-                } else {
-                    session.queueIndex.coerceIn(0, (trimmedQueue.size - 1).coerceAtLeast(0))
-                }
-                val compact = session.copy(queue = trimmedQueue, queueIndex = adjustedIdx)
+                val compact = session.copy(
+                    queue = trimmedQueue,
+                    queueOrigins = trimmedOrigins,
+                    queueIndex = adjustedIdx
+                )
                 prefs[Keys.LAST_PLAYBACK_SESSION] = json.encodeToString(compact)
             }
         }

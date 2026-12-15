@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.HighQuality
@@ -62,6 +63,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -123,11 +125,17 @@ fun FullPlayerSheet(
     onSetSpeed: (Float) -> Unit,
     onPlayQueueIndex: (Int) -> Unit,
     onToggleQueueLock: () -> Unit,
+    onToggleAutoplay: () -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
     onRemoveQueueItem: (Int) -> Unit,
     onUndoSponsorSkip: () -> Unit,
     onDownloadClick: (MediaItem) -> Unit,
     onAddToPlaylistClick: (MediaItem) -> Unit,
+    onPlaySuggestion: (MediaItem) -> Unit,
+    onPlayNext: (MediaItem) -> Unit,
+    onAddToQueue: (MediaItem) -> Unit,
+    onMoreActions: (MediaItem) -> Unit,
+    onRefreshSuggestions: () -> Unit,
     onToggleRomaji: () -> Unit,
     onSaveLyricsOffline: () -> Unit,
     onDeleteLyricsOffline: () -> Unit,
@@ -150,10 +158,19 @@ fun FullPlayerSheet(
     var showAudioTrackSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
+    var showSuggestionsSheet by remember { mutableStateOf(false) }
+    var suggestionsSheetShowQuickActions by remember { mutableStateOf(false) }
+    var showFullscreenSuggestionsPanel by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
     var showSubtitlesSheet by remember { mutableStateOf(false) }
 
-    val anyOverlaySheetOpen = showQualitySheet || showAudioTrackSheet || showSpeedSheet || showSubtitlesSheet
+    val anyOverlaySheetOpen = showQualitySheet ||
+        showAudioTrackSheet ||
+        showSpeedSheet ||
+        showSubtitlesSheet ||
+        showSuggestionsSheet ||
+        showQueueSheet ||
+        showFullscreenSuggestionsPanel
 
     DisposableEffect(isLandscapeFullscreen) {
         val window = activity?.window
@@ -189,7 +206,9 @@ fun FullPlayerSheet(
     }
 
     BackHandler {
-        if (isLandscapeFullscreen) {
+        if (isLandscapeFullscreen && showFullscreenSuggestionsPanel) {
+            showFullscreenSuggestionsPanel = false
+        } else if (isLandscapeFullscreen) {
             isLandscapeFullscreen = false
         } else {
             onCollapse()
@@ -203,18 +222,34 @@ fun FullPlayerSheet(
             isFullscreen = true,
             controlsVisible = fullscreenControlsVisible,
             pauseAutoHide = anyOverlaySheetOpen,
+            showSuggestionsPanel = showFullscreenSuggestionsPanel,
+            onToggleSuggestionsPanel = { showFullscreenSuggestionsPanel = it },
             onControlsVisibleChange = { fullscreenControlsVisible = it },
-            onToggleFullscreen = { isLandscapeFullscreen = false },
+            onToggleFullscreen = {
+                showFullscreenSuggestionsPanel = false
+                isLandscapeFullscreen = false
+            },
             onTogglePlayPause = onTogglePlayPause,
             onSeekTo = onSeekTo,
             onSkipNext = onSkipNext,
             onSkipPrevious = onSkipPrevious,
-            onSwitchToAudio = { onSwitchMode(PlaybackMode.AUDIO) },
+            onSwitchToAudio = {
+                showFullscreenSuggestionsPanel = false
+                onSwitchMode(PlaybackMode.AUDIO)
+            },
             onOpenQualitySheet = { showQualitySheet = true },
             onOpenSpeedSheet = { showSpeedSheet = true },
             onOpenAudioTrackSheet = { showAudioTrackSheet = true },
             onOpenSubtitlesSheet = { showSubtitlesSheet = true },
+            onRateVideo = onRateVideo,
+            onAddToPlaylistClick = onAddToPlaylistClick,
+            onPlaySuggestion = onPlaySuggestion,
+            onPlayQueueIndex = onPlayQueueIndex,
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
+            onRefreshSuggestions = onRefreshSuggestions,
             onEnterPip = {
+                showFullscreenSuggestionsPanel = false
                 isLandscapeFullscreen = false
                 onEnterPip()
             },
@@ -346,8 +381,16 @@ fun FullPlayerSheet(
                             isFullscreen = false,
                             controlsVisible = portraitControlsVisible,
                             pauseAutoHide = anyOverlaySheetOpen,
+                            showSuggestionsPanel = false,
+                            onToggleSuggestionsPanel = {
+                                suggestionsSheetShowQuickActions = true
+                                showSuggestionsSheet = true
+                            },
                             onControlsVisibleChange = { portraitControlsVisible = it },
-                            onToggleFullscreen = { isLandscapeFullscreen = true },
+                            onToggleFullscreen = {
+                                showFullscreenSuggestionsPanel = false
+                                isLandscapeFullscreen = true
+                            },
                             onTogglePlayPause = onTogglePlayPause,
                             onSeekTo = onSeekTo,
                             onSkipNext = onSkipNext,
@@ -357,6 +400,13 @@ fun FullPlayerSheet(
                             onOpenSpeedSheet = { showSpeedSheet = true },
                             onOpenAudioTrackSheet = { showAudioTrackSheet = true },
                             onOpenSubtitlesSheet = { showSubtitlesSheet = true },
+                            onRateVideo = onRateVideo,
+                            onAddToPlaylistClick = onAddToPlaylistClick,
+                            onPlaySuggestion = onPlaySuggestion,
+                            onPlayQueueIndex = onPlayQueueIndex,
+                            onPlayNext = onPlayNext,
+                            onAddToQueue = onAddToQueue,
+                            onRefreshSuggestions = onRefreshSuggestions,
                             onEnterPip = onEnterPip,
                             onUndoSponsorSkip = onUndoSponsorSkip,
                             modifier = Modifier
@@ -738,16 +788,53 @@ fun FullPlayerSheet(
                                 }
                             )
                         }
-                        if (state.queue.isNotEmpty()) {
-                            item {
-                                AssistChip(
-                                    onClick = { showQueueSheet = true },
-                                    label = { Text("${strings.playerQueueBtn} (${state.queue.size})") },
-                                    leadingIcon = {
-                                        Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, Modifier.size(16.dp))
-                                    }
-                                )
-                            }
+                    }
+
+                    // Bottom bar in Portrait Full Player: Queue & Suggestions
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { showQueueSheet = true },
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "${strings.playerQueueBtn} (${state.queue.size})",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                suggestionsSheetShowQuickActions = false
+                                showSuggestionsSheet = true
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = strings.playerSuggestionsBtn,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -847,10 +934,27 @@ fun FullPlayerSheet(
             onDismiss = { showQueueSheet = false },
             onPlayQueueIndex = onPlayQueueIndex,
             onToggleQueueLock = onToggleQueueLock,
+            onToggleAutoplay = onToggleAutoplay,
             onMoveQueueItem = onMoveQueueItem,
             onRemoveQueueItem = onRemoveQueueItem,
             onToggleShuffle = onToggleShuffle,
             onCycleRepeat = onCycleRepeat
+        )
+    }
+
+    if (showSuggestionsSheet) {
+        SuggestionsBottomSheet(
+            state = state,
+            showCurrentQuickActions = suggestionsSheetShowQuickActions,
+            onDismiss = { showSuggestionsSheet = false },
+            onPlaySuggestion = onPlaySuggestion,
+            onPlayQueueIndex = onPlayQueueIndex,
+            onPlayNext = onPlayNext,
+            onAddToQueue = onAddToQueue,
+            onAddToPlaylist = onAddToPlaylistClick,
+            onRateVideo = onRateVideo,
+            onMoreActions = onMoreActions,
+            onRefreshSuggestions = onRefreshSuggestions
         )
     }
     if (showSubtitlesSheet) {

@@ -34,6 +34,8 @@ import com.vmtube.app.core.model.LyricsCandidate
 import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.model.MediaKind
 import com.vmtube.app.core.model.PlaybackMode
+import com.vmtube.app.core.model.QueueOrigin
+import com.vmtube.app.core.model.RecommendationMode
 import com.vmtube.app.core.model.ResolvedMediaInfo
 import com.vmtube.app.core.model.SavedPlaybackSession
 import com.vmtube.app.core.model.SponsorBlockCategory
@@ -63,6 +65,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -83,8 +87,13 @@ data class PlayerUiState(
     val currentItem: MediaItem? = null,
     val resolvedInfo: ResolvedMediaInfo? = null,
     val queue: List<MediaItem> = emptyList(),
+    val queueOrigins: List<QueueOrigin> = emptyList(),
     val queueIndex: Int = -1,
     val isQueueLocked: Boolean = true,
+    val autoplayEnabled: Boolean = true,
+    val suggestions: List<MediaItem> = emptyList(),
+    val isLoadingSuggestions: Boolean = false,
+    val isLoadingAutoplay: Boolean = false,
     val playbackMode: PlaybackMode = PlaybackMode.VIDEO,
     val isOffline: Boolean = false,
     val hasLocalVideo: Boolean = false,
@@ -170,6 +179,7 @@ class PlayerController(
     private var likeStatusJob: Job? = null
     private var subtitleJob: Job? = null
     private var watchHistorySyncJob: Job? = null
+    private var suggestionsJob: Job? = null
     @Volatile
     private var activeSubtitleCues: List<SubtitleCue> = emptyList()
     private val skippedSegmentIds = hashSetOf<String>()
@@ -306,6 +316,15 @@ class PlayerController(
                 delay(if (state.isPlaying) 80L else 350L)
             }
         }
+
+        scope.launch {
+            settingsRepository.settingsFlow
+                .map { it.autoplayEnabled }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    _uiState.update { it.copy(autoplayEnabled = enabled) }
+                }
+        }
     }
 
     private fun ensureServiceConnected() {
@@ -418,9 +437,12 @@ class PlayerController(
             val exoPos = exoPlayer.currentPosition.coerceAtLeast(0L)
             if (state.isLoadingStream && exoPos == 0L) state.positionMs else exoPos
         }
+        val savedQueue = state.queue.ifEmpty { listOf(item) }
+        val savedOrigins = QueueEditor.normalizeOrigins(savedQueue.size, state.queueOrigins)
         val session = SavedPlaybackSession(
             currentItem = item,
-            queue = state.queue.ifEmpty { listOf(item) },
+            queue = savedQueue,
+            queueOrigins = savedOrigins,
             queueIndex = state.queueIndex.coerceAtLeast(0),
             positionMs = livePos,
             playbackMode = state.playbackMode,
@@ -446,7 +468,8 @@ class PlayerController(
                 queue = queue,
                 startIndex = safeIdx,
                 startPositionMs = saved.positionMs.coerceAtLeast(0L),
-                autoPlay = false
+                autoPlay = false,
+                queueOrigins = saved.queueOrigins
             )
         }
     }
@@ -457,7 +480,8 @@ class PlayerController(
         queue: List<MediaItem> = listOf(item),
         startIndex: Int = queue.indexOfFirst { it.id == item.id }.coerceAtLeast(0),
         startPositionMs: Long = 0L,
-        autoPlay: Boolean = true
+        autoPlay: Boolean = true,
+        queueOrigins: List<QueueOrigin>? = null
     ) {
         val token = playGeneration.incrementAndGet()
         ensureServiceConnected()
@@ -468,6 +492,7 @@ class PlayerController(
         lyricsCandidatesJob?.cancel()
         likeStatusJob?.cancel()
         subtitleJob?.cancel()
+        suggestionsJob?.cancel()
         activeSubtitleCues = emptyList()
         skippedSegmentIds.clear()
         suppressedSegmentIds.clear()
@@ -504,13 +529,16 @@ class PlayerController(
         }
 
         val initialThumb = computeDisplayThumbnail(normalizedItem, resolvedInitialMode)
+        val resolvedQueueIndex = startIndex.coerceIn(0, (normalizedQueue.size - 1).coerceAtLeast(0))
+        val resolvedOrigins = QueueEditor.normalizeOrigins(normalizedQueue.size, queueOrigins ?: emptyList())
 
         _uiState.update {
             it.copy(
                 currentItem = normalizedItem,
                 resolvedInfo = null,
                 queue = normalizedQueue,
-                queueIndex = startIndex.coerceIn(0, (normalizedQueue.size - 1).coerceAtLeast(0)),
+                queueOrigins = resolvedOrigins,
+                queueIndex = resolvedQueueIndex,
                 playbackMode = resolvedInitialMode,
                 isOffline = false,
                 hasLocalVideo = hasLocalVideo,
@@ -526,6 +554,9 @@ class PlayerController(
                 lastSkippedSponsor = null,
                 displayThumbnailUrl = initialThumb,
                 isResolvingCounterpart = !normalizedItem.isPlaylist,
+                suggestions = emptyList(),
+                isLoadingSuggestions = !normalizedItem.isPlaylist,
+                isLoadingAutoplay = false,
                 lyrics = null,
                 isLoadingLyrics = !normalizedItem.isPlaylist,
                 lyricsCandidates = emptyList(),
@@ -544,6 +575,7 @@ class PlayerController(
             if (normalizedItem.title.isNotBlank() && normalizedItem.title != normalizedItem.id) {
                 startLyricsFetch(normalizedItem)
             }
+            startSuggestionsAndAutoplayFetch(normalizedItem, resolvedInitialMode, token)
             likeStatusJob = scope.launch {
                 val settings = settingsRepository.current()
                 val cookie = settings.googleCookieHeader ?: return@launch
@@ -743,6 +775,11 @@ class PlayerController(
                 }
                 if (switchToken == playGeneration.get() && _uiState.value.currentItem?.id == item.id) {
                     publishMediaMetadata(workingItem, resolvedThumb, switchToken)
+                    val prevContentMode = resolveSuggestionContentMode(item, state.playbackMode)
+                    val nextContentMode = resolveSuggestionContentMode(workingItem, targetMode)
+                    if (prevContentMode != nextContentMode || _uiState.value.suggestions.isEmpty()) {
+                        startSuggestionsAndAutoplayFetch(workingItem, targetMode, switchToken)
+                    }
                 }
 
                 loadOnlineAndPlay(
@@ -885,37 +922,101 @@ class PlayerController(
         _uiState.update { it.copy(isQueueLocked = !it.isQueueLocked) }
     }
 
+    fun toggleAutoplay() {
+        setAutoplayEnabled(!_uiState.value.autoplayEnabled)
+    }
+
+    fun setAutoplayEnabled(enabled: Boolean) {
+        scope.launch {
+            settingsRepository.setAutoplayEnabled(enabled)
+        }
+        _uiState.update { cur ->
+            if (!enabled) {
+                val stripped = QueueEditor.removeUpcomingAutoplay(cur.queue, cur.queueIndex, cur.queueOrigins)
+                cur.copy(
+                    autoplayEnabled = false,
+                    isLoadingAutoplay = false,
+                    queue = stripped.queue,
+                    queueIndex = stripped.queueIndex,
+                    queueOrigins = stripped.origins
+                )
+            } else {
+                cur.copy(autoplayEnabled = true)
+            }
+        }
+        persistCurrentSessionNow()
+        if (enabled) {
+            maybeTopUpAutoplayFromSuggestions()
+        }
+    }
+
+    fun refreshSuggestions() {
+        val state = _uiState.value
+        val item = state.currentItem ?: return
+        if (item.isPlaylist) return
+        startSuggestionsAndAutoplayFetch(item, state.playbackMode, playGeneration.get())
+    }
+
+    fun playQueueIndex(index: Int) {
+        val state = _uiState.value
+        val target = state.queue.getOrNull(index) ?: return
+        playItem(
+            item = target,
+            preferredMode = state.playbackMode,
+            queue = state.queue,
+            startIndex = index,
+            queueOrigins = state.queueOrigins
+        )
+    }
+
     fun moveQueueItem(fromIndex: Int, toIndex: Int) {
         val state = _uiState.value
         if (state.isQueueLocked) return
-        val result = QueueEditor.moveItem(state.queue, state.queueIndex, fromIndex, toIndex) ?: return
+        val result = QueueEditor.moveItem(
+            queue = state.queue,
+            currentIndex = state.queueIndex,
+            fromIndex = fromIndex,
+            toIndex = toIndex,
+            origins = state.queueOrigins
+        ) ?: return
         _uiState.update {
             it.copy(
                 queue = result.queue,
-                queueIndex = result.queueIndex
+                queueIndex = result.queueIndex,
+                queueOrigins = result.origins
             )
         }
+        persistCurrentSessionNow()
     }
 
     fun removeQueueItem(index: Int) {
         val state = _uiState.value
         if (state.isQueueLocked) return
-        val result = QueueEditor.removeItem(state.queue, state.queueIndex, index) ?: return
+        val result = QueueEditor.removeItem(
+            queue = state.queue,
+            currentIndex = state.queueIndex,
+            removeIndex = index,
+            origins = state.queueOrigins
+        ) ?: return
         if (result.activeItemChanged) {
             val nextTarget = result.queue.getOrNull(result.queueIndex) ?: return
             playItem(
                 item = nextTarget,
                 preferredMode = state.playbackMode,
                 queue = result.queue,
-                startIndex = result.queueIndex
+                startIndex = result.queueIndex,
+                queueOrigins = result.origins
             )
         } else {
             _uiState.update {
                 it.copy(
                     queue = result.queue,
-                    queueIndex = result.queueIndex
+                    queueIndex = result.queueIndex,
+                    queueOrigins = result.origins
                 )
             }
+            persistCurrentSessionNow()
+            maybeTopUpAutoplayFromSuggestions()
         }
     }
 
@@ -1008,13 +1109,29 @@ class PlayerController(
         if (normalized.isEmpty()) return
         val state = _uiState.value
         if (state.currentItem == null || state.queue.isEmpty()) {
-            playItem(normalized.first(), queue = normalized, startIndex = 0)
+            playItem(
+                item = normalized.first(),
+                queue = normalized,
+                startIndex = 0,
+                queueOrigins = List(normalized.size) { QueueOrigin.USER_QUEUED }
+            )
             return
         }
-        val res = QueueEditor.insertNext(state.queue, state.queueIndex, normalized)
+        val res = QueueEditor.insertNext(
+            queue = state.queue,
+            currentIndex = state.queueIndex,
+            itemsToInsert = normalized,
+            origins = state.queueOrigins,
+            addedOrigin = QueueOrigin.USER_QUEUED
+        )
         _uiState.update {
-            it.copy(queue = res.queue, queueIndex = res.queueIndex)
+            it.copy(
+                queue = res.queue,
+                queueIndex = res.queueIndex,
+                queueOrigins = res.origins
+            )
         }
+        persistCurrentSessionNow()
     }
 
     fun addToQueue(items: List<MediaItem>) {
@@ -1024,12 +1141,236 @@ class PlayerController(
         if (normalized.isEmpty()) return
         val state = _uiState.value
         if (state.currentItem == null || state.queue.isEmpty()) {
-            playItem(normalized.first(), queue = normalized, startIndex = 0)
+            playItem(
+                item = normalized.first(),
+                queue = normalized,
+                startIndex = 0,
+                queueOrigins = List(normalized.size) { QueueOrigin.USER_QUEUED }
+            )
             return
         }
-        val res = QueueEditor.appendToEnd(state.queue, state.queueIndex, normalized)
+        val res = QueueEditor.insertUserQueued(
+            queue = state.queue,
+            currentIndex = state.queueIndex,
+            itemsToInsert = normalized,
+            origins = state.queueOrigins
+        )
         _uiState.update {
-            it.copy(queue = res.queue, queueIndex = res.queueIndex)
+            it.copy(
+                queue = res.queue,
+                queueIndex = res.queueIndex,
+                queueOrigins = res.origins
+            )
+        }
+        persistCurrentSessionNow()
+    }
+
+    private fun resolveSuggestionContentMode(item: MediaItem, mode: PlaybackMode): ContentMode {
+        return if (
+            item.contentMode == ContentMode.YOUTUBE_MUSIC ||
+            item.mediaKind == MediaKind.SONG ||
+            (mode == PlaybackMode.AUDIO && !item.counterpartAudioId.isNullOrBlank())
+        ) {
+            ContentMode.YOUTUBE_MUSIC
+        } else {
+            ContentMode.YOUTUBE
+        }
+    }
+
+    private fun maybeTopUpAutoplayFromSuggestions() {
+        val state = _uiState.value
+        val curItem = state.currentItem
+        if (!state.autoplayEnabled || curItem == null || curItem.isPlaylist || state.queue.isEmpty()) return
+        val remainingAfter = state.queue.lastIndex - state.queueIndex
+        if (remainingAfter > 3) return
+        if (state.suggestions.isEmpty()) {
+            refreshSuggestions()
+            return
+        }
+        val appended = QueueEditor.appendAutoplay(
+            queue = state.queue,
+            currentIndex = state.queueIndex,
+            candidates = state.suggestions,
+            origins = state.queueOrigins,
+            maxToAdd = 8
+        )
+        if (appended.queue.size > state.queue.size) {
+            _uiState.update { cur ->
+                if (cur.currentItem?.id != curItem.id) cur
+                else cur.copy(
+                    queue = appended.queue,
+                    queueIndex = appended.queueIndex,
+                    queueOrigins = appended.origins
+                )
+            }
+            persistCurrentSessionNow()
+        }
+    }
+
+    private fun startSuggestionsAndAutoplayFetch(
+        item: MediaItem,
+        mode: PlaybackMode,
+        playToken: Long
+    ) {
+        suggestionsJob?.cancel()
+        val snapshot = _uiState.value
+        val needsAutoplayTopUp = snapshot.autoplayEnabled &&
+            (snapshot.queue.lastIndex - snapshot.queueIndex) <= 3
+        _uiState.update { cur ->
+            if (cur.currentItem?.id != item.id) cur
+            else cur.copy(
+                isLoadingSuggestions = true,
+                isLoadingAutoplay = needsAutoplayTopUp
+            )
+        }
+
+        suggestionsJob = scope.launch {
+            try {
+                val settings = settingsRepository.current()
+                val targetContentMode = resolveSuggestionContentMode(item, mode)
+                val seedId = if (targetContentMode == ContentMode.YOUTUBE_MUSIC) {
+                    item.counterpartAudioId ?: item.id
+                } else {
+                    item.counterpartVideoId ?: item.id
+                }
+                val cookieForMode = when (settings.recommendationMode) {
+                    RecommendationMode.LOCAL_OFFLINE -> null
+                    RecommendationMode.ONLINE_GOOGLE, RecommendationMode.BOTH -> settings.googleCookieHeader
+                }
+
+                val results = mutableListOf<MediaItem>()
+                val seen = hashSetOf(item.id, seedId)
+
+                val primary = runCatching {
+                    innertubeClient.fetchRelatedItems(
+                        videoId = seedId,
+                        mode = targetContentMode,
+                        language = settings.language,
+                        cookieHeader = cookieForMode,
+                        limit = 18
+                    )
+                }.getOrDefault(emptyList())
+                primary.forEach { rel ->
+                    if (!rel.isPlaylist && rel.id.isNotBlank() && seen.add(rel.id)) {
+                        results.add(rel)
+                    }
+                }
+
+                if (results.isEmpty() && targetContentMode == ContentMode.YOUTUBE_MUSIC) {
+                    val fallbackYt = runCatching {
+                        innertubeClient.fetchRelatedItems(
+                            videoId = item.id,
+                            mode = ContentMode.YOUTUBE,
+                            language = settings.language,
+                            cookieHeader = cookieForMode,
+                            limit = 16
+                        )
+                    }.getOrDefault(emptyList())
+                    fallbackYt.forEach { rel ->
+                        if (!rel.isPlaylist && rel.id.isNotBlank() && seen.add(rel.id)) {
+                            results.add(rel)
+                        }
+                    }
+                }
+
+                if (settings.recommendationMode == RecommendationMode.BOTH && results.size < 10) {
+                    val localSeed = database.history.value
+                        .firstOrNull { it.contentMode == targetContentMode && it.mediaId !in seen }
+                        ?: database.history.value.firstOrNull { it.mediaId !in seen }
+                    if (localSeed != null) {
+                        val historyRelated = runCatching {
+                            innertubeClient.fetchRelatedItems(
+                                videoId = localSeed.mediaId,
+                                mode = targetContentMode,
+                                language = settings.language,
+                                cookieHeader = null,
+                                limit = 10
+                            )
+                        }.getOrDefault(emptyList())
+                        historyRelated.forEach { rel ->
+                            if (!rel.isPlaylist && rel.id.isNotBlank() && seen.add(rel.id)) {
+                                results.add(rel)
+                            }
+                        }
+                    }
+                }
+
+                if (results.isEmpty()) {
+                    database.downloads.value
+                        .sortedByDescending { it.downloadedAt }
+                        .filter {
+                            if (targetContentMode == ContentMode.YOUTUBE_MUSIC) it.hasAudio else (it.hasVideo || it.hasAudio)
+                        }
+                        .map { it.toMediaItem() }
+                        .forEach { dl ->
+                            if (dl.id.isNotBlank() && seen.add(dl.id)) {
+                                results.add(dl)
+                            }
+                        }
+                    database.history.value
+                        .filter { it.contentMode == targetContentMode }
+                        .map { it.toMediaItem() }
+                        .forEach { hist ->
+                            if (hist.id.isNotBlank() && seen.add(hist.id)) {
+                                results.add(hist)
+                            }
+                        }
+                }
+
+                val normalizedSuggestions = results.map { rel ->
+                    rel.copy(thumbnailUrl = CounterpartMatcher.normalizeHighResThumbnail(rel.thumbnailUrl, rel.id))
+                }.take(20)
+
+                if (playToken != playGeneration.get()) return@launch
+
+                var appendedToQueue = false
+                _uiState.update { cur ->
+                    if (playToken != playGeneration.get() || cur.currentItem?.id != item.id) {
+                        return@update cur
+                    }
+                    val remainingAfter = cur.queue.lastIndex - cur.queueIndex
+                    val shouldAutoAppend = cur.autoplayEnabled && remainingAfter <= 3 && normalizedSuggestions.isNotEmpty()
+                    val base = cur.copy(
+                        suggestions = normalizedSuggestions,
+                        isLoadingSuggestions = false,
+                        isLoadingAutoplay = false
+                    )
+                    if (shouldAutoAppend) {
+                        val res = QueueEditor.appendAutoplay(
+                            queue = cur.queue,
+                            currentIndex = cur.queueIndex,
+                            candidates = normalizedSuggestions,
+                            origins = cur.queueOrigins,
+                            maxToAdd = 8
+                        )
+                        if (res.queue.size > cur.queue.size) {
+                            appendedToQueue = true
+                            base.copy(
+                                queue = res.queue,
+                                queueIndex = res.queueIndex,
+                                queueOrigins = res.origins
+                            )
+                        } else {
+                            base
+                        }
+                    } else {
+                        base
+                    }
+                }
+                if (appendedToQueue) {
+                    persistCurrentSessionNow()
+                }
+            } catch (_: CancellationException) {
+            } catch (t: Throwable) {
+                logger.warn("PlayerController", "Failed to load suggestions for ${item.id}", t)
+                _uiState.update { cur ->
+                    if (cur.currentItem?.id == item.id) {
+                        cur.copy(isLoadingSuggestions = false, isLoadingAutoplay = false)
+                    } else {
+                        cur
+                    }
+                }
+            }
         }
     }
 
@@ -1748,7 +2089,13 @@ class PlayerController(
             else if (state.repeatMode == Player.REPEAT_MODE_ALL) 0
             else return
         }
-        playItem(state.queue[nextIdx], preferredMode = state.playbackMode, queue = state.queue, startIndex = nextIdx)
+        playItem(
+            item = state.queue[nextIdx],
+            preferredMode = state.playbackMode,
+            queue = state.queue,
+            startIndex = nextIdx,
+            queueOrigins = state.queueOrigins
+        )
     }
 
     fun skipPrevious() {
@@ -1761,7 +2108,13 @@ class PlayerController(
         if (prevIdx == state.queueIndex) {
             seekTo(0L)
         } else {
-            playItem(state.queue[prevIdx], preferredMode = state.playbackMode, queue = state.queue, startIndex = prevIdx)
+            playItem(
+                item = state.queue[prevIdx],
+                preferredMode = state.playbackMode,
+                queue = state.queue,
+                startIndex = prevIdx,
+                queueOrigins = state.queueOrigins
+            )
         }
     }
 
@@ -1775,6 +2128,24 @@ class PlayerController(
         val hasNext = state.queueIndex + 1 < state.queue.size || state.repeatMode == Player.REPEAT_MODE_ALL || state.shuffleEnabled
         if (hasNext && state.queue.size > 1) {
             skipNext()
+        } else if (!hasNext && state.autoplayEnabled && state.suggestions.isNotEmpty()) {
+            val appended = QueueEditor.appendAutoplay(
+                queue = state.queue,
+                currentIndex = state.queueIndex,
+                candidates = state.suggestions,
+                origins = state.queueOrigins,
+                maxToAdd = 8
+            )
+            if (appended.queue.size > state.queue.size) {
+                _uiState.update {
+                    it.copy(
+                        queue = appended.queue,
+                        queueIndex = appended.queueIndex,
+                        queueOrigins = appended.origins
+                    )
+                }
+                skipNext()
+            }
         }
     }
 
@@ -1787,6 +2158,7 @@ class PlayerController(
         lyricsCandidatesJob?.cancel()
         likeStatusJob?.cancel()
         subtitleJob?.cancel()
+        suggestionsJob?.cancel()
         metadataPublishJob?.cancel()
         exoPlayer.stop()
         exoPlayer.clearMediaItems()

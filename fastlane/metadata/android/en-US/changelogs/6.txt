@@ -1,0 +1,4 @@
+• Automatic recommendation-based queue continuation (Autoplay) for both music and videos
+• Spotify-style badge on manually queued songs and videos in the playback queue
+• Dedicated Suggestions sheet button in the portrait full player (Up Next, related items, quick actions)
+• In-player video Suggestions / Up Next drawer with Like, Dislike, and Add to Playlist controls

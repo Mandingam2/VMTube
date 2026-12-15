@@ -315,6 +315,21 @@ interface AppStrings {
     val copyBtn: String
     val copiedToast: String
 
+    val queueAutoplayLabel: String
+    val queueAutoplayHint: String
+    val queueUserAddedBadge: String
+    val queueAutoAddedBadge: String
+    val queueLoadingAutoplay: String
+    val playerSuggestionsBtn: String
+    val suggestionsTitle: String
+    val suggestionsUpNextHeader: String
+    val suggestionsForYouHeader: String
+    val suggestionsEmpty: String
+    val suggestionsLoading: String
+    val suggestionsRefreshDesc: String
+    val settingsAutoplayLabel: String
+    val settingsAutoplayDesc: String
+
     fun sponsorCategoryLabel(category: SponsorBlockCategory): String
 }
 
@@ -629,6 +644,21 @@ object FrStrings : AppStrings {
     override val logsEmpty = "Aucune entrée dans ce journal."
     override val copyBtn = "Copier"
     override val copiedToast = "Copié dans le presse-papiers"
+
+    override val queueAutoplayLabel = "Lecture auto"
+    override val queueAutoplayHint = "Ajoute automatiquement des titres/vidéos similaires"
+    override val queueUserAddedBadge = "Ajouté"
+    override val queueAutoAddedBadge = "Auto"
+    override val queueLoadingAutoplay = "Recherche de la suite…"
+    override val playerSuggestionsBtn = "Suggestions"
+    override val suggestionsTitle = "Suggestions"
+    override val suggestionsUpNextHeader = "À suivre"
+    override val suggestionsForYouHeader = "Vidéos et titres similaires"
+    override val suggestionsEmpty = "Aucune suggestion disponible pour le moment."
+    override val suggestionsLoading = "Chargement des suggestions…"
+    override val suggestionsRefreshDesc = "Actualiser les suggestions"
+    override val settingsAutoplayLabel = "Ajout automatique à la file (Autoplay)"
+    override val settingsAutoplayDesc = "Ajoute automatiquement des musiques ou vidéos similaires à la suite selon votre algorithme"
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
@@ -951,6 +981,21 @@ object EnStrings : AppStrings {
     override val logsEmpty = "No entries in this log."
     override val copyBtn = "Copy"
     override val copiedToast = "Copied to clipboard"
+
+    override val queueAutoplayLabel = "Autoplay"
+    override val queueAutoplayHint = "Automatically appends similar songs & videos"
+    override val queueUserAddedBadge = "Queued"
+    override val queueAutoAddedBadge = "Auto"
+    override val queueLoadingAutoplay = "Finding similar tracks…"
+    override val playerSuggestionsBtn = "Suggestions"
+    override val suggestionsTitle = "Suggestions"
+    override val suggestionsUpNextHeader = "Up next"
+    override val suggestionsForYouHeader = "Related & suggested"
+    override val suggestionsEmpty = "No suggestions available right now."
+    override val suggestionsLoading = "Loading suggestions…"
+    override val suggestionsRefreshDesc = "Refresh suggestions"
+    override val settingsAutoplayLabel = "Auto-queue similar items (Autoplay)"
+    override val settingsAutoplayDesc = "Automatically queues related music or videos using your recommendation algorithm"
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
