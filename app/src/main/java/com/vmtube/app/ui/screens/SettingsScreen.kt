@@ -2,7 +2,13 @@
 
 package com.vmtube.app.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -16,10 +22,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Login
@@ -50,6 +59,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.vmtube.app.BuildConfig
 import com.vmtube.app.core.i18n.LocalAppStrings
+import com.vmtube.app.core.model.AppColorTheme
 import com.vmtube.app.core.model.AppSettings
 import com.vmtube.app.core.model.AudioFormat
 import com.vmtube.app.core.model.DownloadMode
@@ -70,6 +82,7 @@ import com.vmtube.app.core.model.VideoContainer
 import com.vmtube.app.data.network.AppUpdateStatus
 import com.vmtube.app.data.network.AppUpdateUiState
 import com.vmtube.app.ui.theme.SuccessGreen
+import com.vmtube.app.ui.theme.paletteFor
 
 @Composable
 fun SettingsScreen(
@@ -99,6 +112,7 @@ fun SettingsScreen(
     onDefaultDownloadLyricsChange: (Boolean) -> Unit,
     onLanguageChange: (String) -> Unit,
     onThemeChange: (ThemePreference) -> Unit,
+    onColorThemeChange: (AppColorTheme) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onMaxConcurrentDownloadsChange: (Int) -> Unit,
     onConcurrentFragmentsChange: (Int) -> Unit,
@@ -509,6 +523,86 @@ fun SettingsScreen(
                             )
                         }
                     }
+
+                    Text(strings.colorThemeLabel, style = MaterialTheme.typography.bodySmall)
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(vertical = 2.dp)
+                    ) {
+                        items(AppColorTheme.entries, key = { it.name }) { theme ->
+                            val pal = paletteFor(theme)
+                            val isSelected = !settings.dynamicColor && settings.colorTheme == theme
+                            val borderColor by animateColorAsState(
+                                targetValue = if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                                },
+                                animationSpec = tween(220),
+                                label = "swatchBorder"
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .width(104.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = borderColor,
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable { onColorThemeChange(theme) }
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .background(
+                                            Brush.linearGradient(
+                                                colors = listOf(pal.previewStart, pal.previewEnd)
+                                            )
+                                        )
+                                ) {
+                                    if (isSelected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(6.dp)
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.White.copy(alpha = 0.92f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = pal.previewStart,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = strings.colorThemeName(theme),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = strings.colorThemeHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
 
                     SettingsSwitchRow(
                         label = strings.dynamicColorLabel,

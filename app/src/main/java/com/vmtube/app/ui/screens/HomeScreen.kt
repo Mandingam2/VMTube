@@ -2,12 +2,19 @@
 
 package com.vmtube.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -127,177 +134,180 @@ fun HomeScreen(
             onRefresh = onRefresh,
             modifier = Modifier.fillMaxSize()
         ) {
-            when {
-                isLoading && shelves.isEmpty() -> {
-                    HomeLoadingSkeleton(
-                        contentMode = contentMode,
-                        bottomPadding = bottomPadding
-                    )
-                }
-                errorMessage != null && shelves.isEmpty() -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+            AnimatedContent(
+                targetState = contentMode,
+                transitionSpec = {
+                    val forward = targetState == ContentMode.YOUTUBE_MUSIC
+                    (slideInHorizontally(tween(240)) { width ->
+                        val shift = (width * 0.08f).roundToInt()
+                        if (forward) shift else -shift
+                    } + fadeIn(tween(240))) togetherWith (slideOutHorizontally(tween(180)) { width ->
+                        val shift = (width * 0.08f).roundToInt()
+                        if (forward) -shift else shift
+                    } + fadeOut(tween(180)))
+                },
+                label = "homeContentModeTransition",
+                modifier = Modifier.fillMaxSize()
+            ) { animatedMode ->
+                when {
+                    isLoading && shelves.isEmpty() -> {
+                        HomeLoadingSkeleton(
+                            contentMode = animatedMode,
+                            bottomPadding = bottomPadding
+                        )
+                    }
+                    errorMessage != null && shelves.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(strings.homeEmptyTitle, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = errorMessage.ifBlank { strings.homeEmptyBody },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Button(onClick = onRefresh) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text(strings.retryBtn)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(strings.homeEmptyTitle, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = errorMessage.ifBlank { strings.homeEmptyBody },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Button(onClick = onRefresh) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(strings.retryBtn)
+                                }
                             }
                         }
                     }
-                }
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(
-                            start = 14.dp,
-                            end = 14.dp,
-                            top = 6.dp,
-                            bottom = bottomPadding + 16.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        // Header + Google Account status banner
-                        item(key = "home_header") {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = strings.homeRecommendedTitle,
-                                            style = MaterialTheme.typography.headlineSmall
-                                        )
-                                        Text(
-                                            text = if (contentMode == ContentMode.YOUTUBE_MUSIC) {
-                                                strings.homeRecommendedSubMusic
-                                            } else {
-                                                strings.homeRecommendedSubYouTube
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    IconButton(onClick = onRefresh) {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = strings.refreshBtn)
-                                    }
-                                }
-
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(
+                                start = 14.dp,
+                                end = 14.dp,
+                                top = 6.dp,
+                                bottom = bottomPadding + 16.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            // Header + Google Account status banner
+                            item(key = "home_header") {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Icon(
-                                                imageVector = when {
-                                                    isOfflineFallback -> Icons.Rounded.CloudOff
-                                                    isSignedIn -> Icons.Rounded.CloudDone
-                                                    else -> Icons.Rounded.AccountCircle
-                                                },
-                                                contentDescription = null,
-                                                tint = when {
-                                                    isOfflineFallback -> MaterialTheme.colorScheme.tertiary
-                                                    isSignedIn -> SuccessGreen
-                                                    else -> MaterialTheme.colorScheme.primary
-                                                },
-                                                modifier = Modifier.size(18.dp)
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = strings.homeRecommendedTitle,
+                                                style = MaterialTheme.typography.headlineSmall
                                             )
                                             Text(
-                                                text = when {
-                                                    isOfflineFallback -> strings.homeOfflineBanner
-                                                    isSignedIn -> "${strings.homeSignedInBanner} (${accountName.orEmpty()})"
-                                                    else -> strings.homeLocalBanner
+                                                text = if (animatedMode == ContentMode.YOUTUBE_MUSIC) {
+                                                    strings.homeRecommendedSubMusic
+                                                } else {
+                                                    strings.homeRecommendedSubYouTube
                                                 },
                                                 style = MaterialTheme.typography.bodySmall,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        if (!isSignedIn && !isOfflineFallback) {
-                                            TextButton(onClick = onOpenGoogleSignIn) {
-                                                Text(strings.googleSignInBtn)
+                                        IconButton(onClick = onRefresh) {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = strings.refreshBtn)
+                                        }
+                                    }
+
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(
+                                                    imageVector = when {
+                                                        isOfflineFallback -> Icons.Rounded.CloudOff
+                                                        isSignedIn -> Icons.Rounded.CloudDone
+                                                        else -> Icons.Rounded.AccountCircle
+                                                    },
+                                                    contentDescription = null,
+                                                    tint = when {
+                                                        isOfflineFallback -> MaterialTheme.colorScheme.tertiary
+                                                        isSignedIn -> SuccessGreen
+                                                        else -> MaterialTheme.colorScheme.primary
+                                                    },
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = when {
+                                                        isOfflineFallback -> strings.homeOfflineBanner
+                                                        isSignedIn -> "${strings.homeSignedInBanner} (${accountName.orEmpty()})"
+                                                        else -> strings.homeLocalBanner
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (!isSignedIn && !isOfflineFallback) {
+                                                TextButton(onClick = onOpenGoogleSignIn) {
+                                                    Text(strings.googleSignInBtn)
+                                                }
                                             }
                                         }
                                     }
-                                }
 
-                                // Quick Online / Local-Offline / Both recommendation switcher
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    listOf(
-                                        RecommendationMode.BOTH to strings.recoModeBoth,
-                                        RecommendationMode.ONLINE_GOOGLE to strings.recoModeOnline,
-                                        RecommendationMode.LOCAL_OFFLINE to strings.recoModeLocal
-                                    ).forEach { (rMode, lbl) ->
-                                        FilterChip(
-                                            selected = recommendationMode == rMode,
-                                            onClick = { onRecommendationModeChange(rMode) },
-                                            label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
-                                        )
+                                    // Quick Online / Local-Offline / Both recommendation switcher
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        listOf(
+                                            RecommendationMode.BOTH to strings.recoModeBoth,
+                                            RecommendationMode.ONLINE_GOOGLE to strings.recoModeOnline,
+                                            RecommendationMode.LOCAL_OFFLINE to strings.recoModeLocal
+                                        ).forEach { (rMode, lbl) ->
+                                            FilterChip(
+                                                selected = recommendationMode == rMode,
+                                                onClick = { onRecommendationModeChange(rMode) },
+                                                label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        shelves.forEach { shelf ->
-                            item(key = "title_${shelf.id}") {
-                                Text(
-                                    text = shelf.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
-                            }
+                            shelves.forEach { shelf ->
+                                item(key = "title_${shelf.id}") {
+                                    Text(
+                                        text = shelf.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    )
+                                }
 
-                            if (shelf.isHorizontal) {
-                                item(key = "row_${shelf.id}") {
-                                    LazyRow(
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        items(shelf.items, key = { "${shelf.id}_${it.id}" }) { media ->
-                                            if (contentMode == ContentMode.YOUTUBE_MUSIC) {
-                                                MediaMusicSquareCard(
-                                                    item = media,
-                                                    downloaded = downloadedMap[media.id],
-                                                    onPlay = { clicked, mode ->
-                                                        if (clicked.isPlaylist) onOpenPlaylist(clicked)
-                                                        else onPlayItem(clicked, mode, shelf.items.filterNot { it.isPlaylist })
-                                                    },
-                                                    onDownload = onDownloadItem,
-                                                    onLongPress = onOpenActions
-                                                )
-                                            } else {
-                                                Box(modifier = Modifier.width(276.dp)) {
-                                                    MediaVideoCard(
+                                if (shelf.isHorizontal) {
+                                    item(key = "row_${shelf.id}") {
+                                        LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            items(shelf.items, key = { "${shelf.id}_${it.id}" }) { media ->
+                                                if (animatedMode == ContentMode.YOUTUBE_MUSIC) {
+                                                    MediaMusicSquareCard(
                                                         item = media,
                                                         downloaded = downloadedMap[media.id],
                                                         onPlay = { clicked, mode ->
@@ -305,45 +315,58 @@ fun HomeScreen(
                                                             else onPlayItem(clicked, mode, shelf.items.filterNot { it.isPlaylist })
                                                         },
                                                         onDownload = onDownloadItem,
-                                                        onAddToPlaylist = onAddToPlaylist,
                                                         onLongPress = onOpenActions
                                                     )
+                                                } else {
+                                                    Box(modifier = Modifier.width(276.dp)) {
+                                                        MediaVideoCard(
+                                                            item = media,
+                                                            downloaded = downloadedMap[media.id],
+                                                            onPlay = { clicked, mode ->
+                                                                if (clicked.isPlaylist) onOpenPlaylist(clicked)
+                                                                else onPlayItem(clicked, mode, shelf.items.filterNot { it.isPlaylist })
+                                                            },
+                                                            onDownload = onDownloadItem,
+                                                            onAddToPlaylist = onAddToPlaylist,
+                                                            onLongPress = onOpenActions
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
                                     }
-                                }
-                            } else {
-                                items(
-                                    items = shelf.items,
-                                    key = { "${shelf.id}_${it.id}" }
-                                ) { media ->
-                                    if (contentMode == ContentMode.YOUTUBE_MUSIC) {
-                                        MediaCompactRow(
-                                            item = media,
-                                            downloaded = downloadedMap[media.id],
-                                            onPlay = { clicked, mode ->
-                                                if (clicked.isPlaylist) onOpenPlaylist(clicked)
-                                                else onPlayItem(clicked, mode ?: PlaybackMode.AUDIO, shelf.items.filterNot { it.isPlaylist })
-                                            },
-                                            onDownload = onDownloadItem,
-                                            onAddToPlaylist = onAddToPlaylist,
-                                            onLongPress = onOpenActions,
-                                            onSwipeToQueue = onSwipeToQueue
-                                        )
-                                    } else {
-                                        MediaVideoCard(
-                                            item = media,
-                                            downloaded = downloadedMap[media.id],
-                                            onPlay = { clicked, mode ->
-                                                if (clicked.isPlaylist) onOpenPlaylist(clicked)
-                                                else onPlayItem(clicked, mode, shelf.items.filterNot { it.isPlaylist })
-                                            },
-                                            onDownload = onDownloadItem,
-                                            onAddToPlaylist = onAddToPlaylist,
-                                            onLongPress = onOpenActions,
-                                            onSwipeToQueue = onSwipeToQueue
-                                        )
+                                } else {
+                                    items(
+                                        items = shelf.items,
+                                        key = { "${shelf.id}_${it.id}" }
+                                    ) { media ->
+                                        if (animatedMode == ContentMode.YOUTUBE_MUSIC) {
+                                            MediaCompactRow(
+                                                item = media,
+                                                downloaded = downloadedMap[media.id],
+                                                onPlay = { clicked, mode ->
+                                                    if (clicked.isPlaylist) onOpenPlaylist(clicked)
+                                                    else onPlayItem(clicked, mode ?: PlaybackMode.AUDIO, shelf.items.filterNot { it.isPlaylist })
+                                                },
+                                                onDownload = onDownloadItem,
+                                                onAddToPlaylist = onAddToPlaylist,
+                                                onLongPress = onOpenActions,
+                                                onSwipeToQueue = onSwipeToQueue
+                                            )
+                                        } else {
+                                            MediaVideoCard(
+                                                item = media,
+                                                downloaded = downloadedMap[media.id],
+                                                onPlay = { clicked, mode ->
+                                                    if (clicked.isPlaylist) onOpenPlaylist(clicked)
+                                                    else onPlayItem(clicked, mode, shelf.items.filterNot { it.isPlaylist })
+                                                },
+                                                onDownload = onDownloadItem,
+                                                onAddToPlaylist = onAddToPlaylist,
+                                                onLongPress = onOpenActions,
+                                                onSwipeToQueue = onSwipeToQueue
+                                            )
+                                        }
                                     }
                                 }
                             }

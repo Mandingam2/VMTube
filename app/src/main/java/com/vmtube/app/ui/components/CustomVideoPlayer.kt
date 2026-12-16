@@ -11,6 +11,7 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -42,6 +43,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -134,6 +136,7 @@ import com.vmtube.app.core.model.MediaKind
 import com.vmtube.app.core.model.QueueOrigin
 import com.vmtube.app.core.model.SponsorBlockCategory
 import com.vmtube.app.core.model.SponsorBlockSegment
+import com.vmtube.app.core.util.PlayerGestureMath
 import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.player.PlayerUiState
 import kotlinx.coroutines.delay
@@ -145,6 +148,13 @@ private val YouTubeAccentRed = Color(0xFFFF0033)
 private enum class VerticalHudKind {
     BRIGHTNESS,
     VOLUME
+}
+
+private enum class VideoDragMode {
+    NONE,
+    BRIGHTNESS,
+    VOLUME,
+    HORIZONTAL_SKIP
 }
 
 /**
@@ -191,6 +201,7 @@ fun CustomVideoPlayer(
     onRefreshSuggestions: () -> Unit = {},
     onEnterPip: () -> Unit,
     onUndoSponsorSkip: () -> Unit,
+    onHorizontalSwipePreview: (direction: Int, armed: Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -227,6 +238,10 @@ fun CustomVideoPlayer(
     // Zoom status pill toast
     var zoomBannerText by remember { mutableStateOf<String?>(null) }
     var zoomBannerNonce by remember { mutableIntStateOf(0) }
+
+    // Horizontal swipe-to-skip tracking (released past threshold -> Next / Previous)
+    var videoSwipeOffsetX by remember { mutableFloatStateOf(0f) }
+    var videoSwipeArmed by remember { mutableStateOf(false) }
 
     val latestState by rememberUpdatedState(state)
     val latestExoPlayer by rememberUpdatedState(exoPlayer)
@@ -308,12 +323,28 @@ fun CustomVideoPlayer(
     }
     val bufferedFraction = (state.bufferedPositionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
 
-    val canSkipPrevious = state.queue.isNotEmpty() && (state.queueIndex > 0 || state.positionMs > 4000L)
-    val canSkipNext = state.queue.isNotEmpty() && (
-        state.queueIndex < state.queue.lastIndex ||
-            state.repeatMode == Player.REPEAT_MODE_ALL ||
-            (state.shuffleEnabled && state.queue.size > 1)
-        )
+    val nextPreviewIdx = PlayerGestureMath.resolveSwipeNextIndex(
+        queueSize = state.queue.size,
+        currentIndex = state.queueIndex,
+        repeatAll = state.repeatMode == Player.REPEAT_MODE_ALL,
+        repeatOne = state.repeatMode == Player.REPEAT_MODE_ONE,
+        shuffleEnabled = state.shuffleEnabled
+    )
+    val prevPreviewIdx = PlayerGestureMath.resolveSwipePreviousIndex(
+        queueSize = state.queue.size,
+        currentIndex = state.queueIndex,
+        positionMs = state.positionMs
+    )
+    val nextPreviewItem = nextPreviewIdx?.let { state.queue.getOrNull(it) }
+    val prevPreviewItem = prevPreviewIdx?.let { state.queue.getOrNull(it) }
+    val canSkipPrevious = prevPreviewItem != null
+    val canSkipNext = nextPreviewItem != null
+    val latestCanSkipNext by rememberUpdatedState(canSkipNext)
+    val latestCanSkipPrevious by rememberUpdatedState(canSkipPrevious)
+    val latestOnSkipNext by rememberUpdatedState(onSkipNext)
+    val latestOnSkipPrevious by rememberUpdatedState(onSkipPrevious)
+    val latestOnPlayQueueIndex by rememberUpdatedState(onPlayQueueIndex)
+    val latestOnSwipePreview by rememberUpdatedState(onHorizontalSwipePreview)
 
     val cornerRadiusDp = if (isFullscreen) 0.dp else 18.dp
     val cornerRadiusPx = with(density) { cornerRadiusDp.toPx() }
@@ -436,20 +467,33 @@ fun CustomVideoPlayer(
                         }
                     )
                 }
-                // Fullscreen vertical brightness/volume drag & pinch-to-zoom
+                // Fullscreen vertical brightness/volume drag & pinch-to-zoom + horizontal swipe-to-skip
                 .pointerInput(isFullscreen, isScreenLocked) {
-                    if (!isFullscreen || isScreenLocked) return@pointerInput
-                    val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    if (isScreenLocked) return@pointerInput
+                    val audioManager = if (isFullscreen) {
+                        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    } else {
+                        null
+                    }
+                    val minSkipThresholdPx = with(density) { 64.dp.toPx() }
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        if (down.isConsumed) return@awaitEachGesture
                         val startPos = down.position
                         val totalWidth = size.width.toFloat().coerceAtLeast(1f)
                         val totalHeight = size.height.toFloat().coerceAtLeast(1f)
+                        val skipThresholdPx = PlayerGestureMath.computeHorizontalThresholdPx(
+                            containerWidthPx = totalWidth,
+                            thresholdFraction = PlayerGestureMath.DEFAULT_SKIP_THRESHOLD_FRACTION,
+                            minThresholdPx = minSkipThresholdPx
+                        )
+                        val maxSkipDragPx = (totalWidth * 0.42f).coerceAtLeast(skipThresholdPx)
 
-                        // Leave top/bottom edge untouched for Android system bars swipe
-                        val inSystemEdge = startPos.y < edgeExclusionPx || startPos.y > totalHeight - edgeExclusionPx
+                        // Leave top/bottom edge untouched for Android system bars swipe in fullscreen
+                        val inSystemEdge = latestIsFullscreen &&
+                            (startPos.y < edgeExclusionPx || startPos.y > totalHeight - edgeExclusionPx)
 
-                        var dragMode: VerticalHudKind? = null
+                        var dragMode = VideoDragMode.NONE
                         var cumulativeZoom = 1f
                         var zoomToggledThisGesture = false
                         var startBrightness = 0.5f
@@ -457,87 +501,158 @@ fun CustomVideoPlayer(
                         var totalDx = 0f
                         var totalDy = 0f
 
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val activeChanges = event.changes.filter { it.pressed }
-                            if (activeChanges.isEmpty()) break
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val activeChanges = event.changes.filter { it.pressed }
+                                if (activeChanges.isEmpty()) break
 
-                            // 2-finger pinch-to-zoom
-                            if (activeChanges.size >= 2) {
-                                val zoomChange = event.calculateZoom()
-                                if (zoomChange != 1f) {
-                                    cumulativeZoom *= zoomChange
-                                    activeChanges.forEach { it.consume() }
-                                    if (!zoomToggledThisGesture) {
-                                        if (cumulativeZoom > 1.15f && !latestZoomed) {
-                                            isZoomedToFill = true
-                                            zoomToggledThisGesture = true
-                                            zoomBannerText = strings.playerZoomFill
-                                            zoomBannerNonce++
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        } else if (cumulativeZoom < 0.87f && latestZoomed) {
-                                            isZoomedToFill = false
-                                            zoomToggledThisGesture = true
-                                            zoomBannerText = strings.playerZoomFit
-                                            zoomBannerNonce++
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                // 2-finger pinch-to-zoom (fullscreen only)
+                                if (activeChanges.size >= 2) {
+                                    if (latestIsFullscreen) {
+                                        val zoomChange = event.calculateZoom()
+                                        if (zoomChange != 1f) {
+                                            cumulativeZoom *= zoomChange
+                                            activeChanges.forEach { it.consume() }
+                                            if (!zoomToggledThisGesture) {
+                                                if (cumulativeZoom > 1.15f && !latestZoomed) {
+                                                    isZoomedToFill = true
+                                                    zoomToggledThisGesture = true
+                                                    zoomBannerText = strings.playerZoomFill
+                                                    zoomBannerNonce++
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                } else if (cumulativeZoom < 0.87f && latestZoomed) {
+                                                    isZoomedToFill = false
+                                                    zoomToggledThisGesture = true
+                                                    zoomBannerText = strings.playerZoomFit
+                                                    zoomBannerNonce++
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    continue
+                                }
+
+                                if (zoomToggledThisGesture || latestBoost2x) continue
+
+                                val change = activeChanges.first()
+                                if (dragMode == VideoDragMode.NONE && change.isConsumed) break
+                                val delta = change.position - change.previousPosition
+                                totalDx += delta.x
+                                totalDy += delta.y
+
+                                if (dragMode == VideoDragMode.NONE) {
+                                    if (abs(totalDx) > touchSlopPx && abs(totalDx) > abs(totalDy) * 1.25f) {
+                                        dragMode = VideoDragMode.HORIZONTAL_SKIP
+                                    } else if (
+                                        latestIsFullscreen &&
+                                        !inSystemEdge &&
+                                        abs(totalDy) > touchSlopPx &&
+                                        abs(totalDy) > abs(totalDx) * 1.35f
+                                    ) {
+                                        dragMode = if (startPos.x < totalWidth / 2f) {
+                                            VideoDragMode.BRIGHTNESS
+                                        } else {
+                                            VideoDragMode.VOLUME
+                                        }
+                                        if (dragMode == VideoDragMode.BRIGHTNESS) {
+                                            startBrightness = readCurrentBrightness(activity, context)
+                                            activeHudFraction = startBrightness
+                                            activeHudKind = VerticalHudKind.BRIGHTNESS
+                                        } else {
+                                            val maxVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                                ?.coerceAtLeast(1) ?: 15
+                                            val curVol = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                                            startVolumeFrac = (curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+                                            activeHudFraction = startVolumeFrac
+                                            activeHudKind = VerticalHudKind.VOLUME
                                         }
                                     }
                                 }
-                                continue
-                            }
 
-                            if (zoomToggledThisGesture || inSystemEdge || latestBoost2x) continue
-
-                            val change = activeChanges.first()
-                            val delta = change.position - change.previousPosition
-                            totalDx += delta.x
-                            totalDy += delta.y
-
-                            if (dragMode == null) {
-                                if (abs(totalDy) > touchSlopPx && abs(totalDy) > abs(totalDx) * 1.35f) {
-                                    dragMode = if (startPos.x < totalWidth / 2f) {
-                                        VerticalHudKind.BRIGHTNESS
-                                    } else {
-                                        VerticalHudKind.VOLUME
+                                when (dragMode) {
+                                    VideoDragMode.HORIZONTAL_SKIP -> {
+                                        change.consume()
+                                        val rubber = PlayerGestureMath.applyHorizontalRubberBand(
+                                            rawOffsetX = totalDx,
+                                            canSkipNext = latestCanSkipNext,
+                                            canSkipPrevious = latestCanSkipPrevious,
+                                            maxDragPx = maxSkipDragPx
+                                        )
+                                        videoSwipeOffsetX = rubber
+                                        val armedNow = PlayerGestureMath.evaluateHorizontalSkipRelease(
+                                            offsetX = rubber,
+                                            containerWidthPx = totalWidth,
+                                            canSkipNext = latestCanSkipNext,
+                                            canSkipPrevious = latestCanSkipPrevious,
+                                            minThresholdPx = minSkipThresholdPx
+                                        ) != 0
+                                        if (armedNow && !videoSwipeArmed) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        videoSwipeArmed = armedNow
+                                        val previewDir = when {
+                                            abs(rubber) <= touchSlopPx -> 0
+                                            rubber < 0f && latestCanSkipNext -> 1
+                                            rubber > 0f && latestCanSkipPrevious -> -1
+                                            else -> 0
+                                        }
+                                        latestOnSwipePreview(previewDir, armedNow)
                                     }
-                                    if (dragMode == VerticalHudKind.BRIGHTNESS) {
-                                        startBrightness = readCurrentBrightness(activity, context)
-                                        activeHudFraction = startBrightness
-                                    } else {
-                                        val maxVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                                            ?.coerceAtLeast(1) ?: 15
-                                        val curVol = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
-                                        startVolumeFrac = (curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
-                                        activeHudFraction = startVolumeFrac
+
+                                    VideoDragMode.BRIGHTNESS, VideoDragMode.VOLUME -> {
+                                        if (delta.y != 0f) {
+                                            change.consume()
+                                            // Full height drag = 100% range (slightly sensitive for thumb reach: 65% of height)
+                                            val fracDelta = -(totalDy / (totalHeight * 0.65f))
+                                            if (dragMode == VideoDragMode.BRIGHTNESS) {
+                                                val target = (startBrightness + fracDelta).coerceIn(0.02f, 1f)
+                                                activeHudFraction = target
+                                                applyWindowBrightness(activity, target)
+                                            } else if (audioManager != null) {
+                                                val target = (startVolumeFrac + fracDelta).coerceIn(0f, 1f)
+                                                activeHudFraction = target
+                                                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                                val newStep = (target * maxVol).roundToInt().coerceIn(0, maxVol)
+                                                if (newStep != audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) {
+                                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newStep, 0)
+                                                }
+                                            }
+                                        }
                                     }
-                                    activeHudKind = dragMode
+
+                                    VideoDragMode.NONE -> Unit
                                 }
                             }
 
-                            val currentMode = dragMode
-                            if (currentMode != null && delta.y != 0f) {
-                                change.consume()
-                                // Full height drag = 100% range (slightly sensitive for thumb reach: 65% of height)
-                                val fracDelta = -(totalDy / (totalHeight * 0.65f))
-                                if (currentMode == VerticalHudKind.BRIGHTNESS) {
-                                    val target = (startBrightness + fracDelta).coerceIn(0.02f, 1f)
-                                    activeHudFraction = target
-                                    applyWindowBrightness(activity, target)
-                                } else if (audioManager != null) {
-                                    val target = (startVolumeFrac + fracDelta).coerceIn(0f, 1f)
-                                    activeHudFraction = target
-                                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                    val newStep = (target * maxVol).roundToInt().coerceIn(0, maxVol)
-                                    if (newStep != audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)) {
-                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newStep, 0)
+                            if (dragMode == VideoDragMode.HORIZONTAL_SKIP) {
+                                val action = PlayerGestureMath.evaluateHorizontalSkipRelease(
+                                    offsetX = videoSwipeOffsetX,
+                                    containerWidthPx = totalWidth,
+                                    canSkipNext = latestCanSkipNext,
+                                    canSkipPrevious = latestCanSkipPrevious,
+                                    minThresholdPx = minSkipThresholdPx
+                                )
+                                if (action > 0) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    latestOnSkipNext()
+                                } else if (action < 0) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    if (latestState.queueIndex > 0) {
+                                        latestOnPlayQueueIndex(latestState.queueIndex - 1)
+                                    } else {
+                                        latestOnSkipPrevious()
                                     }
                                 }
                             }
-                        }
-
-                        if (dragMode != null) {
-                            hudHideNonce++
+                        } finally {
+                            if (dragMode == VideoDragMode.BRIGHTNESS || dragMode == VideoDragMode.VOLUME) {
+                                hudHideNonce++
+                            }
+                            videoSwipeOffsetX = 0f
+                            videoSwipeArmed = false
+                            latestOnSwipePreview(0, false)
                         }
                     }
                 }
@@ -652,6 +767,66 @@ fun CustomVideoPlayer(
                         contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        // 4b. Horizontal Swipe Track Preview Pill (Fullscreen Video Next / Previous)
+        AnimatedVisibility(
+            visible = isFullscreen && abs(videoSwipeOffsetX) > touchSlopPx,
+            enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.92f),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.92f),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 14.dp)
+        ) {
+            val isNextSwipe = videoSwipeOffsetX < 0f
+            val targetItem = if (isNextSwipe) nextPreviewItem else prevPreviewItem
+            val labelText = when {
+                isNextSwipe && targetItem != null -> targetItem.title.ifBlank { strings.swipeNextHint }
+                !isNextSwipe && targetItem != null -> targetItem.title.ifBlank { strings.swipePreviousHint }
+                isNextSwipe -> strings.swipeNextHint
+                else -> strings.swipePreviousHint
+            }
+            Surface(
+                color = if (videoSwipeArmed) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
+                } else {
+                    Color.Black.copy(alpha = 0.78f)
+                },
+                shape = RoundedCornerShape(50)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (targetItem != null && targetItem.thumbnailUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = targetItem.thumbnailUrl,
+                            contentDescription = targetItem.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                    }
+                    Icon(
+                        imageVector = if (isNextSwipe) Icons.Rounded.SkipNext else Icons.Rounded.SkipPrevious,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = labelText,
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 190.dp)
                     )
                 }
             }

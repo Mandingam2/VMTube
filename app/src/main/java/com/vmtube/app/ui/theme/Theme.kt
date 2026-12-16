@@ -1,6 +1,8 @@
 package com.vmtube.app.ui.theme
 
 import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -8,14 +10,20 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
+import com.vmtube.app.core.model.AppColorTheme
 import com.vmtube.app.core.model.ContentMode
 import com.vmtube.app.core.model.ThemePreference
+
+val LocalThemePalette = staticCompositionLocalOf { paletteFor(AppColorTheme.CRIMSON_PULSE) }
 
 @Composable
 fun VMTubeTheme(
     themePreference: ThemePreference = ThemePreference.SYSTEM,
+    colorTheme: AppColorTheme = AppColorTheme.CRIMSON_PULSE,
     dynamicColor: Boolean = true,
     contentMode: ContentMode = ContentMode.YOUTUBE,
     content: @Composable () -> Unit
@@ -27,54 +35,82 @@ fun VMTubeTheme(
         ThemePreference.LIGHT -> false
     }
 
+    val palette = paletteFor(colorTheme)
     val isMusic = contentMode == ContentMode.YOUTUBE_MUSIC
-    val primaryColor = if (isMusic) MusicMagenta else YouTubeRed
-    val primaryContainerDark = if (isMusic) MusicContainerDark else YouTubeRedContainerDark
-    val primaryContainerLight = if (isMusic) MusicContainerLight else YouTubeRedContainerLight
+    val targetPrimary = when {
+        useDark && isMusic -> palette.primaryMusicDark
+        useDark -> palette.primaryYouTubeDark
+        isMusic -> palette.primaryMusicLight
+        else -> palette.primaryYouTubeLight
+    }
+    val targetOnPrimary = if (useDark) palette.onPrimaryDark else palette.onPrimaryLight
 
-    val colorScheme = if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    val rawScheme = if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val context = LocalContext.current
         val base = if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        base.copy(primary = primaryColor, onPrimary = Color.White)
+        base.copy(primary = targetPrimary, onPrimary = targetOnPrimary)
     } else if (useDark) {
         darkColorScheme(
-            primary = primaryColor,
-            onPrimary = Color.White,
-            primaryContainer = primaryContainerDark,
-            onPrimaryContainer = Color(0xFFFFD9DF),
-            secondary = InfoBlue,
-            onSecondary = Color.White,
-            background = DarkBg,
+            primary = targetPrimary,
+            onPrimary = targetOnPrimary,
+            primaryContainer = palette.primaryContainerDark,
+            onPrimaryContainer = palette.onPrimaryContainerDark,
+            secondary = palette.secondary,
+            onSecondary = palette.onPrimaryDark,
+            background = palette.darkBg,
             onBackground = DarkOnSurface,
-            surface = DarkSurface,
+            surface = palette.darkSurface,
             onSurface = DarkOnSurface,
-            surfaceVariant = DarkSurfaceVariant,
+            surfaceVariant = palette.darkSurfaceVariant,
             onSurfaceVariant = DarkOnSurfaceMuted,
-            surfaceContainer = DarkSurfaceVariant,
-            outline = DarkOutline
+            surfaceContainer = palette.darkSurfaceVariant,
+            outline = palette.darkOutline
         )
     } else {
         lightColorScheme(
-            primary = primaryColor,
-            onPrimary = Color.White,
-            primaryContainer = primaryContainerLight,
-            onPrimaryContainer = Color(0xFF41000D),
-            secondary = InfoBlue,
-            onSecondary = Color.White,
-            background = LightBg,
+            primary = targetPrimary,
+            onPrimary = targetOnPrimary,
+            primaryContainer = palette.primaryContainerLight,
+            onPrimaryContainer = palette.onPrimaryContainerLight,
+            secondary = palette.secondary,
+            onSecondary = palette.onPrimaryLight,
+            background = palette.lightBg,
             onBackground = LightOnSurface,
-            surface = LightSurface,
+            surface = palette.lightSurface,
             onSurface = LightOnSurface,
-            surfaceVariant = LightSurfaceVariant,
+            surfaceVariant = palette.lightSurfaceVariant,
             onSurfaceVariant = LightOnSurfaceMuted,
-            surfaceContainer = LightSurfaceVariant,
-            outline = LightOutline
+            surfaceContainer = palette.lightSurfaceVariant,
+            outline = palette.lightOutline
         )
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        content = content
+    val colorSpec = tween<androidx.compose.ui.graphics.Color>(durationMillis = 260)
+    val animPrimary by animateColorAsState(rawScheme.primary, animationSpec = colorSpec, label = "themePrimary")
+    val animOnPrimary by animateColorAsState(rawScheme.onPrimary, animationSpec = colorSpec, label = "themeOnPrimary")
+    val animPrimaryContainer by animateColorAsState(rawScheme.primaryContainer, animationSpec = colorSpec, label = "themePrimaryContainer")
+    val animOnPrimaryContainer by animateColorAsState(rawScheme.onPrimaryContainer, animationSpec = colorSpec, label = "themeOnPrimaryContainer")
+    val animBackground by animateColorAsState(rawScheme.background, animationSpec = colorSpec, label = "themeBg")
+    val animSurface by animateColorAsState(rawScheme.surface, animationSpec = colorSpec, label = "themeSurface")
+    val animSurfaceVariant by animateColorAsState(rawScheme.surfaceVariant, animationSpec = colorSpec, label = "themeSurfaceVar")
+    val animSurfaceContainer by animateColorAsState(rawScheme.surfaceContainer, animationSpec = colorSpec, label = "themeSurfaceCont")
+
+    val animatedScheme = rawScheme.copy(
+        primary = animPrimary,
+        onPrimary = animOnPrimary,
+        primaryContainer = animPrimaryContainer,
+        onPrimaryContainer = animOnPrimaryContainer,
+        background = animBackground,
+        surface = animSurface,
+        surfaceVariant = animSurfaceVariant,
+        surfaceContainer = animSurfaceContainer
     )
+
+    CompositionLocalProvider(LocalThemePalette provides palette) {
+        MaterialTheme(
+            colorScheme = animatedScheme,
+            typography = Typography,
+            content = content
+        )
+    }
 }

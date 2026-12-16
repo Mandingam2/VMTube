@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.vmtube.app.core.model.AppSettings
 import com.vmtube.app.core.model.AudioFormat
+import com.vmtube.app.core.model.AppColorTheme
 import com.vmtube.app.core.model.ContentMode
 import com.vmtube.app.core.model.DownloadMode
 import com.vmtube.app.core.model.HistorySyncMode
@@ -36,6 +37,7 @@ class SettingsRepository(private val context: Context) {
     private object Keys {
         val LANGUAGE = stringPreferencesKey("language")
         val THEME = stringPreferencesKey("theme")
+        val COLOR_THEME = stringPreferencesKey("color_theme")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val LAST_CONTENT_MODE = stringPreferencesKey("last_content_mode")
 
@@ -101,6 +103,8 @@ class SettingsRepository(private val context: Context) {
             language = prefs[Keys.LANGUAGE] ?: "fr",
             theme = prefs[Keys.THEME]?.let { runCatching { ThemePreference.valueOf(it) }.getOrNull() }
                 ?: ThemePreference.SYSTEM,
+            colorTheme = prefs[Keys.COLOR_THEME]?.let { runCatching { AppColorTheme.valueOf(it) }.getOrNull() }
+                ?: AppColorTheme.CRIMSON_PULSE,
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
             lastContentMode = prefs[Keys.LAST_CONTENT_MODE]?.let {
                 runCatching { ContentMode.valueOf(it) }.getOrNull()
@@ -162,6 +166,13 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setTheme(theme: ThemePreference) {
         context.dataStore.edit { it[Keys.THEME] = theme.name }
+    }
+
+    suspend fun setColorTheme(theme: AppColorTheme) {
+        context.dataStore.edit {
+            it[Keys.COLOR_THEME] = theme.name
+            it[Keys.DYNAMIC_COLOR] = false
+        }
     }
 
     suspend fun setDynamicColor(enabled: Boolean) {

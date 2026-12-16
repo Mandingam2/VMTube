@@ -55,6 +55,16 @@ enum class ThemePreference {
     LIGHT
 }
 
+enum class AppColorTheme {
+    CRIMSON_PULSE,
+    AMETHYST_VIBE,
+    OCEAN_NEON,
+    EMERALD_GROOVE,
+    SUNSET_AMBER,
+    ROSE_VELVET,
+    MIDNIGHT_MONO
+}
+
 enum class DownloadMode {
     VIDEO,
     AUDIO,
@@ -451,6 +461,7 @@ data class GoogleAccountInfo(
 data class AppSettings(
     val language: String = "fr",
     val theme: ThemePreference = ThemePreference.SYSTEM,
+    val colorTheme: AppColorTheme = AppColorTheme.CRIMSON_PULSE,
     val dynamicColor: Boolean = true,
     val lastContentMode: ContentMode = ContentMode.YOUTUBE,
     val downloadTreeUri: String? = null,

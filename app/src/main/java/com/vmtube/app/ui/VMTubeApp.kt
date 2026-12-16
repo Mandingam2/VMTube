@@ -6,11 +6,19 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -20,9 +28,6 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -40,7 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -75,15 +82,18 @@ import com.vmtube.app.core.model.SponsorBlockCategory
 import com.vmtube.app.core.model.ThemePreference
 import com.vmtube.app.core.model.VideoContainer
 import com.vmtube.app.core.util.ParsedInput
+import com.vmtube.app.core.util.PlayerGestureMath
 import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.core.util.YouTubeCookieSanitizer
 import com.vmtube.app.data.network.InnertubeAuthException
 import com.vmtube.app.download.DownloadEnqueueResult
+import com.vmtube.app.ui.components.AnimatedNavigationBar
 import com.vmtube.app.ui.components.DownloadSheet
 import com.vmtube.app.ui.components.FullPlayerSheet
 import com.vmtube.app.ui.components.HistorySyncChoiceDialog
 import com.vmtube.app.ui.components.MediaActionSheet
 import com.vmtube.app.ui.components.MiniPlayerBar
+import com.vmtube.app.ui.components.NavBarTabItem
 import com.vmtube.app.ui.components.PlaylistPickerDialog
 import com.vmtube.app.ui.components.UpdateDialog
 import com.vmtube.app.ui.screens.GoogleLoginScreen
@@ -1010,7 +1020,33 @@ fun VMTubeApp(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var activeTab by remember { mutableIntStateOf(0) } // 0=Home, 1=Search, 2=Library, 3=Settings
-    var playerExpanded by remember { mutableStateOf(false) }
+    val playerExpandProgress = remember { Animatable(0f) }
+    var playerTargetExpanded by remember { mutableStateOf(false) }
+    val playerExpandSpring = remember {
+        spring<Float>(dampingRatio = 0.86f, stiffness = 380f)
+    }
+
+    fun expandPlayer() {
+        playerTargetExpanded = true
+        scope.launch {
+            playerExpandProgress.animateTo(1f, animationSpec = playerExpandSpring)
+        }
+    }
+
+    fun collapsePlayer() {
+        playerTargetExpanded = false
+        scope.launch {
+            playerExpandProgress.animateTo(0f, animationSpec = playerExpandSpring)
+        }
+    }
+
+    LaunchedEffect(playerState.hasActiveSession) {
+        if (!playerState.hasActiveSession) {
+            playerTargetExpanded = false
+            playerExpandProgress.snapTo(0f)
+        }
+    }
+
     var showGoogleLogin by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
     var pendingDownloadSheet by remember { mutableStateOf<PendingDownloadSheet?>(null) }
@@ -1033,7 +1069,7 @@ fun VMTubeApp(
         when (val parsed = UrlParser.parse(raw, contentMode)) {
             is ParsedInput.Video -> {
                 vm.openParsedVideo(parsed)
-                playerExpanded = true
+                expandPlayer()
             }
             is ParsedInput.PlaylistOrMix -> {
                 vm.openPlaylistOrMix(
@@ -1052,7 +1088,7 @@ fun VMTubeApp(
     }
 
     fun showFeedback(message: String) {
-        if (playerExpanded || pendingPlaylistPickerItem != null || pendingDownloadSheet != null || pendingActionItem != null) {
+        if (playerTargetExpanded || playerExpandProgress.value > 0.05f || pendingPlaylistPickerItem != null || pendingDownloadSheet != null || pendingActionItem != null) {
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         } else {
             scope.launch {
@@ -1136,6 +1172,7 @@ fun VMTubeApp(
     CompositionLocalProvider(LocalAppStrings provides strings) {
         VMTubeTheme(
             themePreference = settings.theme,
+            colorTheme = settings.colorTheme,
             dynamicColor = settings.dynamicColor,
             contentMode = contentMode
         ) {
@@ -1183,8 +1220,48 @@ fun VMTubeApp(
                 return@VMTubeTheme
             }
 
-            Box(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val sheetTravelPx = with(LocalDensity.current) { maxHeight.toPx() }.coerceAtLeast(1f)
+                val expandP = playerExpandProgress.value.coerceIn(0f, 1f)
+
+                fun handlePlayerVerticalDragDelta(deltaY: Float) {
+                    val next = (playerExpandProgress.value - (deltaY / sheetTravelPx)).coerceIn(0f, 1f)
+                    scope.launch {
+                        playerExpandProgress.snapTo(next)
+                    }
+                }
+
+                fun handlePlayerVerticalDragEnd(velocityY: Float, startedExpanded: Boolean) {
+                    val shouldExpand = PlayerGestureMath.shouldExpandAfterVerticalDrag(
+                        progress = playerExpandProgress.value,
+                        velocityY = velocityY,
+                        startedExpanded = startedExpanded
+                    )
+                    if (shouldExpand) {
+                        expandPlayer()
+                    } else {
+                        collapsePlayer()
+                    }
+                }
+
+                val navItems = remember(strings) {
+                    listOf(
+                        NavBarTabItem(strings.navHome, Icons.Rounded.Home),
+                        NavBarTabItem(strings.navSearch, Icons.Rounded.Search),
+                        NavBarTabItem(strings.navLibrary, Icons.Rounded.LibraryMusic),
+                        NavBarTabItem(strings.navSettings, Icons.Rounded.Settings)
+                    )
+                }
+
                 Scaffold(
+                    modifier = Modifier.graphicsLayer {
+                        val scale = 1f - (expandP * 0.045f)
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = 1f - (expandP * 0.18f)
+                        shape = RoundedCornerShape((expandP * 20f).dp)
+                        clip = expandP > 0.01f
+                    },
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
                         if (!playlistState.isOpen && !showGoogleLogin && !showLogs) {
@@ -1192,64 +1269,49 @@ fun VMTubeApp(
                                 if (playerState.hasActiveSession) {
                                     MiniPlayerBar(
                                         state = playerState,
-                                        onExpand = { playerExpanded = true },
+                                        onExpand = { expandPlayer() },
                                         onTogglePlayPause = { vm.playerController.togglePlayPause() },
                                         onNext = { vm.playerController.skipNext() },
-                                        onClose = { vm.playerController.stopAndClear() }
+                                        onPrevious = { vm.playerController.skipPrevious() },
+                                        onClose = { vm.playerController.stopAndClear() },
+                                        onVerticalDragDelta = { handlePlayerVerticalDragDelta(it) },
+                                        onVerticalDragEnd = { handlePlayerVerticalDragEnd(it, startedExpanded = false) },
+                                        modifier = Modifier.graphicsLayer {
+                                            alpha = (1f - expandP * 1.8f).coerceIn(0f, 1f)
+                                            translationY = -(expandP * 28f)
+                                        }
                                     )
                                 }
-                                NavigationBar {
-                                    NavigationBarItem(
-                                        selected = activeTab == 0,
-                                        onClick = { activeTab = 0 },
-                                        icon = { Icon(Icons.Rounded.Home, null) },
-                                        label = { Text(strings.navHome) }
-                                    )
-                                    NavigationBarItem(
-                                        selected = activeTab == 1,
-                                        onClick = { activeTab = 1 },
-                                        icon = { Icon(Icons.Rounded.Search, null) },
-                                        label = { Text(strings.navSearch) }
-                                    )
-                                    NavigationBarItem(
-                                        selected = activeTab == 2,
-                                        onClick = { activeTab = 2 },
-                                        icon = { Icon(Icons.Rounded.LibraryMusic, null) },
-                                        label = { Text(strings.navLibrary) }
-                                    )
-                                    NavigationBarItem(
-                                        selected = activeTab == 3,
-                                        onClick = { activeTab = 3 },
-                                        icon = { Icon(Icons.Rounded.Settings, null) },
-                                        label = { Text(strings.navSettings) }
-                                    )
-                                }
+                                AnimatedNavigationBar(
+                                    selectedIndex = activeTab,
+                                    items = navItems,
+                                    onSelect = { activeTab = it }
+                                )
                             }
                         }
                     }
                 ) { innerPadding ->
                     val bottomPad = innerPadding.calculateBottomPadding()
                     Box(modifier = Modifier.fillMaxSize()) {
-                        when {
-                            playlistState.isOpen -> {
-                                PlaylistScreen(
-                                    playlist = playlistState.details,
-                                    isLoading = playlistState.isLoading,
-                                    errorMessage = playlistState.errorMessage,
-                                    downloadedMap = downloadedMap,
-                                    bottomPadding = if (playerState.hasActiveSession) 80.dp else 0.dp,
-                                    onBack = { vm.closePlaylistScreen() },
-                                    onPlayAll = { tracks, shuffle ->
-                                        val list = if (shuffle) tracks.shuffled() else tracks
-                                        list.firstOrNull()?.let { first ->
-                                            vm.playerController.playItem(
-                                                item = first,
-                                                queue = list,
-                                                startIndex = 0
-                                            )
-                                            playerExpanded = true
-                                        }
-                                    },
+                        if (playlistState.isOpen) {
+                            PlaylistScreen(
+                                playlist = playlistState.details,
+                                isLoading = playlistState.isLoading,
+                                errorMessage = playlistState.errorMessage,
+                                downloadedMap = downloadedMap,
+                                bottomPadding = if (playerState.hasActiveSession) 80.dp else 0.dp,
+                                onBack = { vm.closePlaylistScreen() },
+                                onPlayAll = { tracks, shuffle ->
+                                    val list = if (shuffle) tracks.shuffled() else tracks
+                                    list.firstOrNull()?.let { first ->
+                                        vm.playerController.playItem(
+                                            item = first,
+                                            queue = list,
+                                            startIndex = 0
+                                        )
+                                        expandPlayer()
+                                    }
+                                },
                                     onPlayTrack = { track, all ->
                                         vm.playerController.playItem(
                                             item = track,
@@ -1279,9 +1341,28 @@ fun VMTubeApp(
                                     onOpenActions = { pendingActionItem = it },
                                     onSwipeToQueue = { handleEnqueue(it, playNext = true) }
                                 )
-                            }
-                            activeTab == 0 -> {
-                                HomeScreen(
+                        } else {
+                            AnimatedContent(
+                                targetState = activeTab,
+                                transitionSpec = {
+                                    val forward = targetState > initialState
+                                    val enter = slideInHorizontally(
+                                        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+                                    ) { width ->
+                                        if (forward) (width * 0.14f).toInt() else -(width * 0.14f).toInt()
+                                    } + fadeIn(animationSpec = tween(durationMillis = 220))
+                                    val exit = slideOutHorizontally(
+                                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                                    ) { width ->
+                                        if (forward) -(width * 0.10f).toInt() else (width * 0.10f).toInt()
+                                    } + fadeOut(animationSpec = tween(durationMillis = 160))
+                                    enter togetherWith exit
+                                },
+                                label = "mainTabTransition"
+                            ) { tab ->
+                                when (tab) {
+                                    0 -> {
+                                        HomeScreen(
                                     contentMode = contentMode,
                                     shelves = homeState.shelves,
                                     isLoading = homeState.isLoading,
@@ -1319,7 +1400,7 @@ fun VMTubeApp(
                                     onSwipeToQueue = { handleEnqueue(it, playNext = true) }
                                 )
                             }
-                            activeTab == 1 -> {
+                            1 -> {
                                 SearchScreen(
                                     query = searchState.query,
                                     contentMode = contentMode,
@@ -1339,7 +1420,7 @@ fun VMTubeApp(
                                         when (parsed) {
                                             is ParsedInput.Video -> {
                                                 vm.openParsedVideo(parsed)
-                                                playerExpanded = true
+                                                expandPlayer()
                                             }
                                             is ParsedInput.PlaylistOrMix -> {
                                                 vm.openPlaylistOrMix(
@@ -1380,7 +1461,7 @@ fun VMTubeApp(
                                     onSwipeToQueue = { handleEnqueue(it, playNext = true) }
                                 )
                             }
-                            activeTab == 2 -> {
+                            2 -> {
                                 LibraryScreen(
                                     contentMode = contentMode,
                                     downloads = downloads,
@@ -1401,7 +1482,7 @@ fun VMTubeApp(
                                             queue = downloads.map { it.toMediaItem() },
                                             startIndex = downloads.indexOfFirst { it.mediaId == dl.mediaId }.coerceAtLeast(0)
                                         )
-                                        playerExpanded = true
+                                        expandPlayer()
                                     },
                                     onDownloadMissingVersion = { dl, missingMode ->
                                         triggerDownloadRequest(dl.toMediaItem(), modeOverride = missingMode)
@@ -1473,6 +1554,9 @@ fun VMTubeApp(
                                     },
                                     onThemeChange = { theme ->
                                         scope.launch { vm.settingsRepo.setTheme(theme) }
+                                    },
+                                    onColorThemeChange = { theme ->
+                                        scope.launch { vm.settingsRepo.setColorTheme(theme) }
                                     },
                                     onDynamicColorChange = { enabled ->
                                         scope.launch { vm.settingsRepo.setDynamicColor(enabled) }
@@ -1548,87 +1632,114 @@ fun VMTubeApp(
                                     },
                                     onOpenLogs = { showLogs = true }
                                 )
+                                    }
+                                }
                             }
                         }
 
-                        if (playlistState.isOpen && playerState.hasActiveSession && !playerExpanded) {
+                        if (playlistState.isOpen && playerState.hasActiveSession) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(bottom = 8.dp),
-                                contentAlignment = androidx.compose.ui.Alignment.BottomCenter
+                                contentAlignment = Alignment.BottomCenter
                             ) {
                                 MiniPlayerBar(
                                     state = playerState,
-                                    onExpand = { playerExpanded = true },
+                                    onExpand = { expandPlayer() },
                                     onTogglePlayPause = { vm.playerController.togglePlayPause() },
                                     onNext = { vm.playerController.skipNext() },
-                                    onClose = { vm.playerController.stopAndClear() }
+                                    onPrevious = { vm.playerController.skipPrevious() },
+                                    onClose = { vm.playerController.stopAndClear() },
+                                    onVerticalDragDelta = { handlePlayerVerticalDragDelta(it) },
+                                    onVerticalDragEnd = { handlePlayerVerticalDragEnd(it, startedExpanded = false) },
+                                    modifier = Modifier.graphicsLayer {
+                                        alpha = (1f - expandP * 1.8f).coerceIn(0f, 1f)
+                                        translationY = -(expandP * 28f)
+                                    }
                                 )
                             }
                         }
                     }
                 }
 
-                // Expandable Full-Screen Player Overlay
-                AnimatedVisibility(
-                    visible = playerExpanded && playerState.hasActiveSession,
-                    enter = slideInVertically { it },
-                    exit = slideOutVertically { it }
-                ) {
-                    FullPlayerSheet(
-                        state = playerState,
-                        exoPlayer = activeExoPlayer,
-                        isExternalModalOpen = pendingPlaylistPickerItem != null ||
-                            pendingDownloadSheet != null ||
-                            pendingActionItem != null,
-                        onCollapse = { playerExpanded = false },
-                        onSwitchMode = { vm.playerController.switchPlaybackMode(it) },
-                        onTogglePlayPause = { vm.playerController.togglePlayPause() },
-                        onSeekTo = { vm.playerController.seekTo(it) },
-                        onSkipNext = { vm.playerController.skipNext() },
-                        onSkipPrevious = { vm.playerController.skipPrevious() },
-                        onToggleShuffle = { vm.playerController.toggleShuffle() },
-                        onCycleRepeat = { vm.playerController.cycleRepeatMode() },
-                        onSelectVideoQuality = { vm.playerController.selectVideoQuality(it) },
-                        onSelectAudioTrack = { vm.playerController.selectAudioTrack(it) },
-                        onSetSpeed = { vm.playerController.setPlaybackSpeed(it) },
-                        onPlayQueueIndex = { idx -> vm.playerController.playQueueIndex(idx) },
-                        onToggleQueueLock = { vm.playerController.toggleQueueLock() },
-                        onToggleAutoplay = { vm.playerController.toggleAutoplay() },
-                        onMoveQueueItem = { from, to -> vm.playerController.moveQueueItem(from, to) },
-                        onRemoveQueueItem = { idx -> vm.playerController.removeQueueItem(idx) },
-                        onUndoSponsorSkip = { vm.playerController.undoLastSponsorSkip() },
-                        onDownloadClick = { triggerDownloadRequest(it) },
-                        onAddToPlaylistClick = { pendingPlaylistPickerItem = it },
-                        onPlaySuggestion = { target ->
-                            vm.playerController.playItem(target, preferredMode = playerState.playbackMode)
-                        },
-                        onPlayNext = { handleEnqueue(it, playNext = true) },
-                        onAddToQueue = { handleEnqueue(it, playNext = false) },
-                        onMoreActions = { pendingActionItem = it },
-                        onRefreshSuggestions = { vm.playerController.refreshSuggestions() },
-                        onToggleRomaji = { vm.playerController.toggleRomaji() },
-                        onSaveLyricsOffline = { vm.playerController.saveCurrentLyricsOffline() },
-                        onDeleteLyricsOffline = { vm.playerController.deleteCurrentLyricsOffline() },
-                        onRetryLyrics = { vm.playerController.retryLyrics() },
-                        onLoadLyricsCandidates = { vm.playerController.loadLyricsCandidates(it) },
-                        onSelectLyricsCandidate = { vm.playerController.selectLyricsCandidate(it) },
-                        onRateVideo = { rating ->
-                            vm.playerController.setLikeRating(rating) { ok, applied, needsSignIn ->
-                                val msg = when {
-                                    needsSignIn -> strings.signInToRateToast
-                                    !ok -> strings.playlistAddFailedToast
-                                    applied == LikeRating.LIKE -> strings.likedAddedToast
-                                    applied == LikeRating.DISLIKE -> strings.dislikedToast
-                                    else -> strings.likedRemovedToast
-                                }
-                                showFeedback(msg)
-                            }
-                        },
-                        onSelectSubtitle = { vm.playerController.selectSubtitleTrack(it) },
-                        onEnterPip = onEnterPip
+                // Expandable Full-Screen Player Overlay (Deezer-style interactive morph)
+                if (playerState.hasActiveSession && (expandP > 0.001f || playerTargetExpanded)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = expandP * 0.55f))
                     )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                translationY = (1f - expandP) * sheetTravelPx
+                                val s = 0.94f + (expandP * 0.06f)
+                                scaleX = s
+                                scaleY = s
+                                alpha = (expandP * 4f).coerceIn(0f, 1f)
+                                val topCorner = ((1f - expandP) * 24f).dp
+                                shape = RoundedCornerShape(topStart = topCorner, topEnd = topCorner)
+                                clip = expandP < 0.995f
+                            }
+                    ) {
+                        FullPlayerSheet(
+                            state = playerState,
+                            exoPlayer = activeExoPlayer,
+                            isExternalModalOpen = pendingPlaylistPickerItem != null ||
+                                pendingDownloadSheet != null ||
+                                pendingActionItem != null,
+                            onCollapse = { collapsePlayer() },
+                            onVerticalDragDelta = { handlePlayerVerticalDragDelta(it) },
+                            onVerticalDragEnd = { handlePlayerVerticalDragEnd(it, startedExpanded = true) },
+                            onSwitchMode = { vm.playerController.switchPlaybackMode(it) },
+                            onTogglePlayPause = { vm.playerController.togglePlayPause() },
+                            onSeekTo = { vm.playerController.seekTo(it) },
+                            onSkipNext = { vm.playerController.skipNext() },
+                            onSkipPrevious = { vm.playerController.skipPrevious() },
+                            onToggleShuffle = { vm.playerController.toggleShuffle() },
+                            onCycleRepeat = { vm.playerController.cycleRepeatMode() },
+                            onSelectVideoQuality = { vm.playerController.selectVideoQuality(it) },
+                            onSelectAudioTrack = { vm.playerController.selectAudioTrack(it) },
+                            onSetSpeed = { vm.playerController.setPlaybackSpeed(it) },
+                            onPlayQueueIndex = { idx -> vm.playerController.playQueueIndex(idx) },
+                            onToggleQueueLock = { vm.playerController.toggleQueueLock() },
+                            onToggleAutoplay = { vm.playerController.toggleAutoplay() },
+                            onMoveQueueItem = { from, to -> vm.playerController.moveQueueItem(from, to) },
+                            onRemoveQueueItem = { idx -> vm.playerController.removeQueueItem(idx) },
+                            onUndoSponsorSkip = { vm.playerController.undoLastSponsorSkip() },
+                            onDownloadClick = { triggerDownloadRequest(it) },
+                            onAddToPlaylistClick = { pendingPlaylistPickerItem = it },
+                            onPlaySuggestion = { target ->
+                                vm.playerController.playItem(target, preferredMode = playerState.playbackMode)
+                            },
+                            onPlayNext = { handleEnqueue(it, playNext = true) },
+                            onAddToQueue = { handleEnqueue(it, playNext = false) },
+                            onMoreActions = { pendingActionItem = it },
+                            onRefreshSuggestions = { vm.playerController.refreshSuggestions() },
+                            onToggleRomaji = { vm.playerController.toggleRomaji() },
+                            onSaveLyricsOffline = { vm.playerController.saveCurrentLyricsOffline() },
+                            onDeleteLyricsOffline = { vm.playerController.deleteCurrentLyricsOffline() },
+                            onRetryLyrics = { vm.playerController.retryLyrics() },
+                            onLoadLyricsCandidates = { vm.playerController.loadLyricsCandidates(it) },
+                            onSelectLyricsCandidate = { vm.playerController.selectLyricsCandidate(it) },
+                            onRateVideo = { rating ->
+                                vm.playerController.setLikeRating(rating) { ok, applied, needsSignIn ->
+                                    val msg = when {
+                                        needsSignIn -> strings.signInToRateToast
+                                        !ok -> strings.playlistAddFailedToast
+                                        applied == LikeRating.LIKE -> strings.likedAddedToast
+                                        applied == LikeRating.DISLIKE -> strings.dislikedToast
+                                        else -> strings.likedRemovedToast
+                                    }
+                                    showFeedback(msg)
+                                }
+                            },
+                            onSelectSubtitle = { vm.playerController.selectSubtitleTrack(it) },
+                            onEnterPip = onEnterPip
+                        )
+                    }
                 }
 
                 pendingActionItem?.let { actionTarget ->
@@ -1642,7 +1753,7 @@ fun VMTubeApp(
                                     val tracks = vm.resolvePlaylistTracks(target)
                                     tracks.firstOrNull()?.let { first ->
                                         vm.playerController.playItem(first, queue = tracks, startIndex = 0)
-                                        playerExpanded = true
+                                        expandPlayer()
                                     }
                                 }
                             } else {

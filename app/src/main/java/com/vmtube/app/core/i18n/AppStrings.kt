@@ -1,6 +1,7 @@
 package com.vmtube.app.core.i18n
 
 import androidx.compose.runtime.staticCompositionLocalOf
+import com.vmtube.app.core.model.AppColorTheme
 import com.vmtube.app.core.model.SponsorBlockCategory
 
 interface AppStrings {
@@ -252,6 +253,11 @@ interface AppStrings {
     val themeSystem: String
     val themeDark: String
     val themeLight: String
+    val colorThemeLabel: String
+    val colorThemeHint: String
+    val colorThemeName: (AppColorTheme) -> String
+    val swipeNextHint: String
+    val swipePreviousHint: String
     val dynamicColorLabel: String
 
     val settingsEngineSection: String
@@ -600,6 +606,21 @@ object FrStrings : AppStrings {
     override val themeSystem = "Système"
     override val themeDark = "Sombre"
     override val themeLight = "Clair"
+    override val colorThemeLabel = "Thème de couleurs"
+    override val colorThemeHint = "Choisissez une ambiance colorée pour toute l'application."
+    override val colorThemeName: (AppColorTheme) -> String = { theme ->
+        when (theme) {
+            AppColorTheme.CRIMSON_PULSE -> "Crimson Pulse"
+            AppColorTheme.AMETHYST_VIBE -> "Amethyst Vibe"
+            AppColorTheme.OCEAN_NEON -> "Ocean Neon"
+            AppColorTheme.EMERALD_GROOVE -> "Emerald Groove"
+            AppColorTheme.SUNSET_AMBER -> "Sunset Amber"
+            AppColorTheme.ROSE_VELVET -> "Rose Velvet"
+            AppColorTheme.MIDNIGHT_MONO -> "Midnight Mono"
+        }
+    }
+    override val swipeNextHint = "Suivant"
+    override val swipePreviousHint = "Précédent"
     override val dynamicColorLabel = "Couleurs dynamiques Material You"
 
     override val settingsEngineSection = "Moteur & Lecture en streaming"
@@ -968,6 +989,21 @@ object EnStrings : AppStrings {
     override val themeSystem = "System"
     override val themeDark = "Dark"
     override val themeLight = "Light"
+    override val colorThemeLabel = "Color theme"
+    override val colorThemeHint = "Choose a vibrant color atmosphere for the entire app."
+    override val colorThemeName: (AppColorTheme) -> String = { theme ->
+        when (theme) {
+            AppColorTheme.CRIMSON_PULSE -> "Crimson Pulse"
+            AppColorTheme.AMETHYST_VIBE -> "Amethyst Vibe"
+            AppColorTheme.OCEAN_NEON -> "Ocean Neon"
+            AppColorTheme.EMERALD_GROOVE -> "Emerald Groove"
+            AppColorTheme.SUNSET_AMBER -> "Sunset Amber"
+            AppColorTheme.ROSE_VELVET -> "Rose Velvet"
+            AppColorTheme.MIDNIGHT_MONO -> "Midnight Mono"
+        }
+    }
+    override val swipeNextHint = "Next"
+    override val swipePreviousHint = "Previous"
     override val dynamicColorLabel = "Material You dynamic colors"
 
     override val settingsEngineSection = "Engine & Streaming Player"

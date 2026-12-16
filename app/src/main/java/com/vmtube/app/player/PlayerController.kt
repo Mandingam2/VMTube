@@ -116,6 +116,7 @@ data class PlayerUiState(
     val playbackSpeed: Float = 1.0f,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val shuffleEnabled: Boolean = false,
+    val trackTransitionDirection: Int = 1,
     val availableVideoQualities: List<VideoQualityOption> = emptyList(),
     val selectedVideoHeight: Int? = null,
     val availableAudioTracks: List<AudioTrackOption> = emptyList(),
@@ -695,7 +696,8 @@ class PlayerController(
         startIndex: Int = queue.indexOfFirst { it.id == item.id }.coerceAtLeast(0),
         startPositionMs: Long = 0L,
         autoPlay: Boolean = true,
-        queueOrigins: List<QueueOrigin>? = null
+        queueOrigins: List<QueueOrigin>? = null,
+        transitionDirection: Int? = null
     ) {
         val token = playGeneration.incrementAndGet()
         ensureServiceConnected()
@@ -749,6 +751,14 @@ class PlayerController(
         val initialThumb = computeDisplayThumbnail(normalizedItem, resolvedInitialMode)
         val resolvedQueueIndex = startIndex.coerceIn(0, (normalizedQueue.size - 1).coerceAtLeast(0))
         val resolvedOrigins = QueueEditor.normalizeOrigins(normalizedQueue.size, queueOrigins ?: emptyList())
+        val resolvedDirection = transitionDirection ?: run {
+            val prev = _uiState.value
+            when {
+                prev.currentItem == null -> 1
+                resolvedQueueIndex < prev.queueIndex -> -1
+                else -> 1
+            }
+        }
 
         _uiState.update {
             it.copy(
@@ -757,6 +767,7 @@ class PlayerController(
                 queue = normalizedQueue,
                 queueOrigins = resolvedOrigins,
                 queueIndex = resolvedQueueIndex,
+                trackTransitionDirection = resolvedDirection,
                 playbackMode = resolvedInitialMode,
                 isOffline = false,
                 hasLocalVideo = hasLocalVideo,
@@ -1198,7 +1209,8 @@ class PlayerController(
             preferredMode = state.playbackMode,
             queue = state.queue,
             startIndex = index,
-            queueOrigins = state.queueOrigins
+            queueOrigins = state.queueOrigins,
+            transitionDirection = if (index < state.queueIndex) -1 else 1
         )
     }
 
@@ -2467,7 +2479,8 @@ class PlayerController(
             preferredMode = state.playbackMode,
             queue = state.queue,
             startIndex = nextIdx,
-            queueOrigins = state.queueOrigins
+            queueOrigins = state.queueOrigins,
+            transitionDirection = 1
         )
     }
 
@@ -2486,7 +2499,8 @@ class PlayerController(
                 preferredMode = state.playbackMode,
                 queue = state.queue,
                 startIndex = prevIdx,
-                queueOrigins = state.queueOrigins
+                queueOrigins = state.queueOrigins,
+                transitionDirection = -1
             )
         }
     }
@@ -3047,6 +3061,7 @@ class PlayerController(
                 resolvedInfo = preloaded.resolvedInfo,
                 queue = updatedQueue,
                 queueIndex = preloaded.key.targetIndex.coerceIn(0, (updatedQueue.size - 1).coerceAtLeast(0)),
+                trackTransitionDirection = 1,
                 isOffline = preloaded.isOffline,
                 hasLocalVideo = preloaded.hasLocalVideo,
                 hasLocalAudio = preloaded.hasLocalAudio,
