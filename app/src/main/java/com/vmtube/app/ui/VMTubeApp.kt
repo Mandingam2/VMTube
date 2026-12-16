@@ -172,6 +172,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
     val jobs = downloadManager.jobs
     val isDownloadQueuePaused = downloadManager.isQueuePaused
     val playerState = playerController.uiState
+    val activePlayer = playerController.activePlayer
     val engineState = ytDlpEngine.state
     val updateState = appUpdateManager.state
 
@@ -998,6 +999,7 @@ fun VMTubeApp(
     val localHistory by vm.localHistory.collectAsStateWithLifecycle()
     val localPlaylists by vm.localPlaylists.collectAsStateWithLifecycle()
     val playerState by vm.playerState.collectAsStateWithLifecycle()
+    val activeExoPlayer by vm.activePlayer.collectAsStateWithLifecycle()
     val engineState by vm.engineState.collectAsStateWithLifecycle()
     val updateState by vm.updateState.collectAsStateWithLifecycle()
 
@@ -1149,12 +1151,12 @@ fun VMTubeApp(
                             PlayerView(ctx).apply {
                                 useController = false
                                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                player = vm.playerController.exoPlayer
+                                player = activeExoPlayer
                             }
                         },
                         update = { view ->
-                            if (view.player !== vm.playerController.exoPlayer) {
-                                view.player = vm.playerController.exoPlayer
+                            if (view.player !== activeExoPlayer) {
+                                view.player = activeExoPlayer
                             }
                         },
                         modifier = Modifier.fillMaxSize()
@@ -1487,6 +1489,12 @@ fun VMTubeApp(
                                     onPreviewAudioQualityChange = { q ->
                                         scope.launch { vm.settingsRepo.setPreviewAudioQuality(q) }
                                     },
+                                    onPreloadNextSecondsChange = { sec ->
+                                        scope.launch { vm.settingsRepo.setPreloadNextSeconds(sec) }
+                                    },
+                                    onCrossfadeSecondsChange = { sec ->
+                                        scope.launch { vm.settingsRepo.setCrossfadeSeconds(sec) }
+                                    },
                                     onSponsorBlockEnabledChange = { en ->
                                         scope.launch { vm.settingsRepo.setSponsorBlockEnabled(en) }
                                     },
@@ -1570,7 +1578,7 @@ fun VMTubeApp(
                 ) {
                     FullPlayerSheet(
                         state = playerState,
-                        exoPlayer = vm.playerController.exoPlayer,
+                        exoPlayer = activeExoPlayer,
                         isExternalModalOpen = pendingPlaylistPickerItem != null ||
                             pendingDownloadSheet != null ||
                             pendingActionItem != null,

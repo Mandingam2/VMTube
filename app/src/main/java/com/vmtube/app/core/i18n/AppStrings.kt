@@ -263,6 +263,14 @@ interface AppStrings {
     val qualityBest: String
     val qualityMedium: String
     val qualityLow: String
+    val preloadNextLabel: String
+    val preloadNextOff: String
+    val preloadNextMinute: String
+    val preloadNextHint: (Int, Int) -> String
+    val crossfadeLabel: String
+    val crossfadeOff: String
+    val crossfadeSecondsValue: (Int) -> String
+    val crossfadeHint: String
 
     val settingsSponsorBlockSection: String
     val sponsorBlockEnableLabel: String
@@ -603,6 +611,25 @@ object FrStrings : AppStrings {
     override val qualityBest = "Meilleure disponible"
     override val qualityMedium = "Moyenne"
     override val qualityLow = "Économie de données"
+    override val preloadNextLabel = "Préchargement du média suivant"
+    override val preloadNextOff = "Désactivé"
+    override val preloadNextMinute = "1 min"
+    override val preloadNextHint: (Int, Int) -> String = { preload, crossfade ->
+        when {
+            preload <= 0 && crossfade <= 0 ->
+                "Désactivé — le titre suivant charge à la fin de la lecture."
+            preload <= 0 && crossfade > 0 ->
+                "Préparation automatique juste avant le fondu (${crossfade}s)."
+            preload > 0 && crossfade <= 0 ->
+                "Précharge automatiquement la vidéo ou musique suivante ${if (preload == 60) "1 min" else "${preload}s"} avant la fin."
+            else ->
+                "Précharge ${if (preload == 60) "1 min" else "${preload}s"} avant la fin en vidéo, et ${preload + crossfade}s avant la fin en audio (${preload}s + ${crossfade}s de fondu)."
+        }
+    }
+    override val crossfadeLabel = "Transition fluide (fondu audio)"
+    override val crossfadeOff = "Désactivé"
+    override val crossfadeSecondsValue: (Int) -> String = { s -> "${s}s" }
+    override val crossfadeHint = "Baisse progressivement le morceau en cours et augmente le suivant sur les dernières secondes (mode Audio / Musique)."
 
     override val settingsSponsorBlockSection = "SponsorBlock"
     override val sponsorBlockEnableLabel = "Activer SponsorBlock (lecteur & téléchargements)"
@@ -952,6 +979,25 @@ object EnStrings : AppStrings {
     override val qualityBest = "Best available"
     override val qualityMedium = "Medium"
     override val qualityLow = "Data saver"
+    override val preloadNextLabel = "Preload next video / track"
+    override val preloadNextOff = "Off"
+    override val preloadNextMinute = "1 min"
+    override val preloadNextHint: (Int, Int) -> String = { preload, crossfade ->
+        when {
+            preload <= 0 && crossfade <= 0 ->
+                "Off — the next item loads once playback finishes."
+            preload <= 0 && crossfade > 0 ->
+                "Automatically prepares just before the ${crossfade}s crossfade."
+            preload > 0 && crossfade <= 0 ->
+                "Automatically preloads the next video or track ${if (preload == 60) "1 min" else "${preload}s"} before the end."
+            else ->
+                "Preloads ${if (preload == 60) "1 min" else "${preload}s"} before end in video mode, and ${preload + crossfade}s before end in audio mode (${preload}s + ${crossfade}s crossfade)."
+        }
+    }
+    override val crossfadeLabel = "Smooth transition (Crossfade)"
+    override val crossfadeOff = "Off"
+    override val crossfadeSecondsValue: (Int) -> String = { s -> "${s}s" }
+    override val crossfadeHint = "Gradually fades out the current track while fading in the next one over the final seconds (Audio / Music mode)."
 
     override val settingsSponsorBlockSection = "SponsorBlock"
     override val sponsorBlockEnableLabel = "Enable SponsorBlock (player & downloads)"

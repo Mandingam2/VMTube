@@ -29,47 +29,35 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var forwardingPlayer: SessionForwardingPlayer? = null
     private var playerController: PlayerController? = null
+    private var attachedDeck: Player? = null
     private var exoMetadataGuardListener: Player.Listener? = null
+    private var sessionActivityIntent: PendingIntent? = null
 
     override fun onCreate() {
         super.onCreate()
         val controller = VMTubeApplication.from(this).playerController
         playerController = controller
-        val sessionPlayer = SessionForwardingPlayer(controller).also { forwardingPlayer = it }
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
-        val pendingIntent = PendingIntent.getActivity(
+        sessionActivityIntent = PendingIntent.getActivity(
             this,
             0,
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        mediaSession = MediaSession.Builder(this, sessionPlayer)
-            .setSessionActivity(pendingIntent)
-            .build()
 
-        val guardListener = object : Player.Listener {
-            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
-                val rich = controller.currentMediaMetadata.value
-                if (rich != MediaMetadata.EMPTY) {
-                    sessionPlayer.notifyMetadataChanged(rich)
-                }
-            }
-
-            override fun onMediaItemTransition(mediaItem: Media3Item?, reason: Int) {
-                val rich = controller.currentMediaMetadata.value
-                if (rich != MediaMetadata.EMPTY) {
-                    sessionPlayer.notifyMetadataChanged(rich)
-                }
-            }
-        }.also { exoMetadataGuardListener = it }
-        controller.exoPlayer.addListener(guardListener)
+        attachActiveDeck(controller, controller.activePlayer.value)
 
         serviceScope.launch {
+            controller.activePlayer.collect { deck ->
+                attachActiveDeck(controller, deck)
+            }
+        }
+        serviceScope.launch {
             controller.currentMediaMetadata.collect { metadata ->
-                sessionPlayer.notifyMetadataChanged(metadata)
+                forwardingPlayer?.notifyMetadataChanged(metadata)
             }
         }
         serviceScope.launch {
@@ -83,9 +71,50 @@ class PlaybackService : MediaSessionService() {
                 }
                 .distinctUntilChanged()
                 .collect {
-                    sessionPlayer.notifyAvailableCommandsChanged()
+                    forwardingPlayer?.notifyAvailableCommandsChanged()
                 }
         }
+    }
+
+    private fun attachActiveDeck(controller: PlayerController, deck: Player) {
+        if (attachedDeck === deck && mediaSession != null) return
+        exoMetadataGuardListener?.let { listener ->
+            attachedDeck?.removeListener(listener)
+        }
+        val newSessionPlayer = SessionForwardingPlayer(controller, deck)
+        val guardListener = object : Player.Listener {
+            override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                val rich = controller.currentMediaMetadata.value
+                if (rich != MediaMetadata.EMPTY) {
+                    newSessionPlayer.notifyMetadataChanged(rich)
+                }
+            }
+
+            override fun onMediaItemTransition(mediaItem: Media3Item?, reason: Int) {
+                val rich = controller.currentMediaMetadata.value
+                if (rich != MediaMetadata.EMPTY) {
+                    newSessionPlayer.notifyMetadataChanged(rich)
+                }
+            }
+        }.also { exoMetadataGuardListener = it }
+        deck.addListener(guardListener)
+        attachedDeck = deck
+        forwardingPlayer = newSessionPlayer
+
+        val existingSession = mediaSession
+        if (existingSession == null) {
+            mediaSession = MediaSession.Builder(this, newSessionPlayer)
+                .apply { sessionActivityIntent?.let { setSessionActivity(it) } }
+                .build()
+        } else {
+            existingSession.setPlayer(newSessionPlayer)
+        }
+
+        val rich = controller.currentMediaMetadata.value
+        if (rich != MediaMetadata.EMPTY) {
+            newSessionPlayer.notifyMetadataChanged(rich)
+        }
+        newSessionPlayer.notifyAvailableCommandsChanged()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -99,8 +128,9 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         exoMetadataGuardListener?.let { listener ->
-            playerController?.exoPlayer?.removeListener(listener)
+            attachedDeck?.removeListener(listener)
         }
+        attachedDeck = null
         exoMetadataGuardListener = null
         playerController = null
         forwardingPlayer = null
@@ -113,8 +143,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     private class SessionForwardingPlayer(
-        private val controller: PlayerController
-    ) : ForwardingPlayer(controller.exoPlayer) {
+        private val controller: PlayerController,
+        delegate: Player
+    ) : ForwardingPlayer(delegate) {
         private val listeners = CopyOnWriteArraySet<Player.Listener>()
 
         private fun effectiveMetadata(fallback: MediaMetadata = super.getMediaMetadata()): MediaMetadata {
@@ -130,6 +161,30 @@ class PlaybackService : MediaSessionService() {
         override fun removeListener(listener: Player.Listener) {
             listeners.remove(listener)
             super.removeListener(listener)
+        }
+
+        override fun play() {
+            controller.play()
+        }
+
+        override fun pause() {
+            controller.pause()
+        }
+
+        override fun setPlayWhenReady(playWhenReady: Boolean) {
+            controller.setPlayWhenReady(playWhenReady)
+        }
+
+        override fun seekTo(positionMs: Long) {
+            controller.seekTo(positionMs)
+        }
+
+        override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+            controller.seekTo(positionMs)
+        }
+
+        override fun stop() {
+            controller.stopPlayback()
         }
 
         override fun getMediaMetadata(): MediaMetadata = effectiveMetadata(super.getMediaMetadata())

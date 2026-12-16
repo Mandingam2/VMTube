@@ -36,10 +36,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -102,6 +104,8 @@ fun SettingsScreen(
     onConcurrentFragmentsChange: (Int) -> Unit,
     onPreviewVideoQualityChange: (String) -> Unit,
     onPreviewAudioQualityChange: (String) -> Unit,
+    onPreloadNextSecondsChange: (Int) -> Unit,
+    onCrossfadeSecondsChange: (Int) -> Unit,
     onSponsorBlockEnabledChange: (Boolean) -> Unit,
     onSponsorBlockAccurateCutChange: (Boolean) -> Unit,
     onToggleSponsorCategory: (SponsorBlockCategory) -> Unit,
@@ -571,6 +575,71 @@ fun SettingsScreen(
                             )
                         }
                     }
+
+                    HorizontalDivider()
+
+                    Text(strings.preloadNextLabel, style = MaterialTheme.typography.bodySmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AppSettings.PRELOAD_NEXT_OPTIONS.forEach { sec ->
+                            val lbl = when (sec) {
+                                0 -> strings.preloadNextOff
+                                60 -> strings.preloadNextMinute
+                                else -> "${sec}s"
+                            }
+                            FilterChip(
+                                selected = settings.preloadNextSeconds == sec,
+                                onClick = { onPreloadNextSecondsChange(sec) },
+                                label = { Text(lbl) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = strings.preloadNextHint(settings.preloadNextSeconds, settings.crossfadeSeconds),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(strings.crossfadeLabel, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = if (settings.crossfadeSeconds <= 0) {
+                                strings.crossfadeOff
+                            } else {
+                                strings.crossfadeSecondsValue(settings.crossfadeSeconds)
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Slider(
+                        value = settings.crossfadeSeconds.toFloat(),
+                        onValueChange = { onCrossfadeSecondsChange(it.roundToInt()) },
+                        valueRange = 0f..15f,
+                        steps = 14,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        listOf("0s", "5s", "10s", "15s").forEach { tick ->
+                            Text(
+                                text = tick,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Text(
+                        text = strings.crossfadeHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

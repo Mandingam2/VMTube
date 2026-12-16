@@ -229,6 +229,7 @@ fun CustomVideoPlayer(
     var zoomBannerNonce by remember { mutableIntStateOf(0) }
 
     val latestState by rememberUpdatedState(state)
+    val latestExoPlayer by rememberUpdatedState(exoPlayer)
     val latestControlsVisible by rememberUpdatedState(controlsVisible)
     val latestLocked by rememberUpdatedState(isScreenLocked)
     val latestIsFullscreen by rememberUpdatedState(isFullscreen)
@@ -239,7 +240,7 @@ fun CustomVideoPlayer(
     DisposableEffect(Unit) {
         onDispose {
             if (isBoost2xActive) {
-                exoPlayer.setPlaybackSpeed(latestState.playbackSpeed)
+                latestExoPlayer.setPlaybackSpeed(latestState.playbackSpeed)
             }
         }
     }
@@ -377,14 +378,14 @@ fun CustomVideoPlayer(
                             } finally {
                                 if (isBoost2xActive) {
                                     isBoost2xActive = false
-                                    exoPlayer.setPlaybackSpeed(latestState.playbackSpeed)
+                                    latestExoPlayer.setPlaybackSpeed(latestState.playbackSpeed)
                                 }
                             }
                         },
                         onLongPress = {
                             if (!latestLocked && latestState.isPlaying && !latestState.isLoadingStream) {
                                 isBoost2xActive = true
-                                exoPlayer.setPlaybackSpeed(2.0f)
+                                latestExoPlayer.setPlaybackSpeed(2.0f)
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             }
                         },

@@ -18,6 +18,7 @@ import com.vmtube.app.core.model.SavedPlaybackSession
 import com.vmtube.app.core.model.SponsorBlockCategory
 import com.vmtube.app.core.model.ThemePreference
 import com.vmtube.app.core.model.VideoContainer
+import com.vmtube.app.core.util.PlaybackTransitionEngine
 import com.vmtube.app.core.util.YouTubeCookieSanitizer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -58,6 +59,8 @@ class SettingsRepository(private val context: Context) {
         val CONCURRENT_FRAGMENTS = intPreferencesKey("concurrent_fragments")
         val PREVIEW_VIDEO_QUALITY = stringPreferencesKey("preview_video_quality")
         val PREVIEW_AUDIO_QUALITY = stringPreferencesKey("preview_audio_quality")
+        val PRELOAD_NEXT_SECONDS = intPreferencesKey("preload_next_seconds")
+        val CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
 
         val SPONSORBLOCK_ENABLED = booleanPreferencesKey("sponsorblock_enabled")
         val SPONSORBLOCK_CATEGORIES = stringPreferencesKey("sponsorblock_categories")
@@ -121,6 +124,12 @@ class SettingsRepository(private val context: Context) {
             concurrentFragments = (prefs[Keys.CONCURRENT_FRAGMENTS] ?: 4).coerceIn(1, 16),
             previewVideoQuality = prefs[Keys.PREVIEW_VIDEO_QUALITY] ?: "best",
             previewAudioQuality = prefs[Keys.PREVIEW_AUDIO_QUALITY] ?: "best",
+            preloadNextSeconds = PlaybackTransitionEngine.normalizePreloadSeconds(
+                prefs[Keys.PRELOAD_NEXT_SECONDS] ?: AppSettings.DEFAULT_PRELOAD_SECONDS
+            ),
+            crossfadeSeconds = PlaybackTransitionEngine.normalizeCrossfadeSeconds(
+                prefs[Keys.CROSSFADE_SECONDS] ?: AppSettings.DEFAULT_CROSSFADE_SECONDS
+            ),
             sponsorBlockEnabled = prefs[Keys.SPONSORBLOCK_ENABLED] ?: false,
             sponsorBlockCategories = categories,
             sponsorBlockAccurateCut = prefs[Keys.SPONSORBLOCK_ACCURATE_CUT] ?: false,
@@ -224,6 +233,16 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setPreviewAudioQuality(value: String) {
         context.dataStore.edit { it[Keys.PREVIEW_AUDIO_QUALITY] = value }
+    }
+
+    suspend fun setPreloadNextSeconds(seconds: Int) {
+        val normalized = PlaybackTransitionEngine.normalizePreloadSeconds(seconds)
+        context.dataStore.edit { it[Keys.PRELOAD_NEXT_SECONDS] = normalized }
+    }
+
+    suspend fun setCrossfadeSeconds(seconds: Int) {
+        val normalized = PlaybackTransitionEngine.normalizeCrossfadeSeconds(seconds)
+        context.dataStore.edit { it[Keys.CROSSFADE_SECONDS] = normalized }
     }
 
     suspend fun setSponsorBlockEnabled(enabled: Boolean) {

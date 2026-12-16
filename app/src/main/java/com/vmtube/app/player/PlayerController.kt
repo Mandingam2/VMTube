@@ -2,11 +2,17 @@
 
 package com.vmtube.app.player
 
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
@@ -25,6 +31,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.vmtube.app.core.log.AppLogger
+import com.vmtube.app.core.model.AppSettings
 import com.vmtube.app.core.model.AudioStreamOption
 import com.vmtube.app.core.model.AudioTrackOption
 import com.vmtube.app.core.model.ContentMode
@@ -47,6 +54,7 @@ import com.vmtube.app.core.model.VideoQualityOption
 import com.vmtube.app.core.model.VideoStreamOption
 import com.vmtube.app.core.storage.StorageManager
 import com.vmtube.app.core.util.CounterpartMatcher
+import com.vmtube.app.core.util.PlaybackTransitionEngine
 import com.vmtube.app.core.util.QueueEditor
 import com.vmtube.app.core.util.SubtitleParser
 import com.vmtube.app.data.db.VmTubeDatabase
@@ -146,22 +154,132 @@ class PlayerController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    val exoPlayer: ExoPlayer = ExoPlayer.Builder(context)
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                .build(),
-            true
-        )
-        .setHandleAudioBecomingNoisy(true)
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val androidAudioAttributes = android.media.AudioAttributes.Builder()
+        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
         .build()
+    private val mediaAudioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .build()
+
+    private fun createDeck(): ExoPlayer = ExoPlayer.Builder(context)
+        .setAudioAttributes(mediaAudioAttributes, false)
+        .setHandleAudioBecomingNoisy(false)
+        .build()
+
+    private val deckA: ExoPlayer = createDeck()
+    private val deckB: ExoPlayer = createDeck()
+
+    private var activeDeck: ExoPlayer = deckA
+    private var standbyDeck: ExoPlayer = deckB
+    private var outgoingFadingDeck: ExoPlayer? = null
+
+    private val _activePlayer = MutableStateFlow(deckA)
+    val activePlayer: StateFlow<ExoPlayer> = _activePlayer.asStateFlow()
+    val exoPlayer: ExoPlayer get() = activeDeck
 
     private val _uiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
     private val _currentMediaMetadata = MutableStateFlow(MediaMetadata.EMPTY)
     val currentMediaMetadata: StateFlow<MediaMetadata> = _currentMediaMetadata.asStateFlow()
+
+    private var hasAudioFocus = false
+    private var resumeOnFocusGain = false
+    private var duckVolumeMultiplier = 1.0f
+    private var currentFadeOutGain = 0f
+    private var currentFadeInGain = 1f
+    private var noisyReceiverRegistered = false
+
+    @Volatile
+    private var preloadNextSeconds: Int = AppSettings.DEFAULT_PRELOAD_SECONDS
+    @Volatile
+    private var crossfadeSeconds: Int = AppSettings.DEFAULT_CROSSFADE_SECONDS
+
+    private data class PreloadKey(
+        val sourcePlayToken: Long,
+        val targetIndex: Int,
+        val targetItemId: String,
+        val playbackMode: PlaybackMode
+    )
+
+    private data class PreloadedTrack(
+        val key: PreloadKey,
+        val targetItem: MediaItem,
+        val isOffline: Boolean,
+        val hasLocalVideo: Boolean,
+        val hasLocalAudio: Boolean,
+        val resolvedInfo: ResolvedMediaInfo?,
+        val qualities: List<VideoQualityOption>,
+        val selectedVideoHeight: Int?,
+        val selectedAudioLanguage: String?,
+        val displayThumbnailUrl: String,
+        val deck: ExoPlayer,
+        val isPrepared: Boolean,
+        val isReady: Boolean
+    )
+
+    private data class PreparedOnlineMedia(
+        val info: ResolvedMediaInfo,
+        val updatedItem: MediaItem,
+        val targetId: String,
+        val mediaSource: MediaSource,
+        val metadata: MediaMetadata,
+        val displayThumbnailUrl: String,
+        val useFastHls: Boolean,
+        val qualities: List<VideoQualityOption>,
+        val activeHeight: Int?,
+        val selectedAudioLanguage: String?
+    )
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                scope.launch(Dispatchers.Main.immediate) {
+                    pause()
+                }
+            }
+        }
+    }
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        scope.launch(Dispatchers.Main.immediate) {
+            when (focusChange) {
+                AudioManager.AUDIOFOCUS_LOSS -> {
+                    hasAudioFocus = false
+                    resumeOnFocusGain = false
+                    pauseInternal(abandonFocus = false)
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    resumeOnFocusGain = activeDeck.playWhenReady || _uiState.value.isPlaying
+                    pauseInternal(abandonFocus = false)
+                }
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    duckVolumeMultiplier = 0.25f
+                    applyDeckVolumes()
+                }
+                AudioManager.AUDIOFOCUS_GAIN -> {
+                    hasAudioFocus = true
+                    duckVolumeMultiplier = 1.0f
+                    applyDeckVolumes()
+                    if (resumeOnFocusGain) {
+                        resumeOnFocusGain = false
+                        playInternal()
+                    }
+                }
+            }
+        }
+    }
+
+    private val audioFocusRequest: AudioFocusRequest by lazy {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(androidAudioAttributes)
+            .setWillPauseWhenDucked(false)
+            .setOnAudioFocusChangeListener(audioFocusListener)
+            .build()
+    }
 
     private var mediaControllerFutureStarted = false
     private var mediaControllerFuture: ListenableFuture<MediaController>? = null
@@ -172,6 +290,8 @@ class PlayerController(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean = size > 20
     }
     private var loadJob: Job? = null
+    private var preloadJob: Job? = null
+    private var crossfadeJob: Job? = null
     private var sponsorJob: Job? = null
     private var counterpartJob: Job? = null
     private var lyricsJob: Job? = null
@@ -180,6 +300,11 @@ class PlayerController(
     private var subtitleJob: Job? = null
     private var watchHistorySyncJob: Job? = null
     private var suggestionsJob: Job? = null
+    private var preloadingKey: PreloadKey? = null
+    private var preloadedTrack: PreloadedTrack? = null
+    private var failedPreloadKey: PreloadKey? = null
+    private var pendingShuffleNextIndex: Int? = null
+
     @Volatile
     private var activeSubtitleCues: List<SubtitleCue> = emptyList()
     private val skippedSegmentIds = hashSetOf<String>()
@@ -193,8 +318,72 @@ class PlayerController(
     private var restoredInitialSession = false
 
     init {
-        exoPlayer.addListener(object : Player.Listener {
+        attachDeckListener(deckA)
+        attachDeckListener(deckB)
+
+        // Ticker for progress bar, live subtitles, SponsorBlock skip & preloading / crossfade
+        scope.launch {
+            while (isActive) {
+                val state = _uiState.value
+                val item = state.currentItem
+                if (item != null) {
+                    val deck = activeDeck
+                    val pos = deck.currentPosition.coerceAtLeast(0L)
+                    val bufPos = deck.bufferedPosition.coerceAtLeast(0L)
+                    val dur = deck.duration.takeIf { it > 0 && it != C.TIME_UNSET }
+                        ?: state.durationMs
+                    val effectivePos = if (state.isLoadingStream && pos == 0L && state.positionMs > 0L) {
+                        state.positionMs
+                    } else {
+                        pos
+                    }
+                    val subText = SubtitleParser.findActiveCueText(activeSubtitleCues, effectivePos)
+                    _uiState.update {
+                        it.copy(
+                            positionMs = effectivePos,
+                            bufferedPositionMs = bufPos,
+                            durationMs = dur,
+                            currentSubtitleText = subText
+                        )
+                    }
+                    checkSponsorBlockAutoSkip(effectivePos)
+                    val nowMs = System.currentTimeMillis()
+                    if (state.isPlaying && !state.isLoadingStream && nowMs - lastSessionSavedMs >= 5000L) {
+                        lastSessionSavedMs = nowMs
+                        persistCurrentSessionNow(positionOverrideMs = effectivePos)
+                    }
+                    val latestState = _uiState.value
+                    if (latestState.isPlaying && !latestState.isLoadingStream && !item.isPlaylist) {
+                        evaluatePreloadAndCrossfade(latestState, effectivePos, dur)
+                    }
+                }
+                delay(if (_uiState.value.isPlaying) 80L else 350L)
+            }
+        }
+
+        scope.launch {
+            settingsRepository.settingsFlow
+                .map { Triple(it.autoplayEnabled, it.preloadNextSeconds, it.crossfadeSeconds) }
+                .distinctUntilChanged()
+                .collect { (autoplay, preloadSec, crossSec) ->
+                    val prevPreload = preloadNextSeconds
+                    val prevCrossfade = crossfadeSeconds
+                    preloadNextSeconds = PlaybackTransitionEngine.normalizePreloadSeconds(preloadSec)
+                    crossfadeSeconds = PlaybackTransitionEngine.normalizeCrossfadeSeconds(crossSec)
+                    _uiState.update { it.copy(autoplayEnabled = autoplay) }
+                    if (preloadNextSeconds == 0 && crossfadeSeconds == 0) {
+                        clearPreload(stopStandbyDeck = true)
+                    } else if (prevPreload != preloadNextSeconds || prevCrossfade != crossfadeSeconds) {
+                        invalidatePreloadIfUpcomingChanged()
+                    }
+                }
+        }
+    }
+
+    private fun attachDeckListener(deck: ExoPlayer) {
+        deck.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (deck !== activeDeck) return
                 if (isPlaying) {
                     streamRetryCount = 0
                 } else {
@@ -209,7 +398,13 @@ class PlayerController(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                val dur = exoPlayer.duration.takeIf { it > 0 && it != C.TIME_UNSET }
+                if (deck !== activeDeck) {
+                    if (playbackState == Player.STATE_READY && preloadedTrack?.deck === deck) {
+                        preloadedTrack = preloadedTrack?.copy(isReady = true)
+                    }
+                    return
+                }
+                val dur = deck.duration.takeIf { it > 0 && it != C.TIME_UNSET }
                     ?: _uiState.value.durationMs
                 _uiState.update {
                     it.copy(
@@ -226,13 +421,26 @@ class PlayerController(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (deck !== activeDeck) {
+                    if (preloadedTrack?.deck === deck) {
+                        val failedKey = preloadedTrack?.key
+                        logger.warn("PlayerController", "Preloaded standby deck failed; clearing preload", error)
+                        clearPreload(stopStandbyDeck = true)
+                        failedPreloadKey = failedKey
+                    } else if (outgoingFadingDeck === deck) {
+                        logger.warn("PlayerController", "Outgoing fading deck error; completing fade", error)
+                        finishOutgoingFadeImmediately()
+                    }
+                    return
+                }
+
                 val state = _uiState.value
                 val item = state.currentItem
                 if (!state.isOffline && item != null && streamRetryCount < 2) {
                     streamRetryCount += 1
                     val attempt = streamRetryCount
-                    val resumePos = exoPlayer.currentPosition.coerceAtLeast(state.positionMs)
-                    val shouldPlay = exoPlayer.playWhenReady || state.isPlaying
+                    val resumePos = deck.currentPosition.coerceAtLeast(state.positionMs)
+                    val shouldPlay = deck.playWhenReady || state.isPlaying
                     logger.warn(
                         "PlayerController",
                         "ExoPlayer playback error (attempt $attempt/2), retrying stream extraction for ${item.id}",
@@ -281,49 +489,55 @@ class PlayerController(
                 }
             }
         })
+    }
 
-        // Ticker for progress bar, live subtitles & SponsorBlock skip
-        scope.launch {
-            while (isActive) {
-                val state = _uiState.value
-                val item = state.currentItem
-                if (item != null) {
-                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    val bufPos = exoPlayer.bufferedPosition.coerceAtLeast(0L)
-                    val dur = exoPlayer.duration.takeIf { it > 0 && it != C.TIME_UNSET }
-                        ?: state.durationMs
-                    val effectivePos = if (state.isLoadingStream && pos == 0L && state.positionMs > 0L) {
-                        state.positionMs
-                    } else {
-                        pos
-                    }
-                    val subText = SubtitleParser.findActiveCueText(activeSubtitleCues, effectivePos)
-                    _uiState.update {
-                        it.copy(
-                            positionMs = effectivePos,
-                            bufferedPositionMs = bufPos,
-                            durationMs = dur,
-                            currentSubtitleText = subText
-                        )
-                    }
-                    checkSponsorBlockAutoSkip(effectivePos)
-                    val nowMs = System.currentTimeMillis()
-                    if (state.isPlaying && !state.isLoadingStream && nowMs - lastSessionSavedMs >= 5000L) {
-                        lastSessionSavedMs = nowMs
-                        persistCurrentSessionNow(positionOverrideMs = effectivePos)
-                    }
-                }
-                delay(if (state.isPlaying) 80L else 350L)
+    private fun requestAudioFocusIfNeeded(): Boolean {
+        if (hasAudioFocus) return true
+        val res = runCatching { audioManager.requestAudioFocus(audioFocusRequest) }
+            .getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        return when (res) {
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> {
+                hasAudioFocus = true
+                true
             }
+            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                resumeOnFocusGain = true
+                false
+            }
+            else -> false
         }
+    }
 
-        scope.launch {
-            settingsRepository.settingsFlow
-                .map { it.autoplayEnabled }
-                .distinctUntilChanged()
-                .collect { enabled ->
-                    _uiState.update { it.copy(autoplayEnabled = enabled) }
-                }
+    private fun abandonAudioFocus() {
+        if (!hasAudioFocus) return
+        runCatching { audioManager.abandonAudioFocusRequest(audioFocusRequest) }
+        hasAudioFocus = false
+        resumeOnFocusGain = false
+    }
+
+    private fun registerNoisyReceiver() {
+        if (noisyReceiverRegistered) return
+        runCatching {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            ContextCompat.registerReceiver(context, noisyReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+            noisyReceiverRegistered = true
+        }
+    }
+
+    private fun unregisterNoisyReceiver() {
+        if (!noisyReceiverRegistered) return
+        runCatching { context.unregisterReceiver(noisyReceiver) }
+        noisyReceiverRegistered = false
+    }
+
+    private fun applyDeckVolumes() {
+        val fading = outgoingFadingDeck
+        if (fading != null) {
+            activeDeck.volume = (currentFadeInGain * duckVolumeMultiplier).coerceIn(0f, 1f)
+            fading.volume = (currentFadeOutGain * duckVolumeMultiplier).coerceIn(0f, 1f)
+        } else {
+            activeDeck.volume = (1.0f * duckVolumeMultiplier).coerceIn(0f, 1f)
+            standbyDeck.volume = 0f
         }
     }
 
@@ -485,6 +699,10 @@ class PlayerController(
     ) {
         val token = playGeneration.incrementAndGet()
         ensureServiceConnected()
+        finishOutgoingFadeImmediately()
+        clearPreload(stopStandbyDeck = true)
+        failedPreloadKey = null
+        pendingShuffleNextIndex = null
         loadJob?.cancel()
         sponsorJob?.cancel()
         counterpartJob?.cancel()
@@ -699,6 +917,10 @@ class PlayerController(
         }
 
         loadJob?.cancel()
+        finishOutgoingFadeImmediately()
+        clearPreload(stopStandbyDeck = true)
+        failedPreloadKey = null
+        pendingShuffleNextIndex = null
         streamRetryCount = 0
         val switchToken = playGeneration.get()
         val previewThumb = computeDisplayThumbnail(item, targetMode)
@@ -814,6 +1036,7 @@ class PlayerController(
         // Seamless instant track switch on active HLS streams
         if (state.resolvedInfo?.hlsManifestUrl != null) {
             applyHlsTrackConstraints(
+                deck = activeDeck,
                 mode = PlaybackMode.VIDEO,
                 requestedHeight = height,
                 defaultPref = "best",
@@ -827,6 +1050,10 @@ class PlayerController(
         val shouldPlay = exoPlayer.playWhenReady || state.isPlaying
 
         loadJob?.cancel()
+        finishOutgoingFadeImmediately()
+        clearPreload(stopStandbyDeck = true)
+        failedPreloadKey = null
+        pendingShuffleNextIndex = null
         streamRetryCount = 0
         _uiState.update { it.copy(selectedVideoHeight = height, isLoadingStream = true, errorMessage = null) }
         loadJob = scope.launch {
@@ -853,6 +1080,7 @@ class PlayerController(
 
         if (state.resolvedInfo?.hlsManifestUrl != null) {
             applyHlsTrackConstraints(
+                deck = activeDeck,
                 mode = state.playbackMode,
                 requestedHeight = state.selectedVideoHeight,
                 defaultPref = "best",
@@ -866,6 +1094,10 @@ class PlayerController(
         val shouldPlay = exoPlayer.playWhenReady || state.isPlaying
 
         loadJob?.cancel()
+        finishOutgoingFadeImmediately()
+        clearPreload(stopStandbyDeck = true)
+        failedPreloadKey = null
+        pendingShuffleNextIndex = null
         streamRetryCount = 0
         _uiState.update { it.copy(selectedAudioLanguage = language, isLoadingStream = true, errorMessage = null) }
         loadJob = scope.launch {
@@ -948,6 +1180,7 @@ class PlayerController(
         if (enabled) {
             maybeTopUpAutoplayFromSuggestions()
         }
+        invalidatePreloadIfUpcomingChanged()
     }
 
     fun refreshSuggestions() {
@@ -986,7 +1219,9 @@ class PlayerController(
                 queueOrigins = result.origins
             )
         }
+        pendingShuffleNextIndex = null
         persistCurrentSessionNow()
+        invalidatePreloadIfUpcomingChanged()
     }
 
     fun removeQueueItem(index: Int) {
@@ -1015,8 +1250,10 @@ class PlayerController(
                     queueOrigins = result.origins
                 )
             }
+            pendingShuffleNextIndex = null
             persistCurrentSessionNow()
             maybeTopUpAutoplayFromSuggestions()
+            invalidatePreloadIfUpcomingChanged()
         }
     }
 
@@ -1131,7 +1368,9 @@ class PlayerController(
                 queueOrigins = res.origins
             )
         }
+        pendingShuffleNextIndex = null
         persistCurrentSessionNow()
+        invalidatePreloadIfUpcomingChanged()
     }
 
     fun addToQueue(items: List<MediaItem>) {
@@ -1162,7 +1401,9 @@ class PlayerController(
                 queueOrigins = res.origins
             )
         }
+        pendingShuffleNextIndex = null
         persistCurrentSessionNow()
+        invalidatePreloadIfUpcomingChanged()
     }
 
     private fun resolveSuggestionContentMode(item: MediaItem, mode: PlaybackMode): ContentMode {
@@ -1359,6 +1600,7 @@ class PlayerController(
                 }
                 if (appendedToQueue) {
                     persistCurrentSessionNow()
+                    invalidatePreloadIfUpcomingChanged()
                 }
             } catch (_: CancellationException) {
             } catch (t: Throwable) {
@@ -1433,12 +1675,13 @@ class PlayerController(
     }
 
     private fun applyHlsTrackConstraints(
+        deck: ExoPlayer = activeDeck,
         mode: PlaybackMode,
         requestedHeight: Int?,
         defaultPref: String,
         requestedAudioLang: String?
     ) {
-        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+        val builder = deck.trackSelectionParameters.buildUpon()
         if (mode == PlaybackMode.AUDIO) {
             builder.setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
             builder.clearVideoSizeConstraints()
@@ -1454,7 +1697,152 @@ class PlayerController(
             }
         }
         builder.setPreferredAudioLanguage(requestedAudioLang)
-        exoPlayer.trackSelectionParameters = builder.build()
+        deck.trackSelectionParameters = builder.build()
+    }
+
+    private suspend fun resolveOnlineMediaForPlayback(
+        item: MediaItem,
+        mode: PlaybackMode,
+        requestedHeight: Int?,
+        requestedAudioLang: String?,
+        forceRefresh: Boolean = false,
+        useFallbackClients: Boolean = false,
+        preferProgressiveFallback: Boolean = false,
+        forceYtDlp: Boolean = false,
+        cachedInfoOverride: ResolvedMediaInfo? = null,
+        logStreamChoice: Boolean = true
+    ): PreparedOnlineMedia {
+        val settings = settingsRepository.current()
+        val cookieFile = settingsRepository.getActiveCookieFileOrNull(settings.googleCookieHeader)
+
+        val cpAudioId = item.counterpartAudioId
+        val cpVideoId = item.counterpartVideoId
+        val targetId = when (mode) {
+            PlaybackMode.AUDIO -> cpAudioId ?: item.id
+            PlaybackMode.VIDEO -> cpVideoId ?: item.id
+        }
+        val targetUrl = MediaItem.buildWatchUrl(targetId, item.contentMode)
+
+        val info = when {
+            !forceRefresh && !useFallbackClients && !forceYtDlp && cachedInfoOverride?.id == targetId -> cachedInfoOverride
+            !forceYtDlp && !useFallbackClients -> {
+                innertubeClient.fetchPlayerStreamsFast(
+                    videoId = targetId,
+                    language = settings.language,
+                    contentMode = item.contentMode,
+                    forceRefresh = forceRefresh
+                ) ?: ytDlpEngine.resolveMediaInfo(
+                    url = targetUrl,
+                    cookieFile = cookieFile,
+                    forceRefresh = forceRefresh,
+                    useFallbackClients = useFallbackClients
+                )
+            }
+            else -> ytDlpEngine.resolveMediaInfo(
+                url = targetUrl,
+                cookieFile = cookieFile,
+                forceRefresh = forceRefresh,
+                useFallbackClients = useFallbackClients
+            )
+        }
+
+        val updatedItem = item.copy(
+            title = if (item.title.isBlank() || item.title == item.id) info.title.ifBlank { item.title } else item.title,
+            author = item.author.ifBlank { info.author },
+            album = item.album ?: info.album,
+            durationSeconds = item.durationSeconds ?: info.durationSeconds,
+            thumbnailUrl = pickHigherResThumb(item.thumbnailUrl, info.thumbnailUrl, item.id),
+            counterpartAudioId = item.counterpartAudioId ?: cpAudioId,
+            counterpartVideoId = item.counterpartVideoId ?: cpVideoId
+        )
+
+        val pickedAudio = pickAudioStream(
+            options = info.audioOptions,
+            qualityPref = settings.previewAudioQuality,
+            requestedLanguage = requestedAudioLang
+        )
+
+        val displayThumb = computeDisplayThumbnail(updatedItem, mode)
+        val cachedThumbBytes = if (displayThumb.isNotBlank()) {
+            synchronized(artworkCacheLock) { artworkBytesCache[displayThumb] }
+        } else {
+            null
+        }
+        val metadata = buildMediaMetadata(updatedItem, displayThumb, cachedThumbBytes)
+
+        val useFastHls = !forceYtDlp && !info.hlsManifestUrl.isNullOrBlank()
+        val mediaSource: MediaSource = if (useFastHls) {
+            val hlsUrl = info.hlsManifestUrl!!
+            if (logStreamChoice) {
+                logger.info(
+                    "PlayerController",
+                    "Playing HLS $mode id=$targetId height=${requestedHeight ?: settings.previewVideoQuality} subs=${info.subtitleTracks.size}"
+                )
+            }
+            buildHttpMediaSource(hlsUrl, "m3u8_native", info.hlsHeaders, metadata)
+        } else if (mode == PlaybackMode.AUDIO) {
+            val audioOpt = pickedAudio ?: info.progressiveVideoOptions.firstOrNull()?.let {
+                AudioStreamOption(
+                    id = it.id,
+                    abrKbps = null,
+                    codec = it.codec,
+                    ext = it.ext,
+                    protocol = it.protocol,
+                    label = it.label,
+                    url = it.url,
+                    headers = it.headers
+                )
+            } ?: throw IllegalStateException("No audio stream available")
+
+            if (logStreamChoice) {
+                logger.info(
+                    "PlayerController",
+                    "Playing AUDIO id=${audioOpt.id} protocol=${audioOpt.protocol} ext=${audioOpt.ext} abr=${audioOpt.abrKbps}"
+                )
+            }
+            buildHttpMediaSource(audioOpt.url, audioOpt.protocol, audioOpt.headers, metadata)
+        } else {
+            val pickedVideo = pickVideoStream(
+                videoOnly = info.videoOptions,
+                progressive = info.progressiveVideoOptions,
+                requestedHeight = requestedHeight,
+                defaultPref = settings.previewVideoQuality,
+                preferProgressive = preferProgressiveFallback
+            ) ?: throw IllegalStateException("No video stream available")
+
+            if (logStreamChoice) {
+                logger.info(
+                    "PlayerController",
+                    "Playing VIDEO id=${pickedVideo.id} protocol=${pickedVideo.protocol} ext=${pickedVideo.ext} height=${pickedVideo.height} hasAudio=${pickedVideo.hasAudio} audioId=${pickedAudio?.id}"
+                )
+            }
+            if (!pickedVideo.hasAudio && pickedAudio != null) {
+                val videoSrc = buildHttpMediaSource(pickedVideo.url, pickedVideo.protocol, pickedVideo.headers, metadata)
+                val audioSrc = buildHttpMediaSource(pickedAudio.url, pickedAudio.protocol, pickedAudio.headers, metadata)
+                MergingMediaSource(videoSrc, audioSrc)
+            } else {
+                buildHttpMediaSource(pickedVideo.url, pickedVideo.protocol, pickedVideo.headers, metadata)
+            }
+        }
+
+        val qualities = info.distinctVideoQualities()
+        val activeHeight = requestedHeight
+            ?: settings.previewVideoQuality.toIntOrNull()
+            ?: qualities.firstOrNull { it.height <= 1080 }?.height
+            ?: qualities.firstOrNull()?.height
+
+        return PreparedOnlineMedia(
+            info = info,
+            updatedItem = updatedItem,
+            targetId = targetId,
+            mediaSource = mediaSource,
+            metadata = metadata,
+            displayThumbnailUrl = displayThumb,
+            useFastHls = useFastHls,
+            qualities = qualities,
+            activeHeight = activeHeight,
+            selectedAudioLanguage = pickedAudio?.language ?: requestedAudioLang
+        )
     }
 
     private suspend fun loadOnlineAndPlay(
@@ -1472,77 +1860,43 @@ class PlayerController(
     ) {
         if (expectedPlayToken != playGeneration.get()) return
         val settings = settingsRepository.current()
-        val cookieFile = settingsRepository.getActiveCookieFileOrNull(settings.googleCookieHeader)
-
         val latestItem = _uiState.value.currentItem?.takeIf { it.id == item.id } ?: item
-        val cpAudioId = latestItem.counterpartAudioId ?: item.counterpartAudioId
-        val cpVideoId = latestItem.counterpartVideoId ?: item.counterpartVideoId
-
-        val targetId = when (mode) {
-            PlaybackMode.AUDIO -> cpAudioId ?: latestItem.id
-            PlaybackMode.VIDEO -> cpVideoId ?: latestItem.id
+        val targetIdForCache = when (mode) {
+            PlaybackMode.AUDIO -> latestItem.counterpartAudioId ?: latestItem.id
+            PlaybackMode.VIDEO -> latestItem.counterpartVideoId ?: latestItem.id
         }
-        val targetUrl = MediaItem.buildWatchUrl(targetId, latestItem.contentMode)
-
-        val info = when {
-            !forceRefresh && !useFallbackClients && !forceYtDlp && mode == PlaybackMode.AUDIO && cachedAudioInfo?.id == targetId -> cachedAudioInfo!!
-            !forceRefresh && !useFallbackClients && !forceYtDlp && mode == PlaybackMode.VIDEO && cachedVideoInfo?.id == targetId -> cachedVideoInfo!!
-            !forceYtDlp && !useFallbackClients -> {
-                innertubeClient.fetchPlayerStreamsFast(
-                    videoId = targetId,
-                    language = settings.language,
-                    contentMode = latestItem.contentMode,
-                    forceRefresh = forceRefresh
-                ) ?: ytDlpEngine.resolveMediaInfo(
-                    url = targetUrl,
-                    cookieFile = cookieFile,
-                    forceRefresh = forceRefresh,
-                    useFallbackClients = useFallbackClients
-                )
-            }
-            else -> ytDlpEngine.resolveMediaInfo(
-                url = targetUrl,
-                cookieFile = cookieFile,
-                forceRefresh = forceRefresh,
-                useFallbackClients = useFallbackClients
-            )
-        }.also { resolved ->
-            if (mode == PlaybackMode.AUDIO) cachedAudioInfo = resolved else cachedVideoInfo = resolved
+        val cacheOverride = when {
+            !forceRefresh && !useFallbackClients && !forceYtDlp && mode == PlaybackMode.AUDIO && cachedAudioInfo?.id == targetIdForCache -> cachedAudioInfo
+            !forceRefresh && !useFallbackClients && !forceYtDlp && mode == PlaybackMode.VIDEO && cachedVideoInfo?.id == targetIdForCache -> cachedVideoInfo
+            else -> null
         }
 
-        val freshStateItem = _uiState.value.currentItem?.takeIf { it.id == item.id } ?: latestItem
-        val updatedItem = freshStateItem.copy(
-            title = if (freshStateItem.title.isBlank() || freshStateItem.title == freshStateItem.id) info.title.ifBlank { freshStateItem.title } else freshStateItem.title,
-            author = freshStateItem.author.ifBlank { info.author },
-            album = freshStateItem.album ?: info.album,
-            durationSeconds = freshStateItem.durationSeconds ?: info.durationSeconds,
-            thumbnailUrl = pickHigherResThumb(freshStateItem.thumbnailUrl, info.thumbnailUrl, freshStateItem.id),
-            counterpartAudioId = freshStateItem.counterpartAudioId ?: cpAudioId,
-            counterpartVideoId = freshStateItem.counterpartVideoId ?: cpVideoId
+        val prepared = resolveOnlineMediaForPlayback(
+            item = latestItem,
+            mode = mode,
+            requestedHeight = requestedHeight,
+            requestedAudioLang = requestedAudioLang,
+            forceRefresh = forceRefresh,
+            useFallbackClients = useFallbackClients,
+            preferProgressiveFallback = preferProgressiveFallback,
+            forceYtDlp = forceYtDlp,
+            cachedInfoOverride = cacheOverride,
+            logStreamChoice = true
         )
+        if (expectedPlayToken != playGeneration.get()) return
 
-        val pickedAudio = pickAudioStream(
-            options = info.audioOptions,
-            qualityPref = settings.previewAudioQuality,
-            requestedLanguage = requestedAudioLang
-        )
+        if (mode == PlaybackMode.AUDIO) cachedAudioInfo = prepared.info else cachedVideoInfo = prepared.info
 
-        val displayThumb = computeDisplayThumbnail(updatedItem, mode)
-        val cachedThumbBytes = if (displayThumb.isNotBlank()) {
-            synchronized(artworkCacheLock) { artworkBytesCache[displayThumb] }
-        } else {
-            null
-        }
-        val metadata = buildMediaMetadata(updatedItem, displayThumb, cachedThumbBytes)
+        val info = prepared.info
+        val updatedItem = prepared.updatedItem
 
         // If item originally lacked real title/author (pasted link), now fetch lyrics with resolved title/author
         if (!updatedItem.isPlaylist && _uiState.value.lyrics == null &&
-            (freshStateItem.title.isBlank() || freshStateItem.title == freshStateItem.id)
+            (latestItem.title.isBlank() || latestItem.title == latestItem.id)
         ) {
             startLyricsFetch(updatedItem)
         }
 
-        if (expectedPlayToken != playGeneration.get()) return
         val infoDurMs = (info.durationSeconds ?: 0L) * 1000L
         val safeStartPositionMs = if (infoDurMs > 2500L && startPositionMs >= infoDurMs - 1500L) {
             (infoDurMs - 2000L).coerceAtLeast(0L)
@@ -1550,89 +1904,35 @@ class PlayerController(
             startPositionMs.coerceAtLeast(0L)
         }
 
-        val useFastHls = !forceYtDlp && !info.hlsManifestUrl.isNullOrBlank()
-        if (useFastHls) {
-            val hlsUrl = info.hlsManifestUrl!!
-            logger.info(
-                "PlayerController",
-                "Playing HLS $mode id=$targetId height=${requestedHeight ?: settings.previewVideoQuality} subs=${info.subtitleTracks.size}"
-            )
-            val source = buildHttpMediaSource(hlsUrl, "m3u8_native", info.hlsHeaders, metadata)
-            withContext(Dispatchers.Main.immediate) {
-                if (expectedPlayToken != playGeneration.get()) return@withContext
+        withContext(Dispatchers.Main.immediate) {
+            if (expectedPlayToken != playGeneration.get()) return@withContext
+            val deck = activeDeck
+            if (prepared.useFastHls) {
                 applyHlsTrackConstraints(
+                    deck = deck,
                     mode = mode,
                     requestedHeight = requestedHeight,
                     defaultPref = settings.previewVideoQuality,
                     requestedAudioLang = requestedAudioLang
                 )
-                exoPlayer.setMediaSource(source, safeStartPositionMs)
-                exoPlayer.prepare()
-                exoPlayer.playWhenReady = autoPlay
-            }
-        } else if (mode == PlaybackMode.AUDIO) {
-            val audioOpt = pickedAudio ?: info.progressiveVideoOptions.firstOrNull()?.let {
-                AudioStreamOption(
-                    id = it.id,
-                    abrKbps = null,
-                    codec = it.codec,
-                    ext = it.ext,
-                    protocol = it.protocol,
-                    label = it.label,
-                    url = it.url,
-                    headers = it.headers
-                )
-            } ?: throw IllegalStateException("No audio stream available")
-
-            logger.info(
-                "PlayerController",
-                "Playing AUDIO id=${audioOpt.id} protocol=${audioOpt.protocol} ext=${audioOpt.ext} abr=${audioOpt.abrKbps}"
-            )
-            val source = buildHttpMediaSource(audioOpt.url, audioOpt.protocol, audioOpt.headers, metadata)
-            withContext(Dispatchers.Main.immediate) {
-                if (expectedPlayToken != playGeneration.get()) return@withContext
-                applyHlsTrackConstraints(PlaybackMode.VIDEO, null, "best", null)
-                exoPlayer.setMediaSource(source, safeStartPositionMs)
-                exoPlayer.prepare()
-                exoPlayer.playWhenReady = autoPlay
-            }
-        } else {
-            val pickedVideo = pickVideoStream(
-                videoOnly = info.videoOptions,
-                progressive = info.progressiveVideoOptions,
-                requestedHeight = requestedHeight,
-                defaultPref = settings.previewVideoQuality,
-                preferProgressive = preferProgressiveFallback
-            ) ?: throw IllegalStateException("No video stream available")
-
-            logger.info(
-                "PlayerController",
-                "Playing VIDEO id=${pickedVideo.id} protocol=${pickedVideo.protocol} ext=${pickedVideo.ext} height=${pickedVideo.height} hasAudio=${pickedVideo.hasAudio} audioId=${pickedAudio?.id}"
-            )
-            val mediaSource: MediaSource = if (!pickedVideo.hasAudio && pickedAudio != null) {
-                val videoSrc = buildHttpMediaSource(pickedVideo.url, pickedVideo.protocol, pickedVideo.headers, metadata)
-                val audioSrc = buildHttpMediaSource(pickedAudio.url, pickedAudio.protocol, pickedAudio.headers, metadata)
-                MergingMediaSource(videoSrc, audioSrc)
             } else {
-                buildHttpMediaSource(pickedVideo.url, pickedVideo.protocol, pickedVideo.headers, metadata)
+                applyHlsTrackConstraints(deck, PlaybackMode.VIDEO, null, "best", null)
             }
-
-            withContext(Dispatchers.Main.immediate) {
-                if (expectedPlayToken != playGeneration.get()) return@withContext
-                applyHlsTrackConstraints(PlaybackMode.VIDEO, null, "best", null)
-                exoPlayer.setMediaSource(mediaSource, safeStartPositionMs)
-                exoPlayer.prepare()
-                exoPlayer.playWhenReady = autoPlay
+            val allowPlay = if (autoPlay) requestAudioFocusIfNeeded() else false
+            if (allowPlay) {
+                registerNoisyReceiver()
+            } else {
+                unregisterNoisyReceiver()
             }
+            deck.volume = (1.0f * duckVolumeMultiplier).coerceIn(0f, 1f)
+            deck.setPlaybackSpeed(_uiState.value.playbackSpeed)
+            deck.repeatMode = exoDeckRepeatMode(_uiState.value.repeatMode)
+            deck.setMediaSource(prepared.mediaSource, safeStartPositionMs)
+            deck.prepare()
+            deck.playWhenReady = allowPlay
         }
 
         if (expectedPlayToken != playGeneration.get()) return
-
-        val qualities = info.distinctVideoQualities()
-        val activeHeight = requestedHeight
-            ?: settings.previewVideoQuality.toIntOrNull()
-            ?: qualities.firstOrNull { it.height <= 1080 }?.height
-            ?: qualities.firstOrNull()?.height
 
         _uiState.update { cur ->
             // Critical guard: never overwrite UI state if the user/queue moved to another track
@@ -1665,10 +1965,10 @@ class PlayerController(
                 isOffline = false,
                 isLoadingStream = false,
                 durationMs = (info.durationSeconds ?: mergedItem.durationSeconds ?: 0L) * 1000L,
-                availableVideoQualities = qualities,
-                selectedVideoHeight = activeHeight,
+                availableVideoQualities = prepared.qualities,
+                selectedVideoHeight = prepared.activeHeight,
                 availableAudioTracks = info.audioTracks,
-                selectedAudioLanguage = pickedAudio?.language ?: requestedAudioLang,
+                selectedAudioLanguage = prepared.selectedAudioLanguage,
                 availableSubtitles = info.subtitleTracks,
                 selectedSubtitleLang = keepSubLang,
                 currentSubtitleText = if (keepSubLang != null) cur.currentSubtitleText else null,
@@ -1690,7 +1990,8 @@ class PlayerController(
         autoPlay: Boolean,
         displayThumb: String = computeDisplayThumbnail(item, _uiState.value.playbackMode)
     ) {
-        applyHlsTrackConstraints(PlaybackMode.VIDEO, null, "best", null)
+        val deck = activeDeck
+        applyHlsTrackConstraints(deck, PlaybackMode.VIDEO, null, "best", null)
         val cachedThumbBytes = if (displayThumb.isNotBlank()) {
             synchronized(artworkCacheLock) { artworkBytesCache[displayThumb] }
         } else {
@@ -1704,9 +2005,18 @@ class PlayerController(
             .build()
         val factory = DefaultDataSource.Factory(context)
         val source = ProgressiveMediaSource.Factory(factory).createMediaSource(mediaItem)
-        exoPlayer.setMediaSource(source, startPositionMs)
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = autoPlay
+        val allowPlay = if (autoPlay) requestAudioFocusIfNeeded() else false
+        if (allowPlay) {
+            registerNoisyReceiver()
+        } else {
+            unregisterNoisyReceiver()
+        }
+        deck.volume = (1.0f * duckVolumeMultiplier).coerceIn(0f, 1f)
+        deck.setPlaybackSpeed(_uiState.value.playbackSpeed)
+        deck.repeatMode = exoDeckRepeatMode(_uiState.value.repeatMode)
+        deck.setMediaSource(source, startPositionMs)
+        deck.prepare()
+        deck.playWhenReady = allowPlay
 
         scope.launch {
             val savedSubs = database.getSavedSubtitleTracks(item.id)
@@ -2022,37 +2332,94 @@ class PlayerController(
     fun undoLastSponsorSkip() {
         val notice = _uiState.value.lastSkippedSponsor ?: return
         suppressedSegmentIds.add(notice.segmentId)
-        exoPlayer.seekTo(notice.previousPositionMs)
+        activeDeck.seekTo(notice.previousPositionMs)
         _uiState.update { it.copy(lastSkippedSponsor = null) }
     }
 
-    fun togglePlayPause() {
-        if (exoPlayer.isPlaying) {
-            exoPlayer.pause()
-        } else {
-            if (exoPlayer.playbackState == Player.STATE_ENDED) {
-                exoPlayer.seekTo(0L)
-            }
-            exoPlayer.play()
+    private fun playInternal() {
+        val state = _uiState.value
+        if (state.currentItem == null) return
+        if (activeDeck.playbackState == Player.STATE_ENDED) {
+            activeDeck.seekTo(0L)
+        }
+        val granted = requestAudioFocusIfNeeded()
+        if (!granted) return
+        registerNoisyReceiver()
+        applyDeckVolumes()
+        outgoingFadingDeck?.play()
+        activeDeck.play()
+    }
+
+    private fun pauseInternal(abandonFocus: Boolean) {
+        activeDeck.pause()
+        outgoingFadingDeck?.pause()
+        unregisterNoisyReceiver()
+        if (abandonFocus) {
+            abandonAudioFocus()
         }
     }
 
+    fun play() {
+        playInternal()
+    }
+
+    fun pause() {
+        resumeOnFocusGain = false
+        pauseInternal(abandonFocus = false)
+    }
+
+    fun setPlayWhenReady(playWhenReady: Boolean) {
+        if (playWhenReady) {
+            play()
+        } else {
+            pause()
+        }
+    }
+
+    fun togglePlayPause() {
+        if (activeDeck.isPlaying || activeDeck.playWhenReady) {
+            pause()
+        } else {
+            play()
+        }
+    }
+
+    fun stopPlayback() {
+        resumeOnFocusGain = false
+        finishOutgoingFadeImmediately()
+        clearPreload(stopStandbyDeck = true)
+        activeDeck.stop()
+        unregisterNoisyReceiver()
+        abandonAudioFocus()
+    }
+
     fun seekTo(positionMs: Long) {
+        finishOutgoingFadeImmediately()
         val clamped = positionMs.coerceAtLeast(0L)
-        exoPlayer.seekTo(clamped)
+        activeDeck.seekTo(clamped)
         _uiState.update { it.copy(positionMs = clamped) }
         persistCurrentSessionNow(positionOverrideMs = clamped)
     }
 
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.25f, 2.5f)
-        exoPlayer.setPlaybackSpeed(clamped)
+        activeDeck.setPlaybackSpeed(clamped)
+        preloadedTrack?.deck?.let { deck ->
+            if (deck !== outgoingFadingDeck) {
+                deck.setPlaybackSpeed(clamped)
+            }
+        }
         _uiState.update { it.copy(playbackSpeed = clamped) }
     }
 
     fun toggleShuffle() {
         _uiState.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
+        pendingShuffleNextIndex = null
+        invalidatePreloadIfUpcomingChanged()
     }
+
+    private fun exoDeckRepeatMode(queueRepeatMode: Int): Int =
+        if (queueRepeatMode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
 
     fun cycleRepeatMode() {
         val next = when (_uiState.value.repeatMode) {
@@ -2060,8 +2427,10 @@ class PlayerController(
             Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_OFF
         }
-        exoPlayer.repeatMode = next
+        activeDeck.repeatMode = exoDeckRepeatMode(next)
         _uiState.update { it.copy(repeatMode = next) }
+        pendingShuffleNextIndex = null
+        invalidatePreloadIfUpcomingChanged()
     }
 
     fun canSkipNext(): Boolean {
@@ -2080,17 +2449,21 @@ class PlayerController(
     fun skipNext() {
         val state = _uiState.value
         if (state.queue.isEmpty()) return
-        val nextIdx = if (state.shuffleEnabled && state.queue.size > 1) {
-            val candidates = state.queue.indices.filter { it != state.queueIndex }
-            candidates.random()
-        } else {
-            val candidate = state.queueIndex + 1
-            if (candidate < state.queue.size) candidate
-            else if (state.repeatMode == Player.REPEAT_MODE_ALL) 0
-            else return
+        val nextIdx = resolveOrPickUpcomingIndex(state) ?: return
+        val target = state.queue.getOrNull(nextIdx) ?: return
+        val preloaded = preloadedTrack
+        if (preloaded != null &&
+            preloaded.key.sourcePlayToken == playGeneration.get() &&
+            preloaded.key.targetIndex == nextIdx &&
+            preloaded.key.targetItemId == target.id &&
+            preloaded.key.playbackMode == state.playbackMode &&
+            preloaded.isPrepared
+        ) {
+            activatePreloadedTrackInstant(preloaded)
+            return
         }
         playItem(
-            item = state.queue[nextIdx],
+            item = target,
             preferredMode = state.playbackMode,
             queue = state.queue,
             startIndex = nextIdx,
@@ -2100,7 +2473,7 @@ class PlayerController(
 
     fun skipPrevious() {
         val state = _uiState.value
-        if (exoPlayer.currentPosition > 3500L || state.queue.isEmpty()) {
+        if (activeDeck.currentPosition > 3500L || state.queue.isEmpty()) {
             seekTo(0L)
             return
         }
@@ -2121,14 +2494,28 @@ class PlayerController(
     private fun handlePlaybackEnded() {
         val state = _uiState.value
         if (state.repeatMode == Player.REPEAT_MODE_ONE) {
-            exoPlayer.seekTo(0L)
-            exoPlayer.play()
+            activeDeck.seekTo(0L)
+            playInternal()
             return
         }
-        val hasNext = state.queueIndex + 1 < state.queue.size || state.repeatMode == Player.REPEAT_MODE_ALL || state.shuffleEnabled
-        if (hasNext && state.queue.size > 1) {
-            skipNext()
-        } else if (!hasNext && state.autoplayEnabled && state.suggestions.isNotEmpty()) {
+        val nextIdx = resolveOrPickUpcomingIndex(state)
+        if (nextIdx != null && nextIdx in state.queue.indices) {
+            val nextItem = state.queue[nextIdx]
+            val preloaded = preloadedTrack
+            if (preloaded != null &&
+                preloaded.key.sourcePlayToken == playGeneration.get() &&
+                preloaded.key.targetIndex == nextIdx &&
+                preloaded.key.targetItemId == nextItem.id &&
+                preloaded.key.playbackMode == state.playbackMode &&
+                preloaded.isPrepared
+            ) {
+                activatePreloadedTrackInstant(preloaded)
+            } else {
+                skipNext()
+            }
+            return
+        }
+        if (state.autoplayEnabled && state.suggestions.isNotEmpty()) {
             val appended = QueueEditor.appendAutoplay(
                 queue = state.queue,
                 currentIndex = state.queueIndex,
@@ -2145,12 +2532,645 @@ class PlayerController(
                     )
                 }
                 skipNext()
+                return
             }
+        }
+        unregisterNoisyReceiver()
+        abandonAudioFocus()
+    }
+
+    private fun resolveOrPickUpcomingIndex(state: PlayerUiState): Int? {
+        if (state.queue.isEmpty() || state.queueIndex !in state.queue.indices) return null
+        if (state.repeatMode == Player.REPEAT_MODE_ONE) return null
+        if (state.shuffleEnabled) {
+            if (state.queue.size <= 1) return null
+            val validExisting = pendingShuffleNextIndex?.takeIf {
+                it in state.queue.indices && it != state.queueIndex
+            }
+            val picked = validExisting ?: state.queue.indices
+                .filter { it != state.queueIndex }
+                .random()
+            pendingShuffleNextIndex = picked
+            return PlaybackTransitionEngine.resolveNextQueueIndex(
+                queueSize = state.queue.size,
+                currentIndex = state.queueIndex,
+                repeatMode = state.repeatMode,
+                shuffleEnabled = true,
+                pendingShuffleIndex = picked
+            )
+        }
+        pendingShuffleNextIndex = null
+        return PlaybackTransitionEngine.resolveNextQueueIndex(
+            queueSize = state.queue.size,
+            currentIndex = state.queueIndex,
+            repeatMode = state.repeatMode,
+            shuffleEnabled = false,
+            pendingShuffleIndex = null
+        )
+    }
+
+    private fun clearPreload(stopStandbyDeck: Boolean = true) {
+        preloadJob?.cancel()
+        preloadJob = null
+        preloadingKey = null
+        preloadedTrack = null
+        failedPreloadKey = null
+        if (stopStandbyDeck && outgoingFadingDeck !== standbyDeck) {
+            standbyDeck.volume = 0f
+            standbyDeck.playWhenReady = false
+            standbyDeck.stop()
+            standbyDeck.clearMediaItems()
+        }
+    }
+
+    private fun invalidatePreloadIfUpcomingChanged() {
+        val state = _uiState.value
+        val activeTargetKey = preloadedTrack?.key ?: preloadingKey ?: return
+        if (activeTargetKey.sourcePlayToken != playGeneration.get()) {
+            clearPreload(stopStandbyDeck = true)
+            return
+        }
+        val nextIdx = resolveOrPickUpcomingIndex(state)
+        val nextItem = nextIdx?.let { state.queue.getOrNull(it) }
+        val matches = nextIdx != null &&
+            nextItem != null &&
+            activeTargetKey.targetIndex == nextIdx &&
+            activeTargetKey.targetItemId == nextItem.id &&
+            activeTargetKey.playbackMode == state.playbackMode
+        if (!matches) {
+            clearPreload(stopStandbyDeck = true)
+        }
+    }
+
+    private fun finishOutgoingFadeImmediately() {
+        val activeFadeJob = crossfadeJob
+        crossfadeJob = null
+        activeFadeJob?.cancel()
+        val outgoing = outgoingFadingDeck
+        outgoingFadingDeck = null
+        if (outgoing != null && outgoing !== activeDeck) {
+            outgoing.volume = 0f
+            outgoing.playWhenReady = false
+            outgoing.stop()
+            outgoing.clearMediaItems()
+        }
+        currentFadeOutGain = 0f
+        currentFadeInGain = 1f
+        applyDeckVolumes()
+    }
+
+    private fun evaluatePreloadAndCrossfade(
+        state: PlayerUiState,
+        positionMs: Long,
+        durationMs: Long
+    ) {
+        if (durationMs <= 0L || crossfadeJob?.isActive == true || outgoingFadingDeck != null) return
+
+        if ((state.queue.lastIndex - state.queueIndex) <= 3 &&
+            state.autoplayEnabled &&
+            state.suggestions.isNotEmpty()
+        ) {
+            maybeTopUpAutoplayFromSuggestions()
+        }
+
+        val workingState = _uiState.value
+        val nextIdx = resolveOrPickUpcomingIndex(workingState) ?: return
+        val nextItem = workingState.queue.getOrNull(nextIdx) ?: return
+        if (nextItem.isPlaylist || nextItem.id.isBlank()) return
+
+        val effectiveCrossfadeMs = PlaybackTransitionEngine.computeEffectiveCrossfadeMs(
+            configuredCrossfadeSec = crossfadeSeconds,
+            playbackMode = workingState.playbackMode,
+            repeatMode = workingState.repeatMode,
+            hasNextTrack = true,
+            currentDurationMs = durationMs,
+            nextDurationMs = nextItem.durationSeconds?.times(1000L)
+        )
+        val preloadLeadMediaMs = PlaybackTransitionEngine.computePreloadLeadMediaMs(
+            configuredPreloadSec = preloadNextSeconds,
+            effectiveCrossfadeMs = effectiveCrossfadeMs,
+            currentDurationMs = durationMs,
+            playbackSpeed = workingState.playbackSpeed
+        )
+
+        val expectedKey = PreloadKey(
+            sourcePlayToken = playGeneration.get(),
+            targetIndex = nextIdx,
+            targetItemId = nextItem.id,
+            playbackMode = workingState.playbackMode
+        )
+
+        if (PlaybackTransitionEngine.shouldTriggerPreload(positionMs, durationMs, preloadLeadMediaMs)) {
+            val alreadyMatches = preloadedTrack?.key == expectedKey ||
+                preloadingKey == expectedKey ||
+                failedPreloadKey == expectedKey
+            if (!alreadyMatches) {
+                startPreloadNextTrack(expectedKey, nextItem, workingState)
+            }
+        }
+
+        if (effectiveCrossfadeMs > 0L &&
+            PlaybackTransitionEngine.shouldStartCrossfade(positionMs, durationMs, effectiveCrossfadeMs)
+        ) {
+            val ready = preloadedTrack
+            if (ready != null &&
+                ready.key == expectedKey &&
+                ready.isPrepared &&
+                (ready.isReady || ready.deck.playbackState == Player.STATE_READY)
+            ) {
+                startCrossfadeTransition(
+                    preloaded = ready,
+                    remainingMediaMs = (durationMs - positionMs).coerceAtLeast(0L),
+                    effectiveCrossfadeMs = effectiveCrossfadeMs
+                )
+            }
+        }
+    }
+
+    private fun startPreloadNextTrack(
+        key: PreloadKey,
+        rawNextItem: MediaItem,
+        currentState: PlayerUiState
+    ) {
+        if (outgoingFadingDeck === standbyDeck) return
+        clearPreload(stopStandbyDeck = true)
+        preloadingKey = key
+        val targetDeck = standbyDeck
+
+        val normalizedNext = rawNextItem.copy(
+            thumbnailUrl = CounterpartMatcher.normalizeHighResThumbnail(rawNextItem.thumbnailUrl, rawNextItem.id),
+            counterpartAudioThumbnailUrl = rawNextItem.counterpartAudioThumbnailUrl?.let {
+                CounterpartMatcher.normalizeHighResThumbnail(it, rawNextItem.counterpartAudioId ?: rawNextItem.id)
+            },
+            counterpartVideoThumbnailUrl = rawNextItem.counterpartVideoThumbnailUrl?.let {
+                CounterpartMatcher.normalizeHighResThumbnail(it, rawNextItem.counterpartVideoId ?: rawNextItem.id)
+            }
+        )
+
+        preloadJob = scope.launch {
+            try {
+                if (key.sourcePlayToken != playGeneration.get()) return@launch
+                val downloaded = withContext(Dispatchers.IO) {
+                    database.getDownloadedMediaSync(normalizedNext.id)
+                }
+                val hasLocalVideo = downloaded?.hasVideo == true && withContext(Dispatchers.IO) {
+                    storageManager.exists(downloaded.videoUri)
+                }
+                val hasLocalAudio = downloaded?.hasAudio == true && withContext(Dispatchers.IO) {
+                    storageManager.exists(downloaded.audioUri)
+                }
+                val localUri = when (key.playbackMode) {
+                    PlaybackMode.VIDEO -> downloaded?.videoUri?.takeIf { hasLocalVideo }
+                    PlaybackMode.AUDIO -> downloaded?.audioUri?.takeIf { hasLocalAudio }
+                }
+
+                if (!localUri.isNullOrBlank()) {
+                    val displayThumb = computeDisplayThumbnail(normalizedNext, key.playbackMode)
+                    if (displayThumb.isNotBlank()) {
+                        launch(Dispatchers.IO) { fetchArtworkBytes(displayThumb) }
+                    }
+                    val cachedThumbBytes = if (displayThumb.isNotBlank()) {
+                        synchronized(artworkCacheLock) { artworkBytesCache[displayThumb] }
+                    } else {
+                        null
+                    }
+                    val metadata = buildMediaMetadata(normalizedNext, displayThumb, cachedThumbBytes)
+                    val mediaItem = Media3Item.Builder()
+                        .setUri(Uri.parse(localUri))
+                        .setMediaMetadata(metadata)
+                        .build()
+                    val source = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
+                        .createMediaSource(mediaItem)
+
+                    withContext(Dispatchers.Main.immediate) {
+                        if (key.sourcePlayToken != playGeneration.get() ||
+                            preloadingKey != key ||
+                            outgoingFadingDeck === targetDeck ||
+                            targetDeck !== standbyDeck
+                        ) {
+                            return@withContext
+                        }
+                        applyHlsTrackConstraints(targetDeck, PlaybackMode.VIDEO, null, "best", null)
+                        targetDeck.volume = 0f
+                        targetDeck.setPlaybackSpeed(_uiState.value.playbackSpeed)
+                        targetDeck.repeatMode = Player.REPEAT_MODE_OFF
+                        targetDeck.playWhenReady = false
+                        targetDeck.setMediaSource(source, 0L)
+                        targetDeck.prepare()
+
+                        preloadedTrack = PreloadedTrack(
+                            key = key,
+                            targetItem = normalizedNext,
+                            isOffline = true,
+                            hasLocalVideo = hasLocalVideo,
+                            hasLocalAudio = hasLocalAudio,
+                            resolvedInfo = null,
+                            qualities = emptyList(),
+                            selectedVideoHeight = null,
+                            selectedAudioLanguage = null,
+                            displayThumbnailUrl = displayThumb,
+                            deck = targetDeck,
+                            isPrepared = true,
+                            isReady = targetDeck.playbackState == Player.STATE_READY
+                        )
+                        preloadingKey = null
+                        logger.info("PlayerController", "Preloaded next ${normalizedNext.id} (mode=${key.playbackMode}, offline=true)")
+                    }
+                    return@launch
+                }
+
+                val settings = settingsRepository.current()
+                val prepared = resolveOnlineMediaForPlayback(
+                    item = normalizedNext,
+                    mode = key.playbackMode,
+                    requestedHeight = null,
+                    requestedAudioLang = null,
+                    forceRefresh = false,
+                    useFallbackClients = false,
+                    preferProgressiveFallback = false,
+                    forceYtDlp = false,
+                    cachedInfoOverride = null,
+                    logStreamChoice = false
+                )
+
+                if (prepared.displayThumbnailUrl.isNotBlank()) {
+                    launch(Dispatchers.IO) { fetchArtworkBytes(prepared.displayThumbnailUrl) }
+                }
+
+                withContext(Dispatchers.Main.immediate) {
+                    if (key.sourcePlayToken != playGeneration.get() ||
+                        preloadingKey != key ||
+                        outgoingFadingDeck === targetDeck ||
+                        targetDeck !== standbyDeck
+                    ) {
+                        return@withContext
+                    }
+                    if (prepared.useFastHls) {
+                        applyHlsTrackConstraints(
+                            deck = targetDeck,
+                            mode = key.playbackMode,
+                            requestedHeight = null,
+                            defaultPref = settings.previewVideoQuality,
+                            requestedAudioLang = null
+                        )
+                    } else {
+                        applyHlsTrackConstraints(targetDeck, PlaybackMode.VIDEO, null, "best", null)
+                    }
+                    targetDeck.volume = 0f
+                    targetDeck.setPlaybackSpeed(_uiState.value.playbackSpeed)
+                    targetDeck.repeatMode = Player.REPEAT_MODE_OFF
+                    targetDeck.playWhenReady = false
+                    targetDeck.setMediaSource(prepared.mediaSource, 0L)
+                    targetDeck.prepare()
+
+                    preloadedTrack = PreloadedTrack(
+                        key = key,
+                        targetItem = prepared.updatedItem,
+                        isOffline = false,
+                        hasLocalVideo = hasLocalVideo,
+                        hasLocalAudio = hasLocalAudio,
+                        resolvedInfo = prepared.info,
+                        qualities = prepared.qualities,
+                        selectedVideoHeight = prepared.activeHeight,
+                        selectedAudioLanguage = prepared.selectedAudioLanguage,
+                        displayThumbnailUrl = prepared.displayThumbnailUrl,
+                        deck = targetDeck,
+                        isPrepared = true,
+                        isReady = targetDeck.playbackState == Player.STATE_READY
+                    )
+                    preloadingKey = null
+                    logger.info("PlayerController", "Preloaded next ${prepared.updatedItem.id} (mode=${key.playbackMode}, offline=false)")
+                }
+            } catch (_: CancellationException) {
+            } catch (t: Throwable) {
+                if (preloadingKey == key) {
+                    preloadingKey = null
+                }
+                failedPreloadKey = key
+                logger.warn("PlayerController", "Preload failed for ${rawNextItem.id}; will resolve normally at transition", t)
+            }
+        }
+    }
+
+    private fun startCrossfadeTransition(
+        preloaded: PreloadedTrack,
+        remainingMediaMs: Long,
+        effectiveCrossfadeMs: Long
+    ) {
+        if (crossfadeJob?.isActive == true || outgoingFadingDeck != null) return
+        val outgoing = activeDeck
+        val incoming = preloaded.deck
+        if (incoming === outgoing) return
+
+        val currentSpeed = _uiState.value.playbackSpeed
+        val currentRepeat = _uiState.value.repeatMode
+        val fadeRealMs = PlaybackTransitionEngine.computeCrossfadeRealDurationMs(
+            remainingMediaMs = remainingMediaMs,
+            effectiveCrossfadeMs = effectiveCrossfadeMs,
+            playbackSpeed = currentSpeed
+        )
+
+        preloadJob?.cancel()
+        preloadJob = null
+        preloadingKey = null
+        preloadedTrack = null
+        failedPreloadKey = null
+        pendingShuffleNextIndex = null
+
+        val allowPlay = requestAudioFocusIfNeeded()
+        if (allowPlay) {
+            registerNoisyReceiver()
+        }
+
+        // Promote incoming deck BEFORE touching outgoing state so listeners never emit spurious ended/paused states
+        activeDeck = incoming
+        standbyDeck = outgoing
+        outgoingFadingDeck = outgoing
+
+        currentFadeOutGain = 1f
+        currentFadeInGain = 0f
+        incoming.volume = 0f
+        incoming.setPlaybackSpeed(currentSpeed)
+        incoming.repeatMode = exoDeckRepeatMode(currentRepeat)
+        incoming.playWhenReady = allowPlay
+        if (allowPlay) {
+            incoming.play()
+        }
+        applyDeckVolumes()
+
+        val newToken = playGeneration.incrementAndGet()
+        promotePreloadedTrackUiState(preloaded, newToken)
+        _activePlayer.value = incoming
+
+        logger.info(
+            "PlayerController",
+            "Crossfade transition started -> ${preloaded.targetItem.id} (${fadeRealMs}ms)"
+        )
+
+        crossfadeJob = scope.launch {
+            try {
+                var elapsedPlayingMs = 0L
+                var lastWallMs = SystemClock.elapsedRealtime()
+                while (isActive) {
+                    val nowWallMs = SystemClock.elapsedRealtime()
+                    val deltaMs = (nowWallMs - lastWallMs).coerceIn(0L, 120L)
+                    lastWallMs = nowWallMs
+
+                    if (outgoing.playbackState == Player.STATE_ENDED ||
+                        outgoing.playbackState == Player.STATE_IDLE ||
+                        outgoingFadingDeck !== outgoing
+                    ) {
+                        break
+                    }
+
+                    if (incoming.isPlaying) {
+                        elapsedPlayingMs += deltaMs
+                    }
+
+                    val progress = (elapsedPlayingMs.toFloat() / fadeRealMs.toFloat()).coerceIn(0f, 1f)
+                    val (outGain, inGain) = PlaybackTransitionEngine.computeCrossfadeVolumes(progress)
+                    currentFadeOutGain = outGain
+                    currentFadeInGain = inGain
+                    applyDeckVolumes()
+
+                    if (progress >= 1f) {
+                        break
+                    }
+                    delay(32L)
+                }
+            } finally {
+                if (outgoing !== activeDeck) {
+                    outgoing.volume = 0f
+                    outgoing.playWhenReady = false
+                    outgoing.stop()
+                    outgoing.clearMediaItems()
+                }
+                if (outgoingFadingDeck === outgoing) {
+                    outgoingFadingDeck = null
+                }
+                currentFadeOutGain = 0f
+                currentFadeInGain = 1f
+                if (activeDeck === incoming) {
+                    incoming.volume = (1.0f * duckVolumeMultiplier).coerceIn(0f, 1f)
+                }
+            }
+        }
+    }
+
+    private fun activatePreloadedTrackInstant(preloaded: PreloadedTrack) {
+        finishOutgoingFadeImmediately()
+        val oldActive = activeDeck
+        val incoming = preloaded.deck
+        if (incoming === oldActive) return
+
+        val currentSpeed = _uiState.value.playbackSpeed
+        val currentRepeat = _uiState.value.repeatMode
+
+        preloadJob?.cancel()
+        preloadJob = null
+        preloadingKey = null
+        preloadedTrack = null
+        failedPreloadKey = null
+        pendingShuffleNextIndex = null
+
+        val allowPlay = requestAudioFocusIfNeeded()
+        if (allowPlay) {
+            registerNoisyReceiver()
+        }
+
+        activeDeck = incoming
+        standbyDeck = oldActive
+
+        oldActive.volume = 0f
+        oldActive.playWhenReady = false
+        oldActive.stop()
+        oldActive.clearMediaItems()
+
+        currentFadeOutGain = 0f
+        currentFadeInGain = 1f
+        incoming.volume = (1.0f * duckVolumeMultiplier).coerceIn(0f, 1f)
+        incoming.setPlaybackSpeed(currentSpeed)
+        incoming.repeatMode = exoDeckRepeatMode(currentRepeat)
+        incoming.playWhenReady = allowPlay
+        if (allowPlay) {
+            incoming.play()
+        }
+
+        val newToken = playGeneration.incrementAndGet()
+        promotePreloadedTrackUiState(preloaded, newToken)
+        _activePlayer.value = incoming
+
+        logger.info("PlayerController", "Activated preloaded track -> ${preloaded.targetItem.id}")
+    }
+
+    private fun promotePreloadedTrackUiState(preloaded: PreloadedTrack, newToken: Long) {
+        loadJob?.cancel()
+        sponsorJob?.cancel()
+        counterpartJob?.cancel()
+        lyricsJob?.cancel()
+        lyricsCandidatesJob?.cancel()
+        likeStatusJob?.cancel()
+        subtitleJob?.cancel()
+        suggestionsJob?.cancel()
+        activeSubtitleCues = emptyList()
+        skippedSegmentIds.clear()
+        suppressedSegmentIds.clear()
+        streamRetryCount = 0
+
+        if (preloaded.resolvedInfo != null) {
+            if (preloaded.key.playbackMode == PlaybackMode.AUDIO) {
+                cachedAudioInfo = preloaded.resolvedInfo
+                cachedVideoInfo = null
+            } else {
+                cachedVideoInfo = preloaded.resolvedInfo
+                cachedAudioInfo = null
+            }
+        } else {
+            cachedAudioInfo = null
+            cachedVideoInfo = null
+        }
+
+        val item = preloaded.targetItem
+        val durMs = activeDeck.duration.takeIf { it > 0 && it != C.TIME_UNSET }
+            ?: ((preloaded.resolvedInfo?.durationSeconds ?: item.durationSeconds ?: 0L) * 1000L)
+
+        _uiState.update { cur ->
+            val updatedQueue = if (preloaded.key.targetIndex in cur.queue.indices &&
+                cur.queue[preloaded.key.targetIndex].id == item.id
+            ) {
+                cur.queue.toMutableList().apply { this[preloaded.key.targetIndex] = item }
+            } else {
+                cur.queue
+            }
+            cur.copy(
+                currentItem = item,
+                resolvedInfo = preloaded.resolvedInfo,
+                queue = updatedQueue,
+                queueIndex = preloaded.key.targetIndex.coerceIn(0, (updatedQueue.size - 1).coerceAtLeast(0)),
+                isOffline = preloaded.isOffline,
+                hasLocalVideo = preloaded.hasLocalVideo,
+                hasLocalAudio = preloaded.hasLocalAudio,
+                isPlaying = activeDeck.isPlaying || activeDeck.playWhenReady,
+                hasUserStartedPlayback = true,
+                isBuffering = activeDeck.playbackState == Player.STATE_BUFFERING,
+                isLoadingStream = false,
+                positionMs = activeDeck.currentPosition.coerceAtLeast(0L),
+                bufferedPositionMs = activeDeck.bufferedPosition.coerceAtLeast(0L),
+                durationMs = durMs,
+                availableVideoQualities = preloaded.qualities,
+                selectedVideoHeight = preloaded.selectedVideoHeight,
+                availableAudioTracks = preloaded.resolvedInfo?.audioTracks.orEmpty(),
+                selectedAudioLanguage = preloaded.selectedAudioLanguage,
+                sponsorSegments = emptyList(),
+                lastSkippedSponsor = null,
+                displayThumbnailUrl = preloaded.displayThumbnailUrl,
+                isResolvingCounterpart = !item.isPlaylist,
+                suggestions = emptyList(),
+                isLoadingSuggestions = !item.isPlaylist,
+                isLoadingAutoplay = false,
+                lyrics = null,
+                isLoadingLyrics = !item.isPlaylist,
+                lyricsCandidates = emptyList(),
+                isLoadingLyricsCandidates = false,
+                likeRating = LikeRating.INDIFFERENT,
+                isUpdatingLike = false,
+                availableSubtitles = preloaded.resolvedInfo?.subtitleTracks.orEmpty(),
+                selectedSubtitleLang = null,
+                currentSubtitleText = null,
+                errorMessage = null
+            )
+        }
+
+        // Publish rich metadata & pre-warmed artwork BEFORE activePlayer switches in PlaybackService
+        publishMediaMetadata(item, preloaded.displayThumbnailUrl, newToken)
+
+        val currentMode = _uiState.value.playbackMode
+        if (!item.isPlaylist) {
+            if (item.title.isNotBlank() && item.title != item.id) {
+                startLyricsFetch(item)
+            }
+            startSuggestionsAndAutoplayFetch(item, currentMode, newToken)
+            likeStatusJob = scope.launch {
+                val settings = settingsRepository.current()
+                val cookie = settings.googleCookieHeader ?: return@launch
+                val rating = runCatching {
+                    innertubeClient.fetchLikeStatus(
+                        videoId = item.id,
+                        mode = item.contentMode,
+                        language = settings.language,
+                        cookieHeader = cookie
+                    )
+                }.getOrDefault(LikeRating.INDIFFERENT)
+                _uiState.update { cur ->
+                    if (newToken == playGeneration.get() && cur.currentItem?.id == item.id) {
+                        cur.copy(likeRating = rating)
+                    } else cur
+                }
+            }
+            counterpartJob = scope.launch {
+                val settings = settingsRepository.current()
+                val match = runCatching {
+                    innertubeClient.resolveCounterparts(item, settings.language, settings.googleCookieHeader)
+                }.getOrNull()
+
+                _uiState.update { cur ->
+                    val active = cur.currentItem
+                    if (newToken != playGeneration.get() || active == null || active.id != item.id) {
+                        cur
+                    } else if (match == null) {
+                        cur.copy(isResolvingCounterpart = false)
+                    } else {
+                        val enriched = active.copy(
+                            counterpartAudioId = active.counterpartAudioId ?: match.audioId,
+                            counterpartAudioThumbnailUrl = active.counterpartAudioThumbnailUrl ?: match.audioThumbnailUrl,
+                            counterpartVideoId = active.counterpartVideoId ?: match.videoId,
+                            counterpartVideoThumbnailUrl = active.counterpartVideoThumbnailUrl ?: match.videoThumbnailUrl
+                        )
+                        val updatedQueue = if (cur.queueIndex in cur.queue.indices && cur.queue[cur.queueIndex].id == enriched.id) {
+                            cur.queue.toMutableList().apply { this[cur.queueIndex] = enriched }
+                        } else {
+                            cur.queue
+                        }
+                        cur.copy(
+                            currentItem = enriched,
+                            queue = updatedQueue,
+                            displayThumbnailUrl = computeDisplayThumbnail(enriched, cur.playbackMode),
+                            isResolvingCounterpart = false
+                        )
+                    }
+                }
+                val updatedState = _uiState.value
+                val updatedCur = updatedState.currentItem
+                if (newToken == playGeneration.get() && updatedCur != null && updatedCur.id == item.id) {
+                    publishMediaMetadata(updatedCur, updatedState.displayThumbnailUrl, newToken)
+                }
+            }
+        }
+
+        loadJob = scope.launch {
+            runCatching { recordWatchAccordingToSettings(item, currentMode) }
+            startSponsorBlockFetch(item.id)
+            if (preloaded.isOffline) {
+                val savedSubs = database.getSavedSubtitleTracks(item.id)
+                if (savedSubs.isNotEmpty()) {
+                    _uiState.update { cur ->
+                        if (newToken == playGeneration.get() && cur.currentItem?.id == item.id) {
+                            cur.copy(availableSubtitles = savedSubs)
+                        } else cur
+                    }
+                }
+            }
+            persistCurrentSessionNow(positionOverrideMs = 0L)
         }
     }
 
     fun stopAndClear() {
         playGeneration.incrementAndGet()
+        resumeOnFocusGain = false
+        finishOutgoingFadeImmediately()
+        clearPreload(stopStandbyDeck = true)
+        failedPreloadKey = null
+        pendingShuffleNextIndex = null
         loadJob?.cancel()
         sponsorJob?.cancel()
         counterpartJob?.cancel()
@@ -2160,8 +3180,12 @@ class PlayerController(
         subtitleJob?.cancel()
         suggestionsJob?.cancel()
         metadataPublishJob?.cancel()
-        exoPlayer.stop()
-        exoPlayer.clearMediaItems()
+        deckA.stop()
+        deckA.clearMediaItems()
+        deckB.stop()
+        deckB.clearMediaItems()
+        unregisterNoisyReceiver()
+        abandonAudioFocus()
         _currentMediaMetadata.value = MediaMetadata.EMPTY
         _uiState.value = PlayerUiState()
         scope.launch(Dispatchers.IO) {

@@ -470,6 +470,8 @@ data class AppSettings(
     val concurrentFragments: Int = 4,
     val previewVideoQuality: String = "best",
     val previewAudioQuality: String = "best",
+    val preloadNextSeconds: Int = DEFAULT_PRELOAD_SECONDS,
+    val crossfadeSeconds: Int = DEFAULT_CROSSFADE_SECONDS,
     val sponsorBlockEnabled: Boolean = false,
     val sponsorBlockCategories: Set<SponsorBlockCategory> = setOf(
         SponsorBlockCategory.SPONSOR,
@@ -494,6 +496,10 @@ data class AppSettings(
         get() = !googleCookieHeader.isNullOrBlank()
 
     companion object {
+        const val DEFAULT_PRELOAD_SECONDS = 15
+        const val DEFAULT_CROSSFADE_SECONDS = 0
+        val PRELOAD_NEXT_OPTIONS = listOf(0, 15, 30, 45, 60)
+
         const val GITHUB_REPO_URL = "https://github.com/Mandingam2/VMTube"
         const val IZZY_ON_DROID_REPO_URL = "https://apt.izzysoft.de/fdroid/repo"
         const val CODEBERG_REPO_URL = "https://codeberg.org/Mandingame/VMTube"
