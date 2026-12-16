@@ -76,6 +76,7 @@ class InnertubeClient(
 
     private val fastPlayerCache = ConcurrentHashMap<String, CachedFastPlayer>()
     private val counterpartCache = ConcurrentHashMap<String, CounterpartMatch>()
+    private val visitorContextLock = Any()
     @Volatile
     private var cachedVisitorContext: VisitorContext? = null
 
@@ -94,67 +95,99 @@ class InnertubeClient(
                 }
             }
         }
-        val fetched = runCatching {
-            val req = Request.Builder()
-                .url("https://www.youtube.com/")
-                .header("User-Agent", DESKTOP_USER_AGENT)
-                .header("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8")
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val html = resp.body?.string().orEmpty()
-                val vd = (VISITOR_DATA_REGEX.find(html) ?: VISITOR_DATA_ALT_REGEX.find(html))
-                    ?.groupValues?.getOrNull(1).orEmpty()
-                val key = API_KEY_REGEX.find(html)?.groupValues?.getOrNull(1).orEmpty()
-                if (vd.isNotBlank()) {
-                    VisitorContext(
-                        visitorData = vd,
-                        apiKey = key,
-                        expiresAtMs = System.currentTimeMillis() + 3L * 60L * 60L * 1000L
-                    )
-                } else null
+        synchronized(visitorContextLock) {
+            val checkTime = System.currentTimeMillis()
+            if (!forceRefresh) {
+                cachedVisitorContext?.let { existing ->
+                    if (checkTime < existing.expiresAtMs && existing.visitorData.isNotBlank()) {
+                        return existing
+                    }
+                }
             }
-        }.getOrNull()
 
-        if (fetched != null) {
-            cachedVisitorContext = fetched
-            return fetched
-        }
-
-        // Secondary fallback via Innertube visitor_id endpoint
-        val fallback = runCatching {
-            val payload = buildJsonObject {
-                put("context", buildJsonObject {
-                    put("client", buildJsonObject {
-                        put("clientName", "VISIONOS")
-                        put("clientVersion", VISIONOS_CLIENT_VERSION)
-                        put("hl", "fr")
-                        put("gl", "FR")
+            // Primary fast path: lightweight ~500-byte JSON visitor_id endpoint
+            val fastContext = runCatching {
+                val payload = buildJsonObject {
+                    put("context", buildJsonObject {
+                        put("client", buildJsonObject {
+                            put("clientName", "VISIONOS")
+                            put("clientVersion", VISIONOS_CLIENT_VERSION)
+                            put("hl", "fr")
+                            put("gl", "FR")
+                        })
                     })
-                })
-            }
-            val req = Request.Builder()
-                .url("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
-                .header("User-Agent", VISIONOS_USER_AGENT)
-                .header("Content-Type", "application/json")
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                val vd = root["responseContext"]?.objOrNull()?.get("visitorData")?.strOrNull().orEmpty()
-                if (vd.isNotBlank()) {
-                    VisitorContext(
-                        visitorData = vd,
-                        apiKey = cachedVisitorContext?.apiKey.orEmpty(),
-                        expiresAtMs = System.currentTimeMillis() + 60L * 60L * 1000L
-                    )
-                } else null
-            }
-        }.getOrNull()
+                }
+                val req = Request.Builder()
+                    .url("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+                    .header("User-Agent", VISIONOS_USER_AGENT)
+                    .header("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                    val vd = root["responseContext"]?.objOrNull()?.get("visitorData")?.strOrNull().orEmpty()
+                    if (vd.isNotBlank()) {
+                        VisitorContext(
+                            visitorData = vd,
+                            apiKey = cachedVisitorContext?.apiKey.orEmpty(),
+                            expiresAtMs = System.currentTimeMillis() + 3L * 60L * 60L * 1000L
+                        )
+                    } else null
+                }
+            }.getOrNull()
 
-        if (fallback != null) cachedVisitorContext = fallback
-        return fallback ?: cachedVisitorContext
+            if (fastContext != null) {
+                cachedVisitorContext = fastContext
+                return fastContext
+            }
+
+            // Secondary HTML fallback: read at most the first ~200 KB and stop as soon as visitorData + apiKey appear
+            val htmlFallback = runCatching {
+                val req = Request.Builder()
+                    .url("https://www.youtube.com/")
+                    .header("User-Agent", DESKTOP_USER_AGENT)
+                    .header("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val reader = resp.body?.charStream() ?: return@use null
+                    reader.use { r ->
+                        val maxChars = 200 * 1024
+                        val sb = StringBuilder(65536)
+                        val buf = CharArray(8192)
+                        var vd = ""
+                        var key = ""
+                        while (sb.length < maxChars) {
+                            val n = r.read(buf)
+                            if (n <= 0) break
+                            sb.append(buf, 0, n)
+                            val chunk = sb.toString()
+                            if (vd.isBlank()) {
+                                vd = (VISITOR_DATA_REGEX.find(chunk) ?: VISITOR_DATA_ALT_REGEX.find(chunk))
+                                    ?.groupValues?.getOrNull(1).orEmpty()
+                            }
+                            if (key.isBlank()) {
+                                key = API_KEY_REGEX.find(chunk)?.groupValues?.getOrNull(1).orEmpty()
+                            }
+                            if (vd.isNotBlank() && key.isNotBlank()) break
+                        }
+                        if (vd.isNotBlank()) {
+                            VisitorContext(
+                                visitorData = vd,
+                                apiKey = key,
+                                expiresAtMs = System.currentTimeMillis() + 3L * 60L * 60L * 1000L
+                            )
+                        } else null
+                    }
+                }
+            }.getOrNull()
+
+            if (htmlFallback != null) {
+                cachedVisitorContext = htmlFallback
+            }
+            return htmlFallback ?: cachedVisitorContext
+        }
     }
 
     suspend fun fetchHomeFeed(
@@ -1524,7 +1557,7 @@ class InnertubeClient(
         }
         val clientId = if (mode == ContentMode.YOUTUBE_MUSIC) "67" else "1"
         val clientVersion = if (mode == ContentMode.YOUTUBE_MUSIC) YTM_CLIENT_VERSION else YT_CLIENT_VERSION
-        val apiKey = ensureVisitorContext()?.apiKey.orEmpty()
+        val apiKey = cachedVisitorContext?.apiKey.orEmpty()
         val url = if (apiKey.isNotBlank()) {
             "$origin/youtubei/v1/$endpoint?key=$apiKey&prettyPrint=false"
         } else {

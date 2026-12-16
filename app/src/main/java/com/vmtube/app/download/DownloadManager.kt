@@ -11,6 +11,8 @@ import com.vmtube.app.core.model.DownloadRequestConfig
 import com.vmtube.app.core.model.DownloadStatus
 import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.storage.StorageManager
+import com.vmtube.app.core.util.DownloadDuplicateFilter
+import com.vmtube.app.core.util.PlannedDownloadTask
 import com.vmtube.app.data.db.VmTubeDatabase
 import com.vmtube.app.data.engine.YtDlpEngine
 import com.vmtube.app.data.network.InnertubeClient
@@ -28,9 +30,17 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
+
+data class DownloadEnqueueResult(
+    val enqueuedJobs: Int,
+    val skippedAlreadyDownloaded: Int,
+    val skippedAlreadyQueued: Int,
+    val isPaused: Boolean
+)
 
 class DownloadManager(
     private val context: Context,
@@ -42,98 +52,240 @@ class DownloadManager(
     private val settingsRepository: SettingsRepository,
     private val logger: AppLogger
 ) {
+    private data class ActiveExecution(
+        val executionId: String,
+        val job: Job
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val queueMutex = Mutex()
-    private val activeTasks = mutableMapOf<String, Job>()
+    private val activeTasks = mutableMapOf<String, ActiveExecution>()
+    private val pausedJobExecutions = mutableSetOf<String>()
+    private val cancelledJobExecutions = mutableSetOf<String>()
 
     private val _jobs = MutableStateFlow<List<DownloadJob>>(emptyList())
     val jobs: StateFlow<List<DownloadJob>> = _jobs.asStateFlow()
 
-    fun enqueue(config: DownloadRequestConfig) {
-        val createdJobs = buildJobsForConfig(config)
-        scope.launch {
-            queueMutex.withLock {
-                _jobs.update { current -> createdJobs + current }
-            }
-            startForegroundServiceIfNeeded()
-            dispatchPendingLocked()
+    private val _isQueuePaused = MutableStateFlow(false)
+    val isQueuePaused: StateFlow<Boolean> = _isQueuePaused.asStateFlow()
+
+    private fun isVersionAlreadyDownloaded(mediaId: String, isVideo: Boolean): Boolean {
+        val dl = database.getDownloadedMediaSync(mediaId) ?: return false
+        return if (isVideo) {
+            dl.hasVideo && storageManager.exists(dl.videoUri)
+        } else {
+            dl.hasAudio && storageManager.exists(dl.audioUri)
         }
     }
 
-    fun enqueueBatch(items: List<MediaItem>, baseConfig: DownloadRequestConfig) {
-        val allJobs = items.flatMap { track ->
-            buildJobsForConfig(baseConfig.copy(item = track, customFileName = null))
-        }
-        if (allJobs.isEmpty()) return
-        scope.launch {
-            queueMutex.withLock {
-                _jobs.update { current -> allJobs.reversed() + current }
-            }
-            startForegroundServiceIfNeeded()
-            dispatchPendingLocked()
-        }
+    private fun existingVersionUri(mediaId: String, isVideo: Boolean): String? {
+        val dl = database.getDownloadedMediaSync(mediaId) ?: return null
+        return if (isVideo) dl.videoUri else dl.audioUri
     }
 
-    private fun buildJobsForConfig(config: DownloadRequestConfig): List<DownloadJob> {
-        val jobs = mutableListOf<DownloadJob>()
-        val item = config.item
-        if (config.mode == DownloadMode.VIDEO || config.mode == DownloadMode.BOTH) {
-            jobs.add(
-                DownloadJob(
-                    jobId = "dl_${UUID.randomUUID().toString().take(10)}",
-                    mediaId = item.id,
-                    title = item.title,
-                    author = item.author,
-                    thumbnailUrl = item.thumbnailUrl,
-                    contentMode = item.contentMode,
-                    isVideo = true,
-                    formatLabel = "${config.videoHeight}p ${config.videoContainer.ext.uppercase()}",
-                    status = DownloadStatus.QUEUED,
-                    requestConfig = config
-                )
+    suspend fun enqueue(config: DownloadRequestConfig): DownloadEnqueueResult = withContext(Dispatchers.IO) {
+        enqueueInternal(listOf(config.item), config, isBatch = false)
+    }
+
+    suspend fun enqueueBatch(
+        items: List<MediaItem>,
+        baseConfig: DownloadRequestConfig
+    ): DownloadEnqueueResult = withContext(Dispatchers.IO) {
+        enqueueInternal(items, baseConfig, isBatch = true)
+    }
+
+    private suspend fun enqueueInternal(
+        items: List<MediaItem>,
+        baseConfig: DownloadRequestConfig,
+        isBatch: Boolean
+    ): DownloadEnqueueResult {
+        var result: DownloadEnqueueResult
+        var shouldStartService = false
+        queueMutex.withLock {
+            val activeKeys = _jobs.value
+                .filter {
+                    it.status == DownloadStatus.QUEUED ||
+                        it.status == DownloadStatus.PAUSED ||
+                        it.status == DownloadStatus.DOWNLOADING ||
+                        it.status == DownloadStatus.PROCESSING
+                }
+                .map { it.mediaId to it.isVideo }
+                .toSet()
+
+            val plan = DownloadDuplicateFilter.filterRequests(
+                items = items,
+                mode = baseConfig.mode,
+                isAlreadyDownloaded = ::isVersionAlreadyDownloaded,
+                activeJobKeys = activeKeys
+            )
+
+            val initialStatus = if (_isQueuePaused.value) DownloadStatus.PAUSED else DownloadStatus.QUEUED
+            val createdJobs = plan.tasks.map { task ->
+                val cfg = if (isBatch) {
+                    baseConfig.copy(item = task.item, customFileName = null)
+                } else {
+                    baseConfig.copy(item = task.item)
+                }
+                buildJobForTask(task, cfg, initialStatus)
+            }
+
+            if (createdJobs.isNotEmpty()) {
+                _jobs.update { current ->
+                    if (isBatch) createdJobs.reversed() + current else createdJobs + current
+                }
+                shouldStartService = !_isQueuePaused.value
+            }
+
+            result = DownloadEnqueueResult(
+                enqueuedJobs = createdJobs.size,
+                skippedAlreadyDownloaded = plan.skippedAlreadyDownloaded,
+                skippedAlreadyQueued = plan.skippedAlreadyQueued,
+                isPaused = _isQueuePaused.value
             )
         }
-        if (config.mode == DownloadMode.AUDIO || config.mode == DownloadMode.BOTH) {
+
+        if (shouldStartService) {
+            startForegroundServiceIfNeeded()
+            dispatchPendingLocked()
+        }
+        return result
+    }
+
+    private fun buildJobForTask(
+        task: PlannedDownloadTask,
+        config: DownloadRequestConfig,
+        initialStatus: DownloadStatus
+    ): DownloadJob {
+        val item = task.item
+        val formatLabel = if (task.isVideo) {
+            "${config.videoHeight}p ${config.videoContainer.ext.uppercase()}"
+        } else {
             val bitrateTag = if (config.audioFormat.supportsBitrate) " ${config.audioBitrate}k" else ""
-            jobs.add(
-                DownloadJob(
-                    jobId = "dl_${UUID.randomUUID().toString().take(10)}",
-                    mediaId = item.id,
-                    title = item.title,
-                    author = item.author,
-                    thumbnailUrl = item.thumbnailUrl,
-                    contentMode = item.contentMode,
-                    isVideo = false,
-                    formatLabel = "${config.audioFormat.ext.uppercase()}$bitrateTag",
-                    status = DownloadStatus.QUEUED,
-                    requestConfig = config
-                )
-            )
+            "${config.audioFormat.ext.uppercase()}$bitrateTag"
         }
-        return jobs
+        return DownloadJob(
+            jobId = "dl_${UUID.randomUUID().toString().take(10)}",
+            mediaId = item.id,
+            title = item.title,
+            author = item.author,
+            thumbnailUrl = item.thumbnailUrl,
+            contentMode = item.contentMode,
+            isVideo = task.isVideo,
+            formatLabel = formatLabel,
+            status = initialStatus,
+            requestConfig = config
+        )
+    }
+
+    fun toggleQueuePaused() {
+        if (_isQueuePaused.value) resumeQueue() else pauseQueue()
+    }
+
+    fun pauseQueue() {
+        scope.launch {
+            val downloadingIds = mutableListOf<String>()
+            queueMutex.withLock {
+                _isQueuePaused.value = true
+                _jobs.update { list ->
+                    list.map { job ->
+                        when (job.status) {
+                            DownloadStatus.QUEUED -> job.copy(
+                                status = DownloadStatus.PAUSED,
+                                speedText = "",
+                                etaText = "",
+                                errorMessage = null
+                            )
+                            DownloadStatus.DOWNLOADING -> {
+                                downloadingIds.add(job.jobId)
+                                activeTasks[job.jobId]?.let { pausedJobExecutions.add(it.executionId) }
+                                job.copy(
+                                    status = DownloadStatus.PAUSED,
+                                    speedText = "",
+                                    etaText = "",
+                                    errorMessage = null
+                                )
+                            }
+                            else -> job
+                        }
+                    }
+                }
+                downloadingIds.forEach { id ->
+                    activeTasks[id]?.job?.cancel()
+                }
+            }
+            downloadingIds.forEach { id ->
+                ytDlpEngine.cancelProcess(id)
+            }
+        }
+    }
+
+    fun resumeQueue() {
+        scope.launch {
+            var hasQueued = false
+            queueMutex.withLock {
+                _isQueuePaused.value = false
+                _jobs.update { list ->
+                    list.map { job ->
+                        if (job.status == DownloadStatus.PAUSED) {
+                            hasQueued = true
+                            job.copy(
+                                status = DownloadStatus.QUEUED,
+                                speedText = "",
+                                etaText = "",
+                                errorMessage = null
+                            )
+                        } else {
+                            if (job.status == DownloadStatus.QUEUED) {
+                                hasQueued = true
+                            }
+                            job
+                        }
+                    }
+                }
+            }
+            if (hasQueued) {
+                startForegroundServiceIfNeeded()
+                dispatchPendingLocked()
+            }
+        }
     }
 
     fun cancelJob(jobId: String) {
         scope.launch {
             ytDlpEngine.cancelProcess(jobId)
             queueMutex.withLock {
-                activeTasks[jobId]?.cancel()
-                activeTasks.remove(jobId)
+                activeTasks[jobId]?.let { active ->
+                    pausedJobExecutions.remove(active.executionId)
+                    cancelledJobExecutions.add(active.executionId)
+                    active.job.cancel()
+                }
                 updateJob(jobId) {
                     if (it.status == DownloadStatus.DONE) it
                     else it.copy(status = DownloadStatus.CANCELLED, errorMessage = null)
                 }
+                val hasRemaining = _jobs.value.any {
+                    it.status == DownloadStatus.QUEUED ||
+                        it.status == DownloadStatus.PAUSED ||
+                        it.status == DownloadStatus.DOWNLOADING ||
+                        it.status == DownloadStatus.PROCESSING
+                }
+                if (!hasRemaining) {
+                    _isQueuePaused.value = false
+                }
             }
+            runCatching { File(context.cacheDir, "dl_stage/$jobId").deleteRecursively() }
             dispatchPendingLocked()
         }
     }
 
     fun retryJob(jobId: String) {
         scope.launch {
+            var paused = false
             queueMutex.withLock {
+                paused = _isQueuePaused.value
                 updateJob(jobId) {
                     it.copy(
-                        status = DownloadStatus.QUEUED,
+                        status = if (paused) DownloadStatus.PAUSED else DownloadStatus.QUEUED,
                         progressPercent = 0f,
                         speedText = "",
                         etaText = "",
@@ -142,8 +294,10 @@ class DownloadManager(
                     )
                 }
             }
-            startForegroundServiceIfNeeded()
-            dispatchPendingLocked()
+            if (!paused) {
+                startForegroundServiceIfNeeded()
+                dispatchPendingLocked()
+            }
         }
     }
 
@@ -153,6 +307,7 @@ class DownloadManager(
                 _jobs.update { list ->
                     list.filter {
                         it.status == DownloadStatus.QUEUED ||
+                            it.status == DownloadStatus.PAUSED ||
                             it.status == DownloadStatus.DOWNLOADING ||
                             it.status == DownloadStatus.PROCESSING
                     }
@@ -162,32 +317,53 @@ class DownloadManager(
     }
 
     private suspend fun dispatchPendingLocked() {
+        if (_isQueuePaused.value) return
         val settings = settingsRepository.current()
         val maxConcurrent = settings.maxConcurrentDownloads.coerceIn(1, 3)
 
         queueMutex.withLock {
+            if (_isQueuePaused.value) return
             val candidates = _jobs.value
                 .filter { it.status == DownloadStatus.QUEUED && !activeTasks.containsKey(it.jobId) }
                 .reversed() // FIFO among queued items
 
             for (job in candidates) {
                 if (activeTasks.size >= maxConcurrent) break
+                val execId = UUID.randomUUID().toString()
                 val worker = scope.launch {
-                    runJob(job)
+                    runJob(job, execId)
                 }
-                activeTasks[job.jobId] = worker
+                activeTasks[job.jobId] = ActiveExecution(execId, worker)
                 updateJob(job.jobId) { it.copy(status = DownloadStatus.DOWNLOADING) }
             }
         }
     }
 
-    private suspend fun runJob(job: DownloadJob) {
+    private suspend fun runJob(job: DownloadJob, executionId: String) {
         val stagingDir = File(context.cacheDir, "dl_stage/${job.jobId}")
         try {
-            val settings = settingsRepository.current()
-            val cookieFile = settingsRepository.getActiveCookieFileOrNull(settings.googleCookieHeader)
             val cfg = job.requestConfig
             val item = cfg.item
+
+            // Secondary guard: never re-download an existing version on disk
+            if (isVersionAlreadyDownloaded(item.id, job.isVideo)) {
+                val existingUri = existingVersionUri(item.id, job.isVideo)
+                updateJob(job.jobId) {
+                    it.copy(
+                        status = DownloadStatus.DONE,
+                        progressPercent = 100f,
+                        outputUri = existingUri,
+                        speedText = "",
+                        etaText = "",
+                        errorMessage = null
+                    )
+                }
+                logger.info("DownloadManager", "Skipped already downloaded ${job.jobId} (${item.id}, video=${job.isVideo})")
+                return
+            }
+
+            val settings = settingsRepository.current()
+            val cookieFile = settingsRepository.getActiveCookieFileOrNull(settings.googleCookieHeader)
 
             var targetId = item.id
             val resolvedModeForUrl = if (!job.isVideo && item.contentMode == ContentMode.YOUTUBE_MUSIC) {
@@ -233,14 +409,17 @@ class DownloadManager(
                     line.contains("[EmbedThumbnail]", ignoreCase = true) ||
                     line.contains("[SponsorBlock]", ignoreCase = true)
                 updateJob(job.jobId) { current ->
-                    if (current.status == DownloadStatus.CANCELLED) current
-                    else current.copy(
-                        status = if (isProcessing) DownloadStatus.PROCESSING else DownloadStatus.DOWNLOADING,
-                        progressPercent = if (pct >= 0f) pct else current.progressPercent,
-                        speedText = speed.ifBlank { current.speedText },
-                        etaText = eta.ifBlank { current.etaText },
-                        statusMessage = line.take(120)
-                    )
+                    if (current.status == DownloadStatus.CANCELLED || current.status == DownloadStatus.PAUSED) {
+                        current
+                    } else {
+                        current.copy(
+                            status = if (isProcessing) DownloadStatus.PROCESSING else DownloadStatus.DOWNLOADING,
+                            progressPercent = if (pct >= 0f) pct else current.progressPercent,
+                            speedText = speed.ifBlank { current.speedText },
+                            etaText = eta.ifBlank { current.etaText },
+                            statusMessage = line.take(120)
+                        )
+                    }
                 }
             }
 
@@ -324,25 +503,64 @@ class DownloadManager(
             }
             logger.info("DownloadManager", "Completed ${job.jobId} -> ${saved.fileName}")
         } catch (_: CancellationException) {
-            updateJob(job.jobId) {
-                it.copy(status = DownloadStatus.CANCELLED)
-            }
+            handleInterruptedJob(job.jobId, executionId, errorMsg = null)
         } catch (t: Throwable) {
-            val msg = t.message ?: "Download failed"
-            if (msg.contains("cancel", ignoreCase = true) || msg.contains("interrupt", ignoreCase = true)) {
-                updateJob(job.jobId) { it.copy(status = DownloadStatus.CANCELLED) }
-            } else {
-                logger.error("DownloadManager", "Failed ${job.jobId}", t)
-                updateJob(job.jobId) {
-                    it.copy(status = DownloadStatus.ERROR, errorMessage = msg)
-                }
-            }
+            handleInterruptedJob(job.jobId, executionId, errorMsg = t.message ?: "Download failed", throwable = t)
         } finally {
-            runCatching { stagingDir.deleteRecursively() }
+            var shouldDeleteStaging = false
             queueMutex.withLock {
-                activeTasks.remove(job.jobId)
+                if (activeTasks[job.jobId]?.executionId == executionId) {
+                    activeTasks.remove(job.jobId)
+                }
+                pausedJobExecutions.remove(executionId)
+                cancelledJobExecutions.remove(executionId)
+                val status = _jobs.value.firstOrNull { it.jobId == job.jobId }?.status
+                shouldDeleteStaging = status != DownloadStatus.PAUSED && status != DownloadStatus.QUEUED
+            }
+            if (shouldDeleteStaging) {
+                runCatching { stagingDir.deleteRecursively() }
             }
             dispatchPendingLocked()
+        }
+    }
+
+    private suspend fun handleInterruptedJob(
+        jobId: String,
+        executionId: String,
+        errorMsg: String?,
+        throwable: Throwable? = null
+    ) {
+        val (wasPaused, wasCancelled) = queueMutex.withLock {
+            (executionId in pausedJobExecutions) to (executionId in cancelledJobExecutions)
+        }
+        val currentStatus = _jobs.value.firstOrNull { it.jobId == jobId }?.status
+        when {
+            wasPaused || currentStatus == DownloadStatus.PAUSED -> {
+                updateJob(jobId) { cur ->
+                    // Preserve QUEUED if user already clicked Resume while unwinding
+                    if (cur.status == DownloadStatus.QUEUED) cur
+                    else cur.copy(
+                        status = DownloadStatus.PAUSED,
+                        speedText = "",
+                        etaText = "",
+                        errorMessage = null
+                    )
+                }
+            }
+            wasCancelled || currentStatus == DownloadStatus.CANCELLED || errorMsg == null ||
+                errorMsg.contains("cancel", ignoreCase = true) ||
+                errorMsg.contains("interrupt", ignoreCase = true) -> {
+                updateJob(jobId) { cur ->
+                    if (cur.status == DownloadStatus.QUEUED || cur.status == DownloadStatus.DONE) cur
+                    else cur.copy(status = DownloadStatus.CANCELLED, errorMessage = null)
+                }
+            }
+            else -> {
+                logger.error("DownloadManager", "Failed $jobId", throwable)
+                updateJob(jobId) {
+                    it.copy(status = DownloadStatus.ERROR, errorMessage = errorMsg)
+                }
+            }
         }
     }
 

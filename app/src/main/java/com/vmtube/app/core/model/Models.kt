@@ -87,6 +87,7 @@ enum class AudioFormat(val ext: String, val mimeType: String, val supportsBitrat
 
 enum class DownloadStatus {
     QUEUED,
+    PAUSED,
     DOWNLOADING,
     PROCESSING,
     DONE,
@@ -146,6 +147,7 @@ data class MediaItem(
     }
 }
 
+@Serializable
 data class FeedShelf(
     val id: String,
     val title: String,

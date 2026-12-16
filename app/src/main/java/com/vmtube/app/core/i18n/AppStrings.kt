@@ -330,6 +330,16 @@ interface AppStrings {
     val settingsAutoplayLabel: String
     val settingsAutoplayDesc: String
 
+    val statusPaused: String
+    val queuePauseDownloadsBtn: String
+    val queueResumeDownloadsBtn: String
+    val queueDownloadsPausedBanner: String
+    val downloadAlreadyDownloadedToast: String
+    val downloadAllAlreadyDownloadedToast: String
+    val downloadAlreadyQueuedToast: String
+    val downloadAddedWhilePausedToast: String
+    val downloadQueuedSkippedFormat: (Int, Int) -> String
+
     fun sponsorCategoryLabel(category: SponsorBlockCategory): String
 }
 
@@ -659,6 +669,18 @@ object FrStrings : AppStrings {
     override val suggestionsRefreshDesc = "Actualiser les suggestions"
     override val settingsAutoplayLabel = "Ajout automatique à la file (Autoplay)"
     override val settingsAutoplayDesc = "Ajoute automatiquement des musiques ou vidéos similaires à la suite selon votre algorithme"
+
+    override val statusPaused = "En pause"
+    override val queuePauseDownloadsBtn = "Mettre en pause"
+    override val queueResumeDownloadsBtn = "Reprendre"
+    override val queueDownloadsPausedBanner = "File de téléchargement en pause"
+    override val downloadAlreadyDownloadedToast = "Déjà téléchargé"
+    override val downloadAllAlreadyDownloadedToast = "Tous les éléments sont déjà téléchargés"
+    override val downloadAlreadyQueuedToast = "Déjà dans la file de téléchargement"
+    override val downloadAddedWhilePausedToast = "Ajouté à la file (en pause)"
+    override val downloadQueuedSkippedFormat: (Int, Int) -> String = { added, skipped ->
+        "$added ajouté(s) • $skipped déjà téléchargé(s) ignoré(s)"
+    }
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
@@ -996,6 +1018,18 @@ object EnStrings : AppStrings {
     override val suggestionsRefreshDesc = "Refresh suggestions"
     override val settingsAutoplayLabel = "Auto-queue similar items (Autoplay)"
     override val settingsAutoplayDesc = "Automatically queues related music or videos using your recommendation algorithm"
+
+    override val statusPaused = "Paused"
+    override val queuePauseDownloadsBtn = "Pause"
+    override val queueResumeDownloadsBtn = "Resume"
+    override val queueDownloadsPausedBanner = "Download queue paused"
+    override val downloadAlreadyDownloadedToast = "Already downloaded"
+    override val downloadAllAlreadyDownloadedToast = "All items are already downloaded"
+    override val downloadAlreadyQueuedToast = "Already in download queue"
+    override val downloadAddedWhilePausedToast = "Added to queue (paused)"
+    override val downloadQueuedSkippedFormat: (Int, Int) -> String = { added, skipped ->
+        "$added queued • $skipped already downloaded skipped"
+    }
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"

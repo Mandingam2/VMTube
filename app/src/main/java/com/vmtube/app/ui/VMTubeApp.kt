@@ -78,6 +78,7 @@ import com.vmtube.app.core.util.ParsedInput
 import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.core.util.YouTubeCookieSanitizer
 import com.vmtube.app.data.network.InnertubeAuthException
+import com.vmtube.app.download.DownloadEnqueueResult
 import com.vmtube.app.ui.components.DownloadSheet
 import com.vmtube.app.ui.components.FullPlayerSheet
 import com.vmtube.app.ui.components.HistorySyncChoiceDialog
@@ -94,7 +95,10 @@ import com.vmtube.app.ui.screens.PlaylistScreen
 import com.vmtube.app.ui.screens.SearchScreen
 import com.vmtube.app.ui.screens.SettingsScreen
 import com.vmtube.app.ui.theme.VMTubeTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -102,10 +106,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicLong
 
 data class HomeUiState(
     val shelves: List<FeedShelf> = emptyList(),
     val isLoading: Boolean = true,
+    val isManualRefreshing: Boolean = false,
     val isOfflineFallback: Boolean = false,
     val errorMessage: String? = null
 )
@@ -163,6 +170,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
     val localHistory = database.history
     val localPlaylists = database.playlists
     val jobs = downloadManager.jobs
+    val isDownloadQueuePaused = downloadManager.isQueuePaused
     val playerState = playerController.uiState
     val engineState = ytDlpEngine.state
     val updateState = appUpdateManager.state
@@ -186,6 +194,8 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
     val remotePickerPlaylists: StateFlow<RemotePlaylistsPickerState> = _remotePickerPlaylists.asStateFlow()
 
     private var initialModeLoaded = false
+    private var homeLoadJob: Job? = null
+    private val homeLoadGeneration = AtomicLong(0L)
 
     init {
         viewModelScope.launch {
@@ -194,18 +204,28 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                 initialModeLoaded = true
                 _contentMode.value = initial.lastContentMode
             }
+            // Start home feed immediately (RAM/disk cache first) before secondary network tasks
+            loadHomeFeed(force = true, userInitiated = false)
             if (initial.isGoogleSignedIn) {
-                healGoogleCookiesFromWebViewIfNeeded(forceCheck = false)
+                launch {
+                    if (healGoogleCookiesFromWebViewIfNeeded(forceCheck = false)) {
+                        loadHomeFeed(force = true, userInitiated = false)
+                    }
+                }
             }
             launch {
+                delay(600L)
                 playerController.restoreLastPlaybackSessionIfNeeded()
             }
             launch {
-                appUpdateManager.checkForUpdates(manual = false)
+                delay(1_200L)
+                if (settingsRepo.current().isGoogleSignedIn) {
+                    refreshGoogleSync()
+                }
             }
-            loadHomeFeed(force = true)
-            if (settingsRepo.current().isGoogleSignedIn) {
-                refreshGoogleSync()
+            launch {
+                delay(2_000L)
+                appUpdateManager.checkForUpdates(manual = false)
             }
         }
     }
@@ -247,7 +267,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             settingsRepo.setLastContentMode(mode)
         }
-        loadHomeFeed(force = true)
+        loadHomeFeed(force = false, userInitiated = false)
         if (_searchState.value.hasSearched && _searchState.value.query.isNotBlank()) {
             submitSearchOrUrl(_searchState.value.query)
         }
@@ -259,7 +279,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
     fun setRecommendationMode(mode: RecommendationMode) {
         viewModelScope.launch {
             settingsRepo.setRecommendationMode(mode)
-            loadHomeFeed(force = true)
+            loadHomeFeed(force = false, userInitiated = false)
         }
     }
 
@@ -270,37 +290,115 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun loadHomeFeed(force: Boolean = false) {
-        if (!force && _homeState.value.shelves.isNotEmpty()) return
+    fun loadHomeFeed(force: Boolean = false, userInitiated: Boolean = false) {
+        homeLoadJob?.cancel()
+        val token = homeLoadGeneration.incrementAndGet()
         val mode = _contentMode.value
-        viewModelScope.launch {
+
+        fun publishShelves(
+            shelves: List<FeedShelf>,
+            isOffline: Boolean,
+            stillRefreshing: Boolean
+        ) {
+            if (token != homeLoadGeneration.get()) return
+            _homeState.value = HomeUiState(
+                shelves = shelves,
+                isLoading = false,
+                isManualRefreshing = stillRefreshing,
+                isOfflineFallback = isOffline,
+                errorMessage = null
+            )
+        }
+
+        homeLoadJob = viewModelScope.launch {
             val curSettings = settingsRepo.current()
             val strs = stringsForLanguage(curSettings.language)
             val recoMode = curSettings.recommendationMode
-            _homeState.update { it.copy(isLoading = true, errorMessage = null) }
+            val isSignedIn = curSettings.isGoogleSignedIn
 
-            runCatching {
+            val cached = app.homeFeedCache.getMemory(mode, recoMode, isSignedIn)
+                ?: app.homeFeedCache.getOrReadDisk(mode, recoMode, isSignedIn)
+
+            if (cached != null && cached.shelves.isNotEmpty()) {
+                publishShelves(cached.shelves, isOffline = false, stillRefreshing = userInitiated)
+                if (!force && !userInitiated && app.homeFeedCache.isFresh(cached)) {
+                    return@launch
+                }
+            } else {
+                _homeState.update {
+                    it.copy(
+                        shelves = emptyList(),
+                        isLoading = true,
+                        isManualRefreshing = userInitiated,
+                        errorMessage = null
+                    )
+                }
+            }
+
+            try {
                 when (recoMode) {
                     RecommendationMode.ONLINE_GOOGLE -> {
-                        val online = app.innertubeClient.fetchHomeFeed(
-                            mode = mode,
-                            language = curSettings.language,
-                            cookieHeader = curSettings.googleCookieHeader
-                        )
-                        if (online.isNotEmpty()) online to false
-                        else buildOfflineHomeShelves(mode, strs) to true
-                    }
-                    RecommendationMode.LOCAL_OFFLINE -> {
-                        val localReco = buildLocalHistoryShelves(mode, curSettings.language, strs, maxSeeds = 3)
-                        if (localReco.isNotEmpty()) {
-                            localReco to false
+                        val online = runCatching {
+                            app.innertubeClient.fetchHomeFeed(
+                                mode = mode,
+                                language = curSettings.language,
+                                cookieHeader = curSettings.googleCookieHeader
+                            )
+                        }.getOrDefault(emptyList())
+                        if (token != homeLoadGeneration.get()) return@launch
+                        if (online.isNotEmpty()) {
+                            app.homeFeedCache.put(mode, recoMode, isSignedIn, online)
+                            publishShelves(online, isOffline = false, stillRefreshing = false)
+                        } else if (cached != null && cached.shelves.isNotEmpty()) {
+                            publishShelves(cached.shelves, isOffline = false, stillRefreshing = false)
                         } else {
                             val offline = buildOfflineHomeShelves(mode, strs)
                             if (offline.isNotEmpty()) {
-                                offline to true
+                                publishShelves(offline, isOffline = true, stillRefreshing = false)
                             } else {
-                                // First-time empty local history: fall back to clean guest feed
-                                app.innertubeClient.fetchHomeFeed(mode, curSettings.language, null) to false
+                                _homeState.value = HomeUiState(
+                                    shelves = emptyList(),
+                                    isLoading = false,
+                                    isManualRefreshing = false,
+                                    isOfflineFallback = true,
+                                    errorMessage = "No content found"
+                                )
+                            }
+                        }
+                    }
+                    RecommendationMode.LOCAL_OFFLINE -> {
+                        val localReco = withTimeoutOrNull(5_000L) {
+                            runCatching {
+                                buildLocalHistoryShelves(mode, curSettings.language, strs, maxSeeds = 2)
+                            }.getOrDefault(emptyList())
+                        }.orEmpty()
+                        if (token != homeLoadGeneration.get()) return@launch
+                        if (localReco.isNotEmpty()) {
+                            app.homeFeedCache.put(mode, recoMode, isSignedIn, localReco)
+                            publishShelves(localReco, isOffline = false, stillRefreshing = false)
+                        } else {
+                            val offline = buildOfflineHomeShelves(mode, strs)
+                            if (offline.isNotEmpty()) {
+                                publishShelves(offline, isOffline = true, stillRefreshing = false)
+                            } else {
+                                val guest = runCatching {
+                                    app.innertubeClient.fetchHomeFeed(mode, curSettings.language, null)
+                                }.getOrDefault(emptyList())
+                                if (token != homeLoadGeneration.get()) return@launch
+                                if (guest.isNotEmpty()) {
+                                    app.homeFeedCache.put(mode, recoMode, isSignedIn, guest)
+                                    publishShelves(guest, isOffline = false, stillRefreshing = false)
+                                } else if (cached != null && cached.shelves.isNotEmpty()) {
+                                    publishShelves(cached.shelves, isOffline = false, stillRefreshing = false)
+                                } else {
+                                    _homeState.value = HomeUiState(
+                                        shelves = emptyList(),
+                                        isLoading = false,
+                                        isManualRefreshing = false,
+                                        isOfflineFallback = false,
+                                        errorMessage = "No content found"
+                                    )
+                                }
                             }
                         }
                     }
@@ -315,50 +413,77 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                             }.getOrDefault(emptyList())
                         }
                         val localDeferred = async {
-                            runCatching {
-                                buildLocalHistoryShelves(mode, curSettings.language, strs, maxSeeds = 2)
-                            }.getOrDefault(emptyList())
+                            withTimeoutOrNull(4_500L) {
+                                runCatching {
+                                    buildLocalHistoryShelves(mode, curSettings.language, strs, maxSeeds = 1)
+                                }.getOrDefault(emptyList())
+                            }.orEmpty()
                         }
+
+                        // Publish primary online feed immediately without waiting for local history seeds
                         val online = onlineDeferred.await()
-                        val local = localDeferred.await()
-                        val onlineIds = online.flatMap { it.items }.map { it.id }.toHashSet()
-                        val dedupedLocal = local.mapNotNull { shelf ->
-                            val fresh = shelf.items.filterNot { it.id in onlineIds }
-                            if (fresh.isNotEmpty()) shelf.copy(items = fresh) else null
-                        }
-                        val combined = when {
-                            online.isNotEmpty() && dedupedLocal.isNotEmpty() -> {
-                                // Show primary personalized Google feed first, then VMTube local-history picks
-                                listOf(online.first()) + dedupedLocal.take(1) + online.drop(1)
+                        if (token != homeLoadGeneration.get()) return@launch
+                        if (online.isNotEmpty()) {
+                            app.homeFeedCache.put(mode, recoMode, isSignedIn, online)
+                            publishShelves(online, isOffline = false, stillRefreshing = false)
+
+                            val local = localDeferred.await()
+                            if (token != homeLoadGeneration.get()) return@launch
+                            val onlineIds = online.flatMap { it.items }.map { it.id }.toHashSet()
+                            val dedupedLocal = local.mapNotNull { shelf ->
+                                val fresh = shelf.items.filterNot { it.id in onlineIds }
+                                if (fresh.isNotEmpty()) shelf.copy(items = fresh) else null
                             }
-                            online.isNotEmpty() -> online
-                            dedupedLocal.isNotEmpty() -> dedupedLocal
-                            else -> emptyList()
+                            if (dedupedLocal.isNotEmpty()) {
+                                val combined = listOf(online.first()) + dedupedLocal.take(1) + online.drop(1)
+                                app.homeFeedCache.put(mode, recoMode, isSignedIn, combined)
+                                publishShelves(combined, isOffline = false, stillRefreshing = false)
+                            }
+                        } else {
+                            val local = localDeferred.await()
+                            if (token != homeLoadGeneration.get()) return@launch
+                            if (local.isNotEmpty()) {
+                                app.homeFeedCache.put(mode, recoMode, isSignedIn, local)
+                                publishShelves(local, isOffline = false, stillRefreshing = false)
+                            } else if (cached != null && cached.shelves.isNotEmpty()) {
+                                publishShelves(cached.shelves, isOffline = false, stillRefreshing = false)
+                            } else {
+                                val offline = buildOfflineHomeShelves(mode, strs)
+                                if (offline.isNotEmpty()) {
+                                    publishShelves(offline, isOffline = true, stillRefreshing = false)
+                                } else {
+                                    _homeState.value = HomeUiState(
+                                        shelves = emptyList(),
+                                        isLoading = false,
+                                        isManualRefreshing = false,
+                                        isOfflineFallback = false,
+                                        errorMessage = "No content found"
+                                    )
+                                }
+                            }
                         }
-                        if (combined.isNotEmpty()) combined to false
-                        else buildOfflineHomeShelves(mode, strs) to true
                     }
                 }
-            }.onSuccess { (shelves, isOffline) ->
-                _homeState.value = HomeUiState(
-                    shelves = shelves,
-                    isLoading = false,
-                    isOfflineFallback = isOffline,
-                    errorMessage = if (shelves.isEmpty()) "No content found" else null
-                )
-            }.onFailure { err ->
+            } catch (_: CancellationException) {
+                // Replaced by newer mode switch or refresh
+            } catch (err: Throwable) {
+                if (token != homeLoadGeneration.get()) return@launch
                 logger.warn("HomeFeed", "Failed to load home feed", err)
-                val offline = buildOfflineHomeShelves(mode, strs)
-                if (offline.isNotEmpty()) {
-                    _homeState.value = HomeUiState(
-                        shelves = offline,
-                        isLoading = false,
-                        isOfflineFallback = true,
-                        errorMessage = null
-                    )
+                if (cached != null && cached.shelves.isNotEmpty()) {
+                    publishShelves(cached.shelves, isOffline = false, stillRefreshing = false)
                 } else {
-                    _homeState.update {
-                        it.copy(isLoading = false, isOfflineFallback = false, errorMessage = err.message ?: "Network error")
+                    val offline = buildOfflineHomeShelves(mode, strs)
+                    if (offline.isNotEmpty()) {
+                        publishShelves(offline, isOffline = true, stillRefreshing = false)
+                    } else {
+                        _homeState.update {
+                            it.copy(
+                                isLoading = false,
+                                isManualRefreshing = false,
+                                isOfflineFallback = false,
+                                errorMessage = err.message ?: "Network error"
+                            )
+                        }
                     }
                 }
             }
@@ -649,12 +774,12 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    fun executeDownload(
+    suspend fun executeDownload(
         config: DownloadRequestConfig,
         batchItems: List<MediaItem>?,
         dontAskLocationAgain: Boolean,
         dontAskFormatQualityAgain: Boolean
-    ) {
+    ): DownloadEnqueueResult {
         viewModelScope.launch {
             if (dontAskLocationAgain) {
                 settingsRepo.setAskDownloadLocation(false)
@@ -674,7 +799,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
-        if (!batchItems.isNullOrEmpty()) {
+        return if (!batchItems.isNullOrEmpty()) {
             downloadManager.enqueueBatch(batchItems, config)
         } else {
             downloadManager.enqueue(config)
@@ -700,7 +825,8 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                 accountEmail = account?.email.orEmpty(),
                 avatarUrl = account?.avatarUrl.orEmpty()
             )
-            loadHomeFeed(force = true)
+            app.homeFeedCache.clearAll()
+            loadHomeFeed(force = true, userInitiated = false)
             refreshGoogleSync()
         }
     }
@@ -710,7 +836,8 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
             settingsRepo.clearGoogleSession()
             _googleSync.value = GoogleSyncState()
             _remotePickerPlaylists.value = RemotePlaylistsPickerState()
-            loadHomeFeed(force = true)
+            app.homeFeedCache.clearAll()
+            loadHomeFeed(force = true, userInitiated = false)
         }
     }
 
@@ -867,6 +994,7 @@ fun VMTubeApp(
     val remotePickerPlaylists by vm.remotePickerPlaylists.collectAsStateWithLifecycle()
     val downloads by vm.downloads.collectAsStateWithLifecycle()
     val jobs by vm.jobs.collectAsStateWithLifecycle()
+    val isDownloadQueuePaused by vm.isDownloadQueuePaused.collectAsStateWithLifecycle()
     val localHistory by vm.localHistory.collectAsStateWithLifecycle()
     val localPlaylists by vm.localPlaylists.collectAsStateWithLifecycle()
     val playerState by vm.playerState.collectAsStateWithLifecycle()
@@ -921,6 +1049,28 @@ fun VMTubeApp(
         }
     }
 
+    fun showFeedback(message: String) {
+        if (playerExpanded || pendingPlaylistPickerItem != null || pendingDownloadSheet != null || pendingActionItem != null) {
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar(message)
+            }
+        }
+    }
+
+    fun formatDownloadResultToast(res: DownloadEnqueueResult, isBatch: Boolean): String = when {
+        res.enqueuedJobs == 0 && res.skippedAlreadyDownloaded > 0 ->
+            if (isBatch) strings.downloadAllAlreadyDownloadedToast else strings.downloadAlreadyDownloadedToast
+        res.enqueuedJobs == 0 && res.skippedAlreadyQueued > 0 ->
+            strings.downloadAlreadyQueuedToast
+        res.enqueuedJobs > 0 && res.skippedAlreadyDownloaded > 0 ->
+            strings.downloadQueuedSkippedFormat(res.enqueuedJobs, res.skippedAlreadyDownloaded)
+        res.enqueuedJobs > 0 && res.isPaused ->
+            strings.downloadAddedWhilePausedToast
+        else -> strings.downloadQueuedToast
+    }
+
     fun triggerDownloadRequest(
         item: MediaItem,
         batchItems: List<MediaItem>? = null,
@@ -929,9 +1079,9 @@ fun VMTubeApp(
         val curSettings = vm.settings.value
         if (modeOverride == null && !curSettings.askFormatQuality && !curSettings.askDownloadLocation) {
             val cfg = vm.buildDefaultDownloadConfig(item)
-            vm.executeDownload(cfg, batchItems, dontAskLocationAgain = false, dontAskFormatQualityAgain = false)
             scope.launch {
-                snackbarHostState.showSnackbar(strings.downloadQueuedToast)
+                val res = vm.executeDownload(cfg, batchItems, dontAskLocationAgain = false, dontAskFormatQualityAgain = false)
+                showFeedback(formatDownloadResultToast(res, isBatch = !batchItems.isNullOrEmpty()))
             }
             return
         }
@@ -951,18 +1101,14 @@ fun VMTubeApp(
             } else {
                 vm.playerController.addToQueue(listOf(item))
             }
-            scope.launch {
-                snackbarHostState.showSnackbar(
-                    if (playNext) strings.addedToQueueNextToast else strings.addedToQueueEndToast
-                )
-            }
+            showFeedback(if (playNext) strings.addedToQueueNextToast else strings.addedToQueueEndToast)
         } else {
             scope.launch {
                 val tracks = vm.resolvePlaylistTracks(item)
                 if (tracks.isNotEmpty()) {
                     if (playNext) vm.playerController.playNextInQueue(tracks)
                     else vm.playerController.addToQueue(tracks)
-                    snackbarHostState.showSnackbar(strings.playlistAddedToQueueToast(tracks.size))
+                    showFeedback(strings.playlistAddedToQueueToast(tracks.size))
                 }
             }
         }
@@ -1137,6 +1283,7 @@ fun VMTubeApp(
                                     contentMode = contentMode,
                                     shelves = homeState.shelves,
                                     isLoading = homeState.isLoading,
+                                    isManualRefreshing = homeState.isManualRefreshing,
                                     errorMessage = homeState.errorMessage,
                                     isSignedIn = settings.isGoogleSignedIn,
                                     accountName = settings.googleAccountName,
@@ -1146,7 +1293,7 @@ fun VMTubeApp(
                                     bottomPadding = bottomPad,
                                     onContentModeChange = { vm.setContentMode(it) },
                                     onRecommendationModeChange = { vm.setRecommendationMode(it) },
-                                    onRefresh = { vm.loadHomeFeed(force = true) },
+                                    onRefresh = { vm.loadHomeFeed(force = true, userInitiated = true) },
                                     onOpenSearch = { activeTab = 1 },
                                     onOpenGoogleSignIn = { showGoogleLogin = true },
                                     onPlayItem = { item, mode, queue ->
@@ -1236,6 +1383,7 @@ fun VMTubeApp(
                                     contentMode = contentMode,
                                     downloads = downloads,
                                     jobs = jobs,
+                                    isDownloadQueuePaused = isDownloadQueuePaused,
                                     localHistory = localHistory,
                                     googleHistory = googleSync.syncedHistory,
                                     localPlaylists = localPlaylists,
@@ -1260,6 +1408,7 @@ fun VMTubeApp(
                                     onCancelJob = { vm.downloadManager.cancelJob(it) },
                                     onRetryJob = { vm.downloadManager.retryJob(it) },
                                     onClearCompletedJobs = { vm.downloadManager.clearCompleted() },
+                                    onTogglePauseDownloads = { vm.downloadManager.toggleQueuePaused() },
                                     onPlayHistoryItem = { item, list ->
                                         vm.playerController.playItem(
                                             item = item,
@@ -1422,6 +1571,9 @@ fun VMTubeApp(
                     FullPlayerSheet(
                         state = playerState,
                         exoPlayer = vm.playerController.exoPlayer,
+                        isExternalModalOpen = pendingPlaylistPickerItem != null ||
+                            pendingDownloadSheet != null ||
+                            pendingActionItem != null,
                         onCollapse = { playerExpanded = false },
                         onSwitchMode = { vm.playerController.switchPlaybackMode(it) },
                         onTogglePlayPause = { vm.playerController.togglePlayPause() },
@@ -1456,16 +1608,14 @@ fun VMTubeApp(
                         onSelectLyricsCandidate = { vm.playerController.selectLyricsCandidate(it) },
                         onRateVideo = { rating ->
                             vm.playerController.setLikeRating(rating) { ok, applied, needsSignIn ->
-                                scope.launch {
-                                    val msg = when {
-                                        needsSignIn -> strings.signInToRateToast
-                                        !ok -> strings.playlistAddFailedToast
-                                        applied == LikeRating.LIKE -> strings.likedAddedToast
-                                        applied == LikeRating.DISLIKE -> strings.dislikedToast
-                                        else -> strings.likedRemovedToast
-                                    }
-                                    snackbarHostState.showSnackbar(msg)
+                                val msg = when {
+                                    needsSignIn -> strings.signInToRateToast
+                                    !ok -> strings.playlistAddFailedToast
+                                    applied == LikeRating.LIKE -> strings.likedAddedToast
+                                    applied == LikeRating.DISLIKE -> strings.dislikedToast
+                                    else -> strings.likedRemovedToast
                                 }
+                                showFeedback(msg)
                             }
                         },
                         onSelectSubtitle = { vm.playerController.selectSubtitleTrack(it) },
@@ -1508,7 +1658,7 @@ fun VMTubeApp(
                         onQuickLike = { target ->
                             scope.launch {
                                 val ok = vm.quickLikeItem(target)
-                                snackbarHostState.showSnackbar(
+                                showFeedback(
                                     if (ok) strings.likedAddedToast else strings.playlistAddFailedToast
                                 )
                             }
@@ -1566,10 +1716,11 @@ fun VMTubeApp(
                         onResolveInfo = { vm.resolveMediaInfoForSheet(it) },
                         onPickFolder = { folderPickerLauncher.launch(null) },
                         onConfirm = { config, dontAskLoc, dontAskFmt ->
-                            vm.executeDownload(config, req.batchItems, dontAskLoc, dontAskFmt)
+                            val batch = req.batchItems
                             pendingDownloadSheet = null
                             scope.launch {
-                                snackbarHostState.showSnackbar(strings.downloadQueuedToast)
+                                val res = vm.executeDownload(config, batch, dontAskLoc, dontAskFmt)
+                                showFeedback(formatDownloadResultToast(res, isBatch = !batch.isNullOrEmpty()))
                             }
                         },
                         onDismiss = { pendingDownloadSheet = null }
@@ -1592,20 +1743,20 @@ fun VMTubeApp(
                         onSelectLocalPlaylist = { pl ->
                             scope.launch {
                                 vm.database.addTrackToPlaylist(pl.id, target)
-                                snackbarHostState.showSnackbar(strings.addedToPlaylistMsg(pl.title))
+                                showFeedback(strings.addedToPlaylistMsg(pl.title))
                             }
                         },
                         onCreateLocalAndAdd = { name ->
                             scope.launch {
                                 val created = vm.database.createPlaylist(name)
                                 vm.database.addTrackToPlaylist(created.id, target)
-                                snackbarHostState.showSnackbar(strings.addedToPlaylistMsg(created.title))
+                                showFeedback(strings.addedToPlaylistMsg(created.title))
                             }
                         },
                         onSelectRemotePlaylist = { pl, mode ->
                             scope.launch {
                                 val ok = vm.addItemToRemotePlaylist(target, pl, mode)
-                                snackbarHostState.showSnackbar(
+                                showFeedback(
                                     if (ok) strings.addedToPlaylistMsg(pl.title) else strings.playlistAddFailedToast
                                 )
                             }
@@ -1613,7 +1764,7 @@ fun VMTubeApp(
                         onCreateRemoteAndAdd = { name, mode ->
                             scope.launch {
                                 val created = vm.createRemotePlaylistAndAdd(target, name, mode)
-                                snackbarHostState.showSnackbar(
+                                showFeedback(
                                     if (created != null) strings.addedToPlaylistMsg(created.title)
                                     else strings.playlistAddFailedToast
                                 )

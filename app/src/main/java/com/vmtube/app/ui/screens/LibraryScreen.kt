@@ -26,6 +26,8 @@ import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Videocam
@@ -33,6 +35,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,6 +90,7 @@ fun LibraryScreen(
     contentMode: ContentMode,
     downloads: List<DownloadedMedia>,
     jobs: List<DownloadJob>,
+    isDownloadQueuePaused: Boolean,
     localHistory: List<WatchHistoryEntry>,
     googleHistory: List<MediaItem>,
     localPlaylists: List<LocalPlaylist>,
@@ -101,6 +105,7 @@ fun LibraryScreen(
     onCancelJob: (String) -> Unit,
     onRetryJob: (String) -> Unit,
     onClearCompletedJobs: () -> Unit,
+    onTogglePauseDownloads: () -> Unit,
     onPlayHistoryItem: (MediaItem, List<MediaItem>) -> Unit,
     onDownloadItem: (MediaItem) -> Unit,
     onAddToPlaylist: (MediaItem) -> Unit,
@@ -152,6 +157,7 @@ fun LibraryScreen(
                 val countSuffix = when (idx) {
                     1 -> jobs.count {
                         it.status == DownloadStatus.QUEUED ||
+                            it.status == DownloadStatus.PAUSED ||
                             it.status == DownloadStatus.DOWNLOADING ||
                             it.status == DownloadStatus.PROCESSING
                     }.takeIf { it > 0 }?.let { " ($it)" }.orEmpty()
@@ -211,16 +217,77 @@ fun LibraryScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        val hasPendingOrActive = jobs.any {
+                            it.status == DownloadStatus.QUEUED ||
+                                it.status == DownloadStatus.PAUSED ||
+                                it.status == DownloadStatus.DOWNLOADING ||
+                                it.status == DownloadStatus.PROCESSING
+                        }
                         val hasFinished = jobs.any {
                             it.status == DownloadStatus.DONE ||
                                 it.status == DownloadStatus.ERROR ||
                                 it.status == DownloadStatus.CANCELLED
                         }
-                        if (hasFinished) {
-                            item {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                    TextButton(onClick = onClearCompletedJobs) {
-                                        Text(strings.queueClearFinishedBtn)
+                        if (hasPendingOrActive || hasFinished) {
+                            item(key = "download_queue_controls") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (hasPendingOrActive) {
+                                        FilledTonalButton(
+                                            onClick = onTogglePauseDownloads,
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isDownloadQueuePaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = if (isDownloadQueuePaused) {
+                                                    strings.queueResumeDownloadsBtn
+                                                } else {
+                                                    strings.queuePauseDownloadsBtn
+                                                }
+                                            )
+                                        }
+                                    } else {
+                                        Spacer(Modifier.width(1.dp))
+                                    }
+                                    if (hasFinished) {
+                                        TextButton(onClick = onClearCompletedJobs) {
+                                            Text(strings.queueClearFinishedBtn)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (isDownloadQueuePaused && hasPendingOrActive) {
+                            item(key = "download_queue_paused_banner") {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Pause,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = strings.queueDownloadsPausedBanner,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                                        )
                                     }
                                 }
                             }
@@ -715,6 +782,7 @@ private fun DownloadJobCard(
                     )
                     val statusTxt = when (job.status) {
                         DownloadStatus.QUEUED -> strings.statusQueued
+                        DownloadStatus.PAUSED -> strings.statusPaused
                         DownloadStatus.DOWNLOADING -> "${strings.statusDownloading} • ${job.progressPercent.toInt()}%"
                         DownloadStatus.PROCESSING -> strings.statusProcessing
                         DownloadStatus.DONE -> strings.statusDone
@@ -734,6 +802,7 @@ private fun DownloadJobCard(
                             DownloadStatus.DONE -> SuccessGreen
                             DownloadStatus.ERROR -> MaterialTheme.colorScheme.error
                             DownloadStatus.PROCESSING -> InfoBlue
+                            DownloadStatus.PAUSED -> MaterialTheme.colorScheme.tertiary
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         maxLines = 1,
@@ -742,7 +811,7 @@ private fun DownloadJobCard(
                 }
 
                 when (job.status) {
-                    DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.PROCESSING -> {
+                    DownloadStatus.QUEUED, DownloadStatus.PAUSED, DownloadStatus.DOWNLOADING, DownloadStatus.PROCESSING -> {
                         IconButton(onClick = onCancel) {
                             Icon(Icons.Rounded.Cancel, contentDescription = strings.cancelBtn)
                         }

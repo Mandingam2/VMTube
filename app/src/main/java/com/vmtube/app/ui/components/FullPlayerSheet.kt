@@ -112,6 +112,7 @@ import com.vmtube.app.ui.theme.SuccessGreen
 fun FullPlayerSheet(
     state: PlayerUiState,
     exoPlayer: ExoPlayer,
+    isExternalModalOpen: Boolean = false,
     onCollapse: () -> Unit,
     onSwitchMode: (PlaybackMode) -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -170,7 +171,8 @@ fun FullPlayerSheet(
         showSubtitlesSheet ||
         showSuggestionsSheet ||
         showQueueSheet ||
-        showFullscreenSuggestionsPanel
+        showFullscreenSuggestionsPanel ||
+        isExternalModalOpen
 
     DisposableEffect(isLandscapeFullscreen) {
         val window = activity?.window
@@ -935,6 +937,7 @@ fun FullPlayerSheet(
             onPlayQueueIndex = onPlayQueueIndex,
             onToggleQueueLock = onToggleQueueLock,
             onToggleAutoplay = onToggleAutoplay,
+            onAddToPlaylist = onAddToPlaylistClick,
             onMoveQueueItem = onMoveQueueItem,
             onRemoveQueueItem = onRemoveQueueItem,
             onToggleShuffle = onToggleShuffle,

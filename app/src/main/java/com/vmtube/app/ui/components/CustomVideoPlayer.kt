@@ -49,7 +49,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAddCheck
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -69,6 +68,7 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -1828,7 +1828,10 @@ private fun FullscreenSuggestionsDrawer(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(50))
-                        .clickable { onAddToPlaylistClick(currentItem) }
+                        .clickable {
+                            onClose()
+                            onAddToPlaylistClick(currentItem)
+                        }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -2035,19 +2038,22 @@ private fun FullscreenSuggestionsDrawer(
                             modifier = Modifier.size(30.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                imageVector = Icons.Rounded.QueuePlayNext,
                                 contentDescription = strings.playNextBtn,
                                 tint = YouTubeAccentRed,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                         IconButton(
-                            onClick = { onAddToQueue(suggested) },
+                            onClick = {
+                                onClose()
+                                onAddToPlaylistClick(suggested)
+                            },
                             modifier = Modifier.size(30.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                                contentDescription = strings.addToQueueBtn,
+                                contentDescription = strings.addToPlaylistTitle,
                                 tint = Color.White.copy(alpha = 0.8f),
                                 modifier = Modifier.size(17.dp)
                             )

@@ -1,0 +1,4 @@
+• Chargement nettement plus rapide de l'accueil (démarrage non bloquant, cache RAM + disque instantané, rendu progressif, optimisation OkHttp/Coil 3 et squelettes de chargement)
+• Mise en pause et reprise de la file de téléchargement dans la Bibliothèque
+• Filtrage automatique des vidéos et musiques déjà téléchargées pour éviter les retéléchargements en double
+• Correctif du bouton « Ajouter à une playlist » dans la file d'attente, les suggestions et le lecteur vidéo plein écran, avec retours Toast visibles

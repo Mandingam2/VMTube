@@ -4,9 +4,15 @@ import android.app.Application
 import android.content.Context
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.disk.directory
+import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.CachePolicy
+import coil3.request.crossfade
 import com.vmtube.app.core.log.AppLogger
 import com.vmtube.app.core.storage.StorageManager
+import com.vmtube.app.data.cache.HomeFeedCache
 import com.vmtube.app.data.db.VmTubeDatabase
 import com.vmtube.app.data.engine.YtDlpEngine
 import com.vmtube.app.data.network.AppUpdateManager
@@ -19,8 +25,12 @@ import com.vmtube.app.player.PlayerController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 class VMTubeApplication : Application(), SingletonImageLoader.Factory {
@@ -34,6 +44,8 @@ class VMTubeApplication : Application(), SingletonImageLoader.Factory {
     lateinit var storageManager: StorageManager
         private set
     lateinit var database: VmTubeDatabase
+        private set
+    lateinit var homeFeedCache: HomeFeedCache
         private set
     lateinit var okHttpClient: OkHttpClient
         private set
@@ -61,9 +73,16 @@ class VMTubeApplication : Application(), SingletonImageLoader.Factory {
         settingsRepository = SettingsRepository(this)
         storageManager = StorageManager(this, appLogger)
         database = VmTubeDatabase(this)
+        homeFeedCache = HomeFeedCache(File(cacheDir, "home_feed_cache"))
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 16
+        }
         okHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
         innertubeClient = InnertubeClient(okHttpClient, appLogger)
@@ -99,8 +118,13 @@ class VMTubeApplication : Application(), SingletonImageLoader.Factory {
             logger = appLogger
         )
 
+        // Defer non-urgent background warmups so cold launch prioritizes the Home feed
         appScope.launch {
-            launch { innertubeClient.warmUp() }
+            launch {
+                delay(700L)
+                innertubeClient.warmUp()
+            }
+            delay(1_200L)
             ytDlpEngine.initAsync()
         }
     }
@@ -110,6 +134,21 @@ class VMTubeApplication : Application(), SingletonImageLoader.Factory {
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient }))
             }
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(context, 0.25)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(context.cacheDir, "image_cache"))
+                    .maxSizeBytes(120L * 1024L * 1024L)
+                    .build()
+            }
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .networkCachePolicy(CachePolicy.ENABLED)
+            .crossfade(120)
             .build()
     }
 

@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAddCheck
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
@@ -76,6 +77,7 @@ import androidx.compose.ui.zIndex
 import androidx.media3.common.Player
 import coil3.compose.AsyncImage
 import com.vmtube.app.core.i18n.LocalAppStrings
+import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.model.QueueOrigin
 import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.player.PlayerUiState
@@ -92,6 +94,7 @@ fun QueueBottomSheet(
     onPlayQueueIndex: (Int) -> Unit,
     onToggleQueueLock: () -> Unit,
     onToggleAutoplay: () -> Unit,
+    onAddToPlaylist: (MediaItem) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
     onRemoveQueueItem: (Int) -> Unit,
     onToggleShuffle: () -> Unit,
@@ -609,7 +612,22 @@ fun QueueBottomSheet(
                                 }
                             }
 
-                            if (!state.isQueueLocked && state.queue.size > 1) {
+                            if (state.isQueueLocked) {
+                                IconButton(
+                                    onClick = {
+                                        onDismiss()
+                                        onAddToPlaylist(qItem)
+                                    },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                        contentDescription = strings.addToPlaylistTitle,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            } else if (state.queue.size > 1) {
                                 IconButton(
                                     onClick = { onRemoveQueueItem(index) },
                                     modifier = Modifier.size(34.dp)

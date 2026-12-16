@@ -23,10 +23,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAddCheck
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbDownOffAlt
@@ -180,7 +180,10 @@ fun SuggestionsBottomSheet(
                     )
                     FilterChip(
                         selected = false,
-                        onClick = { onAddToPlaylist(currentItem) },
+                        onClick = {
+                            onDismiss()
+                            onAddToPlaylist(currentItem)
+                        },
                         label = {
                             Text(
                                 text = strings.addToPlaylistTitle,
@@ -399,25 +402,31 @@ fun SuggestionsBottomSheet(
                                 modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                    imageVector = Icons.Rounded.QueuePlayNext,
                                     contentDescription = strings.playNextBtn,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
                             IconButton(
-                                onClick = { onAddToQueue(suggested) },
+                                onClick = {
+                                    onDismiss()
+                                    onAddToPlaylist(suggested)
+                                },
                                 modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                                    contentDescription = strings.addToQueueBtn,
+                                    contentDescription = strings.addToPlaylistTitle,
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
                             IconButton(
-                                onClick = { onMoreActions(suggested) },
+                                onClick = {
+                                    onDismiss()
+                                    onMoreActions(suggested)
+                                },
                                 modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(

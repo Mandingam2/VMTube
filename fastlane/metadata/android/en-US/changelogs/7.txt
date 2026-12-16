@@ -1,0 +1,4 @@
+• Much faster Home feed loading (non-blocking startup, instant RAM + disk cache, progressive rendering, tuned OkHttp/Coil 3 caches, and loading skeletons)
+• Added Pause / Resume support for the download queue in the Library tab
+• Automatic duplicate filtering to avoid re-downloading already downloaded videos and music
+• Fixed the "Add to playlist" action across the playback queue, suggestions sheet, and fullscreen video player with visible toast feedback
