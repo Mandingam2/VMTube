@@ -505,18 +505,14 @@ class DiscordRpcManager(
                     lastSentPayload = payload
                     lastSentAtMs = nowMs
                     if (!resolvedResult.newToken.isNullOrBlank()) {
-                        if (!resolvedResult.previousToken.isNullOrBlank() &&
-                            resolvedResult.newToken != resolvedResult.previousToken
-                        ) {
-                            deleteRemoteSession(activeTokens.accessToken, resolvedResult.previousToken)
-                        }
                         setHeadlessSessionToken(resolvedResult.newToken)
                     }
-                    val sameToken = resolvedResult.previousToken != null &&
-                        resolvedResult.previousToken == (resolvedResult.newToken ?: headlessSessionToken)
+                    val rotatedToken = !resolvedResult.previousToken.isNullOrBlank() &&
+                        !resolvedResult.newToken.isNullOrBlank() &&
+                        resolvedResult.newToken != resolvedResult.previousToken
                     logger.info(
                         "DiscordRPC",
-                        "Published RPC (playing=${payload.isPlaying}, type=${payload.type}, timestamps=${payload.startTimestampMs != null}, recreated=$shouldRecreate, sameToken=$sameToken): ${payload.details} — ${payload.state}"
+                        "Published RPC (playing=${payload.isPlaying}, type=${payload.type}, timestamps=${payload.startTimestampMs != null}, recreated=$shouldRecreate, rotatedToken=$rotatedToken): ${payload.details} — ${payload.state}"
                     )
                     _state.update {
                         it.copy(
