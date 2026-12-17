@@ -6,12 +6,14 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.vmtube.app.core.model.AppSettings
 import com.vmtube.app.core.model.AudioFormat
 import com.vmtube.app.core.model.AppColorTheme
 import com.vmtube.app.core.model.ContentMode
+import com.vmtube.app.core.model.DiscordOAuthTokens
 import com.vmtube.app.core.model.DownloadMode
 import com.vmtube.app.core.model.HistorySyncMode
 import com.vmtube.app.core.model.RecommendationMode
@@ -82,6 +84,20 @@ class SettingsRepository(private val context: Context) {
         val IGNORED_UPDATE_VERSION = stringPreferencesKey("ignored_update_version")
         val RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         val LAST_PLAYBACK_SESSION = stringPreferencesKey("last_playback_session")
+
+        val ALLOW_MOBILE_DATA_DOWNLOADS = booleanPreferencesKey("allow_mobile_data_downloads")
+        val PRIVATE_BROWSING_ENABLED = booleanPreferencesKey("private_browsing_enabled")
+        val DISCORD_RPC_ENABLED = booleanPreferencesKey("discord_rpc_enabled")
+        val DISCORD_RPC_IN_PRIVATE_MODE = booleanPreferencesKey("discord_rpc_in_private_mode")
+        val DISCORD_ACCESS_TOKEN = stringPreferencesKey("discord_access_token")
+        val DISCORD_REFRESH_TOKEN = stringPreferencesKey("discord_refresh_token")
+        val DISCORD_TOKEN_EXPIRES_AT = longPreferencesKey("discord_token_expires_at")
+        val DISCORD_USERNAME = stringPreferencesKey("discord_username")
+        val DISCORD_DISPLAY_NAME = stringPreferencesKey("discord_display_name")
+        val DISCORD_AVATAR_URL = stringPreferencesKey("discord_avatar_url")
+        val DISCORD_PENDING_PKCE_VERIFIER = stringPreferencesKey("discord_pending_pkce_verifier")
+        val DISCORD_PENDING_OAUTH_STATE = stringPreferencesKey("discord_pending_oauth_state")
+        val DISCORD_HEADLESS_SESSION_TOKEN = stringPreferencesKey("discord_headless_session_token")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -154,7 +170,15 @@ class SettingsRepository(private val context: Context) {
             updateSourceUrl = prefs[Keys.UPDATE_SOURCE_URL]?.takeIf { it.isNotBlank() }
                 ?: AppSettings.DEFAULT_UPDATE_SOURCE_URL,
             ignoredUpdateVersion = prefs[Keys.IGNORED_UPDATE_VERSION]?.takeIf { it.isNotBlank() },
-            recentSearches = recent
+            recentSearches = recent,
+            allowMobileDataDownloads = prefs[Keys.ALLOW_MOBILE_DATA_DOWNLOADS] ?: false,
+            privateBrowsingEnabled = prefs[Keys.PRIVATE_BROWSING_ENABLED] ?: false,
+            discordRpcEnabled = prefs[Keys.DISCORD_RPC_ENABLED] ?: true,
+            discordRpcInPrivateMode = prefs[Keys.DISCORD_RPC_IN_PRIVATE_MODE] ?: false,
+            discordConnected = !prefs[Keys.DISCORD_ACCESS_TOKEN].isNullOrBlank(),
+            discordUsername = prefs[Keys.DISCORD_USERNAME]?.takeIf { it.isNotBlank() },
+            discordDisplayName = prefs[Keys.DISCORD_DISPLAY_NAME]?.takeIf { it.isNotBlank() },
+            discordAvatarUrl = prefs[Keys.DISCORD_AVATAR_URL]?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -324,6 +348,121 @@ class SettingsRepository(private val context: Context) {
     suspend fun setAutoplayEnabled(enabled: Boolean) {
         context.dataStore.edit {
             it[Keys.AUTOPLAY_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setAllowMobileDataDownloads(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.ALLOW_MOBILE_DATA_DOWNLOADS] = enabled }
+    }
+
+    suspend fun setPrivateBrowsingEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.PRIVATE_BROWSING_ENABLED] = enabled }
+    }
+
+    suspend fun setDiscordRpcEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.DISCORD_RPC_ENABLED] = enabled }
+    }
+
+    suspend fun setDiscordRpcInPrivateMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.DISCORD_RPC_IN_PRIVATE_MODE] = enabled }
+    }
+
+    suspend fun saveDiscordPendingOAuth(verifier: String, state: String) {
+        context.dataStore.edit {
+            it[Keys.DISCORD_PENDING_PKCE_VERIFIER] = verifier
+            it[Keys.DISCORD_PENDING_OAUTH_STATE] = state
+        }
+    }
+
+    suspend fun consumeDiscordPendingOAuth(): Pair<String, String>? {
+        var result: Pair<String, String>? = null
+        context.dataStore.edit { prefs ->
+            val v = prefs[Keys.DISCORD_PENDING_PKCE_VERIFIER]
+            val s = prefs[Keys.DISCORD_PENDING_OAUTH_STATE]
+            prefs.remove(Keys.DISCORD_PENDING_PKCE_VERIFIER)
+            prefs.remove(Keys.DISCORD_PENDING_OAUTH_STATE)
+            if (!v.isNullOrBlank() && !s.isNullOrBlank()) {
+                result = v to s
+            }
+        }
+        return result
+    }
+
+    suspend fun saveDiscordSession(
+        accessToken: String,
+        refreshToken: String?,
+        expiresAtMs: Long,
+        username: String,
+        displayName: String,
+        avatarUrl: String?
+    ) {
+        context.dataStore.edit {
+            it[Keys.DISCORD_ACCESS_TOKEN] = accessToken
+            if (!refreshToken.isNullOrBlank()) {
+                it[Keys.DISCORD_REFRESH_TOKEN] = refreshToken
+            } else {
+                it.remove(Keys.DISCORD_REFRESH_TOKEN)
+            }
+            it[Keys.DISCORD_TOKEN_EXPIRES_AT] = expiresAtMs
+            it[Keys.DISCORD_USERNAME] = username
+            it[Keys.DISCORD_DISPLAY_NAME] = displayName
+            if (!avatarUrl.isNullOrBlank()) {
+                it[Keys.DISCORD_AVATAR_URL] = avatarUrl
+            } else {
+                it.remove(Keys.DISCORD_AVATAR_URL)
+            }
+        }
+    }
+
+    suspend fun updateDiscordTokens(
+        accessToken: String,
+        refreshToken: String?,
+        expiresAtMs: Long
+    ) {
+        context.dataStore.edit {
+            it[Keys.DISCORD_ACCESS_TOKEN] = accessToken
+            if (!refreshToken.isNullOrBlank()) {
+                it[Keys.DISCORD_REFRESH_TOKEN] = refreshToken
+            }
+            it[Keys.DISCORD_TOKEN_EXPIRES_AT] = expiresAtMs
+        }
+    }
+
+    suspend fun getDiscordTokens(): DiscordOAuthTokens? {
+        val prefs = context.dataStore.data.first()
+        val access = prefs[Keys.DISCORD_ACCESS_TOKEN]?.takeIf { it.isNotBlank() } ?: return null
+        val refresh = prefs[Keys.DISCORD_REFRESH_TOKEN]?.takeIf { it.isNotBlank() }
+        val expiresAt = prefs[Keys.DISCORD_TOKEN_EXPIRES_AT] ?: 0L
+        return DiscordOAuthTokens(access, refresh, expiresAt)
+    }
+
+    suspend fun getDiscordHeadlessSessionToken(): String? {
+        val prefs = context.dataStore.data.first()
+        return prefs[Keys.DISCORD_HEADLESS_SESSION_TOKEN]?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun saveDiscordHeadlessSessionToken(token: String?) {
+        val normalized = token?.takeIf { it.isNotBlank() }
+        context.dataStore.edit { prefs ->
+            if (normalized != null) {
+                prefs[Keys.DISCORD_HEADLESS_SESSION_TOKEN] = normalized
+            } else {
+                prefs.remove(Keys.DISCORD_HEADLESS_SESSION_TOKEN)
+            }
+        }
+    }
+
+    suspend fun clearDiscordSession() {
+        context.dataStore.edit {
+            it.remove(Keys.DISCORD_ACCESS_TOKEN)
+            it.remove(Keys.DISCORD_REFRESH_TOKEN)
+            it.remove(Keys.DISCORD_TOKEN_EXPIRES_AT)
+            it.remove(Keys.DISCORD_USERNAME)
+            it.remove(Keys.DISCORD_DISPLAY_NAME)
+            it.remove(Keys.DISCORD_AVATAR_URL)
+            it.remove(Keys.DISCORD_PENDING_PKCE_VERIFIER)
+            it.remove(Keys.DISCORD_PENDING_OAUTH_STATE)
+            it.remove(Keys.DISCORD_HEADLESS_SESSION_TOKEN)
         }
     }
 

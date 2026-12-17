@@ -2,6 +2,9 @@ package com.vmtube.app.download
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.core.content.ContextCompat
 import com.vmtube.app.core.log.AppLogger
 import com.vmtube.app.core.model.ContentMode
@@ -12,7 +15,10 @@ import com.vmtube.app.core.model.DownloadStatus
 import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.storage.StorageManager
 import com.vmtube.app.core.util.DownloadDuplicateFilter
+import com.vmtube.app.core.util.NetworkDownloadPolicy
+import com.vmtube.app.core.util.NetworkTransportKind
 import com.vmtube.app.core.util.PlannedDownloadTask
+import com.vmtube.app.core.util.PrivacyPolicy
 import com.vmtube.app.data.db.VmTubeDatabase
 import com.vmtube.app.data.engine.YtDlpEngine
 import com.vmtube.app.data.network.InnertubeClient
@@ -26,6 +32,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -39,7 +47,8 @@ data class DownloadEnqueueResult(
     val enqueuedJobs: Int,
     val skippedAlreadyDownloaded: Int,
     val skippedAlreadyQueued: Int,
-    val isPaused: Boolean
+    val isPaused: Boolean,
+    val waitingForWifi: Boolean = false
 )
 
 class DownloadManager(
@@ -62,12 +71,131 @@ class DownloadManager(
     private val activeTasks = mutableMapOf<String, ActiveExecution>()
     private val pausedJobExecutions = mutableSetOf<String>()
     private val cancelledJobExecutions = mutableSetOf<String>()
+    private val wifiPausedJobIds = mutableSetOf<String>()
 
     private val _jobs = MutableStateFlow<List<DownloadJob>>(emptyList())
     val jobs: StateFlow<List<DownloadJob>> = _jobs.asStateFlow()
 
     private val _isQueuePaused = MutableStateFlow(false)
     val isQueuePaused: StateFlow<Boolean> = _isQueuePaused.asStateFlow()
+
+    private val _isWaitingForWifi = MutableStateFlow(false)
+    val isWaitingForWifi: StateFlow<Boolean> = _isWaitingForWifi.asStateFlow()
+
+    init {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        runCatching {
+            cm?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    scope.launch { onNetworkOrPolicyChanged() }
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    scope.launch { onNetworkOrPolicyChanged() }
+                }
+
+                override fun onLost(network: Network) {
+                    scope.launch { onNetworkOrPolicyChanged() }
+                }
+            })
+        }
+        scope.launch {
+            settingsRepository.settingsFlow
+                .map { it.allowMobileDataDownloads }
+                .distinctUntilChanged()
+                .collect {
+                    onNetworkOrPolicyChanged()
+                }
+        }
+    }
+
+    private fun currentNetworkTransport(): NetworkTransportKind {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return NetworkTransportKind.UNMETERED_WIFI
+        val network = cm.activeNetwork ?: return NetworkTransportKind.OFFLINE
+        val caps = cm.getNetworkCapabilities(network) ?: return NetworkTransportKind.OFFLINE
+        if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            return NetworkTransportKind.OFFLINE
+        }
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> NetworkTransportKind.UNMETERED_WIFI
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> NetworkTransportKind.UNMETERED_WIFI
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) -> NetworkTransportKind.UNMETERED_WIFI
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> NetworkTransportKind.CELLULAR_MOBILE
+            else -> NetworkTransportKind.UNMETERED_WIFI
+        }
+    }
+
+    private suspend fun onNetworkOrPolicyChanged() {
+        val allowMobile = settingsRepository.current().allowMobileDataDownloads
+        val transport = currentNetworkTransport()
+        val mustWaitForWifi = NetworkDownloadPolicy.shouldWaitForWifi(transport, allowMobile)
+        if (mustWaitForWifi) {
+            val toCancel = mutableListOf<String>()
+            queueMutex.withLock {
+                _jobs.update { list ->
+                    list.map { job ->
+                        when (job.status) {
+                            DownloadStatus.QUEUED -> {
+                                wifiPausedJobIds.add(job.jobId)
+                                job.copy(
+                                    status = DownloadStatus.PAUSED,
+                                    speedText = "",
+                                    etaText = "",
+                                    statusMessage = "Wi-Fi",
+                                    errorMessage = null
+                                )
+                            }
+                            DownloadStatus.DOWNLOADING -> {
+                                toCancel.add(job.jobId)
+                                wifiPausedJobIds.add(job.jobId)
+                                activeTasks[job.jobId]?.let { pausedJobExecutions.add(it.executionId) }
+                                job.copy(
+                                    status = DownloadStatus.PAUSED,
+                                    speedText = "",
+                                    etaText = "",
+                                    statusMessage = "Wi-Fi",
+                                    errorMessage = null
+                                )
+                            }
+                            else -> job
+                        }
+                    }
+                }
+                _isWaitingForWifi.value = wifiPausedJobIds.isNotEmpty()
+                toCancel.forEach { id -> activeTasks[id]?.job?.cancel() }
+            }
+            toCancel.forEach { id -> ytDlpEngine.cancelProcess(id) }
+        } else if (NetworkDownloadPolicy.isDownloadAllowed(transport, allowMobile)) {
+            var shouldResume = false
+            queueMutex.withLock {
+                _isWaitingForWifi.value = false
+                if (wifiPausedJobIds.isNotEmpty() && !_isQueuePaused.value) {
+                    _jobs.update { list ->
+                        list.map { job ->
+                            if (job.jobId in wifiPausedJobIds && job.status == DownloadStatus.PAUSED) {
+                                shouldResume = true
+                                job.copy(
+                                    status = DownloadStatus.QUEUED,
+                                    statusMessage = "",
+                                    errorMessage = null
+                                )
+                            } else {
+                                job
+                            }
+                        }
+                    }
+                    wifiPausedJobIds.clear()
+                } else {
+                    wifiPausedJobIds.clear()
+                }
+            }
+            if (shouldResume) {
+                startForegroundServiceIfNeeded()
+                dispatchPendingLocked()
+            }
+        }
+    }
 
     private fun isVersionAlreadyDownloaded(mediaId: String, isVideo: Boolean): Boolean {
         val dl = database.getDownloadedMediaSync(mediaId) ?: return false
@@ -101,6 +229,8 @@ class DownloadManager(
     ): DownloadEnqueueResult {
         var result: DownloadEnqueueResult
         var shouldStartService = false
+        val allowMobile = settingsRepository.current().allowMobileDataDownloads
+        val waitingWifi = NetworkDownloadPolicy.shouldWaitForWifi(currentNetworkTransport(), allowMobile)
         queueMutex.withLock {
             val activeKeys = _jobs.value
                 .filter {
@@ -119,28 +249,39 @@ class DownloadManager(
                 activeJobKeys = activeKeys
             )
 
-            val initialStatus = if (_isQueuePaused.value) DownloadStatus.PAUSED else DownloadStatus.QUEUED
+            val initialStatus = if (_isQueuePaused.value || waitingWifi) DownloadStatus.PAUSED else DownloadStatus.QUEUED
             val createdJobs = plan.tasks.map { task ->
                 val cfg = if (isBatch) {
                     baseConfig.copy(item = task.item, customFileName = null)
                 } else {
                     baseConfig.copy(item = task.item)
                 }
-                buildJobForTask(task, cfg, initialStatus)
+                buildJobForTask(task, cfg, initialStatus).let { built ->
+                    if (waitingWifi) {
+                        wifiPausedJobIds.add(built.jobId)
+                        built.copy(statusMessage = "Wi-Fi")
+                    } else {
+                        built
+                    }
+                }
             }
 
             if (createdJobs.isNotEmpty()) {
                 _jobs.update { current ->
                     if (isBatch) createdJobs.reversed() + current else createdJobs + current
                 }
-                shouldStartService = !_isQueuePaused.value
+                if (waitingWifi) {
+                    _isWaitingForWifi.value = true
+                }
+                shouldStartService = !_isQueuePaused.value && !waitingWifi
             }
 
             result = DownloadEnqueueResult(
                 enqueuedJobs = createdJobs.size,
                 skippedAlreadyDownloaded = plan.skippedAlreadyDownloaded,
                 skippedAlreadyQueued = plan.skippedAlreadyQueued,
-                isPaused = _isQueuePaused.value
+                isPaused = _isQueuePaused.value,
+                waitingForWifi = waitingWifi && createdJobs.isNotEmpty()
             )
         }
 
@@ -222,28 +363,51 @@ class DownloadManager(
     fun resumeQueue() {
         scope.launch {
             var hasQueued = false
+            val allowMobile = settingsRepository.current().allowMobileDataDownloads
+            val waitingWifi = NetworkDownloadPolicy.shouldWaitForWifi(currentNetworkTransport(), allowMobile)
             queueMutex.withLock {
                 _isQueuePaused.value = false
-                _jobs.update { list ->
-                    list.map { job ->
-                        if (job.status == DownloadStatus.PAUSED) {
-                            hasQueued = true
-                            job.copy(
-                                status = DownloadStatus.QUEUED,
-                                speedText = "",
-                                etaText = "",
-                                errorMessage = null
-                            )
-                        } else {
-                            if (job.status == DownloadStatus.QUEUED) {
-                                hasQueued = true
+                if (waitingWifi) {
+                    _jobs.update { list ->
+                        list.map { job ->
+                            if (job.status == DownloadStatus.PAUSED || job.status == DownloadStatus.QUEUED) {
+                                wifiPausedJobIds.add(job.jobId)
+                                job.copy(
+                                    status = DownloadStatus.PAUSED,
+                                    statusMessage = "Wi-Fi",
+                                    errorMessage = null
+                                )
+                            } else {
+                                job
                             }
-                            job
+                        }
+                    }
+                    _isWaitingForWifi.value = wifiPausedJobIds.isNotEmpty()
+                } else {
+                    wifiPausedJobIds.clear()
+                    _isWaitingForWifi.value = false
+                    _jobs.update { list ->
+                        list.map { job ->
+                            if (job.status == DownloadStatus.PAUSED) {
+                                hasQueued = true
+                                job.copy(
+                                    status = DownloadStatus.QUEUED,
+                                    speedText = "",
+                                    etaText = "",
+                                    statusMessage = "",
+                                    errorMessage = null
+                                )
+                            } else {
+                                if (job.status == DownloadStatus.QUEUED) {
+                                    hasQueued = true
+                                }
+                                job
+                            }
                         }
                     }
                 }
             }
-            if (hasQueued) {
+            if (hasQueued && !waitingWifi) {
                 startForegroundServiceIfNeeded()
                 dispatchPendingLocked()
             }
@@ -259,6 +423,8 @@ class DownloadManager(
                     cancelledJobExecutions.add(active.executionId)
                     active.job.cancel()
                 }
+                wifiPausedJobIds.remove(jobId)
+                _isWaitingForWifi.value = wifiPausedJobIds.isNotEmpty()
                 updateJob(jobId) {
                     if (it.status == DownloadStatus.DONE) it
                     else it.copy(status = DownloadStatus.CANCELLED, errorMessage = null)
@@ -271,6 +437,8 @@ class DownloadManager(
                 }
                 if (!hasRemaining) {
                     _isQueuePaused.value = false
+                    wifiPausedJobIds.clear()
+                    _isWaitingForWifi.value = false
                 }
             }
             runCatching { File(context.cacheDir, "dl_stage/$jobId").deleteRecursively() }
@@ -281,20 +449,27 @@ class DownloadManager(
     fun retryJob(jobId: String) {
         scope.launch {
             var paused = false
+            val allowMobile = settingsRepository.current().allowMobileDataDownloads
+            val waitingWifi = NetworkDownloadPolicy.shouldWaitForWifi(currentNetworkTransport(), allowMobile)
             queueMutex.withLock {
                 paused = _isQueuePaused.value
+                val targetStatus = if (paused || waitingWifi) DownloadStatus.PAUSED else DownloadStatus.QUEUED
+                if (waitingWifi) {
+                    wifiPausedJobIds.add(jobId)
+                    _isWaitingForWifi.value = true
+                }
                 updateJob(jobId) {
                     it.copy(
-                        status = if (paused) DownloadStatus.PAUSED else DownloadStatus.QUEUED,
+                        status = targetStatus,
                         progressPercent = 0f,
                         speedText = "",
                         etaText = "",
-                        statusMessage = "",
+                        statusMessage = if (waitingWifi) "Wi-Fi" else "",
                         errorMessage = null
                     )
                 }
             }
-            if (!paused) {
+            if (!paused && !waitingWifi) {
                 startForegroundServiceIfNeeded()
                 dispatchPendingLocked()
             }
@@ -319,6 +494,9 @@ class DownloadManager(
     private suspend fun dispatchPendingLocked() {
         if (_isQueuePaused.value) return
         val settings = settingsRepository.current()
+        if (NetworkDownloadPolicy.shouldWaitForWifi(currentNetworkTransport(), settings.allowMobileDataDownloads)) {
+            return
+        }
         val maxConcurrent = settings.maxConcurrentDownloads.coerceIn(1, 3)
 
         queueMutex.withLock {
@@ -363,7 +541,11 @@ class DownloadManager(
             }
 
             val settings = settingsRepository.current()
-            val cookieFile = settingsRepository.getActiveCookieFileOrNull(settings.googleCookieHeader)
+            val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(
+                settings.googleCookieHeader,
+                settings.privateBrowsingEnabled
+            )
+            val cookieFile = settingsRepository.getActiveCookieFileOrNull(effectiveCookie)
 
             var targetId = item.id
             val resolvedModeForUrl = if (!job.isVideo && item.contentMode == ContentMode.YOUTUBE_MUSIC) {

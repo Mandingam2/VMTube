@@ -80,6 +80,34 @@ object CounterpartMatcher {
         "the", "and", "feat", "ft", "with", "prod", "by", "vs",
         "official", "video", "audio", "music", "clip", "officiel", "lyrics", "paroles"
     )
+    private val ALBUM_METRIC_NOISE_REGEX = Regex(
+        """\b\d[\d\s.,]*(?:[kmb]|m[il]+ions?|milliards?)?\s*(?:de\s+|d['’])?(?:lectures?|plays?|views?|vues?|écoutes?|ecoutes?|streams?|likes?|j['’]aime|subscribers?|abonnés?|abonnes?|songs?|titres?|chansons?|tracks?|videos?|vidéos?|episodes?|épisodes?)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val ALBUM_RELATIVE_TIME_REGEX = Regex(
+        """^(?:il y a\s+\d+|(?:\d+\s+)?(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?|secondes?|heures?|jours?|semaines?|mois|ans?)\s+ago)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val ALBUM_NOISE_LABELS = AUTHOR_NOISE_LABELS + setOf("playlist", "artist", "artiste")
+
+    /**
+     * Filters out YouTube Music play counts (e.g. `"24 M lectures"`), durations,
+     * relative dates, and item-type labels mistakenly parsed as an album name.
+     */
+    fun sanitizeAlbumName(raw: String?): String? {
+        val cleaned = raw
+            ?.replace('\u00A0', ' ')
+            ?.replace('\u202F', ' ')
+            ?.let { WHITESPACE_REGEX.replace(it, " ").trim() }
+            ?.takeIf { it.isNotBlank() }
+            ?: return null
+        val lower = cleaned.lowercase(Locale.ROOT)
+        if (lower in ALBUM_NOISE_LABELS) return null
+        if (UrlParser.parseDurationText(cleaned) != null) return null
+        if (ALBUM_METRIC_NOISE_REGEX.containsMatchIn(cleaned)) return null
+        if (ALBUM_RELATIVE_TIME_REGEX.containsMatchIn(cleaned)) return null
+        return cleaned
+    }
 
     /**
      * Upgrades YouTube Music square album artwork URLs (`=w120-h120-l90-rj`, etc.)

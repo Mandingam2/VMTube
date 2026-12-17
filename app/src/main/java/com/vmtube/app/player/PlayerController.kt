@@ -55,6 +55,7 @@ import com.vmtube.app.core.model.VideoStreamOption
 import com.vmtube.app.core.storage.StorageManager
 import com.vmtube.app.core.util.CounterpartMatcher
 import com.vmtube.app.core.util.PlaybackTransitionEngine
+import com.vmtube.app.core.util.PrivacyPolicy
 import com.vmtube.app.core.util.QueueEditor
 import com.vmtube.app.core.util.SubtitleParser
 import com.vmtube.app.data.db.VmTubeDatabase
@@ -580,6 +581,10 @@ class PlayerController(
     private suspend fun recordWatchAccordingToSettings(item: MediaItem, playbackMode: PlaybackMode) {
         if (item.id.isBlank() || item.isPlaylist) return
         val settings = settingsRepository.current()
+        if (settings.privateBrowsingEnabled) {
+            watchHistorySyncJob?.cancel()
+            return
+        }
         val isSignedIn = settings.isGoogleSignedIn
 
         // If signed in with Google and user hasn't chosen their history sync preference yet,
@@ -588,13 +593,16 @@ class PlayerController(
             return
         }
 
-        val saveLocal = !isSignedIn ||
-            settings.historySyncMode == HistorySyncMode.LOCAL_ONLY ||
-            settings.historySyncMode == HistorySyncMode.BOTH
-        val syncGoogle = isSignedIn && (
-            settings.historySyncMode == HistorySyncMode.GOOGLE_ONLY ||
-                settings.historySyncMode == HistorySyncMode.BOTH
-            )
+        val saveLocal = PrivacyPolicy.shouldRecordLocalHistory(
+            privateBrowsing = false,
+            isSignedIn = isSignedIn,
+            historySyncMode = settings.historySyncMode
+        )
+        val syncGoogle = PrivacyPolicy.shouldSyncGoogleHistory(
+            privateBrowsing = false,
+            isSignedIn = isSignedIn,
+            historySyncMode = settings.historySyncMode
+        )
 
         if (saveLocal) {
             withContext(Dispatchers.IO) {
@@ -664,6 +672,10 @@ class PlayerController(
             savedAtMs = System.currentTimeMillis()
         )
         scope.launch(Dispatchers.IO) {
+            val s = runCatching { settingsRepository.current() }.getOrNull()
+            if (s != null && !PrivacyPolicy.shouldPersistPlaybackSession(s.privateBrowsingEnabled)) {
+                return@launch
+            }
             runCatching { settingsRepository.saveLastPlaybackSession(session) }
         }
     }
@@ -721,6 +733,7 @@ class PlayerController(
         streamRetryCount = 0
 
         val normalizedItem = item.copy(
+            album = CounterpartMatcher.sanitizeAlbumName(item.album),
             thumbnailUrl = CounterpartMatcher.normalizeHighResThumbnail(item.thumbnailUrl, item.id),
             counterpartAudioThumbnailUrl = item.counterpartAudioThumbnailUrl?.let {
                 CounterpartMatcher.normalizeHighResThumbnail(it, item.counterpartAudioId ?: item.id)
@@ -807,7 +820,10 @@ class PlayerController(
             startSuggestionsAndAutoplayFetch(normalizedItem, resolvedInitialMode, token)
             likeStatusJob = scope.launch {
                 val settings = settingsRepository.current()
-                val cookie = settings.googleCookieHeader ?: return@launch
+                val cookie = PrivacyPolicy.effectiveGoogleCookie(
+                    settings.googleCookieHeader,
+                    settings.privateBrowsingEnabled
+                ) ?: return@launch
                 val rating = runCatching {
                     innertubeClient.fetchLikeStatus(
                         videoId = normalizedItem.id,
@@ -822,8 +838,12 @@ class PlayerController(
             }
             counterpartJob = scope.launch {
                 val settings = settingsRepository.current()
+                val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(
+                    settings.googleCookieHeader,
+                    settings.privateBrowsingEnabled
+                )
                 val match = runCatching {
-                    innertubeClient.resolveCounterparts(normalizedItem, settings.language, settings.googleCookieHeader)
+                    innertubeClient.resolveCounterparts(normalizedItem, settings.language, effectiveCookie)
                 }.getOrNull()
 
                 _uiState.update { cur ->
@@ -834,6 +854,7 @@ class PlayerController(
                         cur.copy(isResolvingCounterpart = false)
                     } else {
                         val enriched = active.copy(
+                            album = CounterpartMatcher.sanitizeAlbumName(active.album) ?: CounterpartMatcher.sanitizeAlbumName(match.album),
                             counterpartAudioId = active.counterpartAudioId ?: match.audioId,
                             counterpartAudioThumbnailUrl = active.counterpartAudioThumbnailUrl ?: match.audioThumbnailUrl,
                             counterpartVideoId = active.counterpartVideoId ?: match.videoId,
@@ -980,11 +1001,16 @@ class PlayerController(
                     (targetMode == PlaybackMode.AUDIO && workingItem.counterpartAudioId == null)
                 if (missingRequestedSide && !workingItem.isPlaylist) {
                     val settings = settingsRepository.current()
+                    val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(
+                        settings.googleCookieHeader,
+                        settings.privateBrowsingEnabled
+                    )
                     val match = runCatching {
-                        innertubeClient.resolveCounterparts(workingItem, settings.language, settings.googleCookieHeader)
+                        innertubeClient.resolveCounterparts(workingItem, settings.language, effectiveCookie)
                     }.getOrNull()
                     if (match != null) {
                         workingItem = workingItem.copy(
+                            album = CounterpartMatcher.sanitizeAlbumName(workingItem.album) ?: CounterpartMatcher.sanitizeAlbumName(match.album),
                             counterpartAudioId = workingItem.counterpartAudioId ?: match.audioId,
                             counterpartAudioThumbnailUrl = workingItem.counterpartAudioThumbnailUrl ?: match.audioThumbnailUrl,
                             counterpartVideoId = workingItem.counterpartVideoId ?: match.videoId,
@@ -1486,7 +1512,9 @@ class PlayerController(
                 } else {
                     item.counterpartVideoId ?: item.id
                 }
-                val cookieForMode = when (settings.recommendationMode) {
+                val cookieForMode = if (settings.privateBrowsingEnabled) {
+                    null
+                } else when (settings.recommendationMode) {
                     RecommendationMode.LOCAL_OFFLINE -> null
                     RecommendationMode.ONLINE_GOOGLE, RecommendationMode.BOTH -> settings.googleCookieHeader
                 }
@@ -1725,7 +1753,11 @@ class PlayerController(
         logStreamChoice: Boolean = true
     ): PreparedOnlineMedia {
         val settings = settingsRepository.current()
-        val cookieFile = settingsRepository.getActiveCookieFileOrNull(settings.googleCookieHeader)
+        val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(
+            settings.googleCookieHeader,
+            settings.privateBrowsingEnabled
+        )
+        val cookieFile = settingsRepository.getActiveCookieFileOrNull(effectiveCookie)
 
         val cpAudioId = item.counterpartAudioId
         val cpVideoId = item.counterpartVideoId
@@ -1761,7 +1793,7 @@ class PlayerController(
         val updatedItem = item.copy(
             title = if (item.title.isBlank() || item.title == item.id) info.title.ifBlank { item.title } else item.title,
             author = item.author.ifBlank { info.author },
-            album = item.album ?: info.album,
+            album = CounterpartMatcher.sanitizeAlbumName(item.album) ?: CounterpartMatcher.sanitizeAlbumName(info.album),
             durationSeconds = item.durationSeconds ?: info.durationSeconds,
             thumbnailUrl = pickHigherResThumb(item.thumbnailUrl, info.thumbnailUrl, item.id),
             counterpartAudioId = item.counterpartAudioId ?: cpAudioId,
@@ -1962,7 +1994,7 @@ class PlayerController(
             val mergedItem = latestCur.copy(
                 title = if (latestCur.title.isBlank() || latestCur.title == latestCur.id) updatedItem.title else latestCur.title,
                 author = latestCur.author.ifBlank { updatedItem.author },
-                album = latestCur.album?.takeIf { it.isNotBlank() } ?: updatedItem.album,
+                album = CounterpartMatcher.sanitizeAlbumName(latestCur.album) ?: CounterpartMatcher.sanitizeAlbumName(updatedItem.album),
                 durationSeconds = latestCur.durationSeconds ?: updatedItem.durationSeconds,
                 thumbnailUrl = pickHigherResThumb(latestCur.thumbnailUrl, info.thumbnailUrl, latestCur.id),
                 counterpartAudioId = latestCur.counterpartAudioId ?: updatedItem.counterpartAudioId,
@@ -2197,7 +2229,7 @@ class PlayerController(
         val isMusic = item.contentMode == ContentMode.YOUTUBE_MUSIC ||
             item.mediaKind == MediaKind.SONG ||
             (_uiState.value.playbackMode == PlaybackMode.AUDIO && !item.counterpartAudioId.isNullOrBlank())
-        val resolvedAlbum = item.album?.takeIf { it.isNotBlank() }
+        val resolvedAlbum = CounterpartMatcher.sanitizeAlbumName(item.album)
             ?: if (isMusic) resolvedArtist else null
         return MediaMetadata.Builder()
             .setTitle(resolvedTitle)
@@ -2369,6 +2401,7 @@ class PlayerController(
         if (abandonFocus) {
             abandonAudioFocus()
         }
+        _uiState.update { if (it.isPlaying) it.copy(isPlaying = false) else it }
     }
 
     fun play() {
@@ -3107,7 +3140,10 @@ class PlayerController(
             startSuggestionsAndAutoplayFetch(item, currentMode, newToken)
             likeStatusJob = scope.launch {
                 val settings = settingsRepository.current()
-                val cookie = settings.googleCookieHeader ?: return@launch
+                val cookie = PrivacyPolicy.effectiveGoogleCookie(
+                    settings.googleCookieHeader,
+                    settings.privateBrowsingEnabled
+                ) ?: return@launch
                 val rating = runCatching {
                     innertubeClient.fetchLikeStatus(
                         videoId = item.id,
@@ -3124,8 +3160,12 @@ class PlayerController(
             }
             counterpartJob = scope.launch {
                 val settings = settingsRepository.current()
+                val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(
+                    settings.googleCookieHeader,
+                    settings.privateBrowsingEnabled
+                )
                 val match = runCatching {
-                    innertubeClient.resolveCounterparts(item, settings.language, settings.googleCookieHeader)
+                    innertubeClient.resolveCounterparts(item, settings.language, effectiveCookie)
                 }.getOrNull()
 
                 _uiState.update { cur ->
@@ -3136,6 +3176,7 @@ class PlayerController(
                         cur.copy(isResolvingCounterpart = false)
                     } else {
                         val enriched = active.copy(
+                            album = CounterpartMatcher.sanitizeAlbumName(active.album) ?: CounterpartMatcher.sanitizeAlbumName(match.album),
                             counterpartAudioId = active.counterpartAudioId ?: match.audioId,
                             counterpartAudioThumbnailUrl = active.counterpartAudioThumbnailUrl ?: match.audioThumbnailUrl,
                             counterpartVideoId = active.counterpartVideoId ?: match.videoId,

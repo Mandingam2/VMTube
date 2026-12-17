@@ -48,7 +48,8 @@ import kotlin.math.roundToInt
 fun ContentModeToggle(
     mode: ContentMode,
     onModeChange: (ContentMode) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     val strings = LocalAppStrings.current
     val density = LocalDensity.current
@@ -89,7 +90,7 @@ fun ContentModeToggle(
         color = MaterialTheme.colorScheme.surfaceVariant,
         tonalElevation = 2.dp
     ) {
-        Box(modifier = Modifier.padding(3.dp)) {
+        Box(modifier = Modifier.padding(if (compact) 2.dp else 3.dp)) {
             if (ytWidthPx > 0f && ytmWidthPx > 0f && pillHeightPx > 0f) {
                 Box(
                     modifier = Modifier
@@ -111,6 +112,7 @@ fun ContentModeToggle(
                     selected = mode == ContentMode.YOUTUBE,
                     fallbackSelectedBg = if (ytWidthPx <= 0f) ytColor else Color.Transparent,
                     activeContentColor = activeContentColor,
+                    compact = compact,
                     onClick = { onModeChange(ContentMode.YOUTUBE) },
                     modifier = Modifier.onSizeChanged { sz ->
                         ytWidthPx = sz.width.toFloat()
@@ -123,6 +125,7 @@ fun ContentModeToggle(
                     selected = mode == ContentMode.YOUTUBE_MUSIC,
                     fallbackSelectedBg = if (ytmWidthPx <= 0f) ytmColor else Color.Transparent,
                     activeContentColor = activeContentColor,
+                    compact = compact,
                     onClick = { onModeChange(ContentMode.YOUTUBE_MUSIC) },
                     modifier = Modifier.onSizeChanged { sz ->
                         ytmWidthPx = sz.width.toFloat()
@@ -141,6 +144,7 @@ private fun ModePillSegment(
     selected: Boolean,
     fallbackSelectedBg: Color,
     activeContentColor: Color,
+    compact: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -160,22 +164,26 @@ private fun ModePillSegment(
                 indication = null,
                 onClick = onClick
             )
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(
+                horizontal = if (compact) 7.dp else 12.dp,
+                vertical = if (compact) 5.dp else 6.dp
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp)
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = contentColor,
-            modifier = Modifier.size(16.dp)
+            modifier = Modifier.size(if (compact) 14.dp else 16.dp)
         )
         Text(
             text = label,
             color = contentColor,
-            style = MaterialTheme.typography.labelMedium,
+            style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

@@ -1,4 +1,8 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@file:OptIn(
+    ExperimentalMaterial3Api::class,
+    ExperimentalFoundationApi::class,
+    ExperimentalLayoutApi::class
+)
 
 package com.vmtube.app.ui.screens
 
@@ -7,6 +11,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +37,8 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -91,6 +99,8 @@ fun LibraryScreen(
     downloads: List<DownloadedMedia>,
     jobs: List<DownloadJob>,
     isDownloadQueuePaused: Boolean,
+    isWaitingForWifi: Boolean = false,
+    isPrivateBrowsing: Boolean = false,
     localHistory: List<WatchHistoryEntry>,
     googleHistory: List<MediaItem>,
     localPlaylists: List<LocalPlaylist>,
@@ -99,6 +109,7 @@ fun LibraryScreen(
     isSyncingGoogle: Boolean,
     bottomPadding: Dp,
     onContentModeChange: (ContentMode) -> Unit,
+    onTogglePrivateBrowsing: () -> Unit = {},
     onPlayDownloaded: (DownloadedMedia, PlaybackMode) -> Unit,
     onDownloadMissingVersion: (DownloadedMedia, DownloadMode) -> Unit,
     onDeleteDownloaded: (DownloadedMedia) -> Unit,
@@ -112,6 +123,7 @@ fun LibraryScreen(
     onClearLocalHistory: () -> Unit,
     onRefreshGoogleSync: () -> Unit,
     onCreateLocalPlaylist: (String) -> Unit,
+    onCreateRemotePlaylist: (String, ContentMode) -> Unit = { _, _ -> },
     onOpenLocalPlaylist: (LocalPlaylist) -> Unit,
     onOpenGooglePlaylist: (PlaylistDetails) -> Unit,
     onOpenActions: (MediaItem) -> Unit,
@@ -129,26 +141,62 @@ fun LibraryScreen(
 
     var pendingDeleteMedia by remember { mutableStateOf<DownloadedMedia?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var createPlaylistDestination by remember { mutableIntStateOf(0) } // 0=Local, 1=YouTube, 2=YT Music
     var newPlaylistName by remember { mutableStateOf("") }
     var historySubTab by remember { mutableIntStateOf(0) } // 0 = Local, 1 = Google
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
-            title = { Text(strings.navLibrary) },
+            title = {
+                Text(
+                    text = strings.navLibrary,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
             actions = {
                 ContentModeToggle(
                     mode = contentMode,
-                    onModeChange = onContentModeChange
+                    onModeChange = onContentModeChange,
+                    compact = true
                 )
-                if (isGoogleSignedIn) {
-                    IconButton(onClick = onRefreshGoogleSync, enabled = !isSyncingGoogle) {
-                        if (isSyncingGoogle) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(2.dp))
+                IconButton(
+                    onClick = onTogglePrivateBrowsing,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.VisibilityOff,
+                        contentDescription = strings.privateBrowsingLabel,
+                        tint = if (isPrivateBrowsing) {
+                            MaterialTheme.colorScheme.primary
                         } else {
-                            Icon(Icons.Rounded.Refresh, contentDescription = strings.googleSyncNowBtn)
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                if (isGoogleSignedIn) {
+                    IconButton(
+                        onClick = onRefreshGoogleSync,
+                        enabled = !isSyncingGoogle,
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        if (isSyncingGoogle) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = strings.googleSyncNowBtn,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
                 }
+                Spacer(Modifier.width(4.dp))
             }
         )
 
@@ -292,6 +340,33 @@ fun LibraryScreen(
                                 }
                             }
                         }
+                        if (isWaitingForWifi && hasPendingOrActive) {
+                            item(key = "download_queue_waiting_wifi_banner") {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Wifi,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = strings.downloadWaitingWifiBanner,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         items(jobs, key = { it.jobId }) { job ->
                             DownloadJobCard(
                                 job = job,
@@ -395,7 +470,10 @@ fun LibraryScreen(
                                 text = strings.playlistsLocalHeader,
                                 style = MaterialTheme.typography.titleMedium
                             )
-                            Button(onClick = { showCreatePlaylistDialog = true }) {
+                            Button(onClick = {
+                                createPlaylistDestination = 0
+                                showCreatePlaylistDialog = true
+                            }) {
                                 Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text(strings.newPlaylistBtn)
@@ -476,15 +554,30 @@ fun LibraryScreen(
                                     text = strings.playlistsGoogleHeader,
                                     style = MaterialTheme.typography.titleMedium
                                 )
-                                if (isSyncingGoogle) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                } else {
-                                    IconButton(onClick = onRefreshGoogleSync, modifier = Modifier.size(32.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            createPlaylistDestination = if (contentMode == ContentMode.YOUTUBE_MUSIC) 2 else 1
+                                            showCreatePlaylistDialog = true
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
                                         Icon(
-                                            Icons.Rounded.Refresh,
-                                            contentDescription = strings.googleSyncNowBtn,
-                                            modifier = Modifier.size(18.dp)
+                                            Icons.Rounded.Add,
+                                            contentDescription = strings.newPlaylistBtn,
+                                            modifier = Modifier.size(19.dp)
                                         )
+                                    }
+                                    if (isSyncingGoogle) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        IconButton(onClick = onRefreshGoogleSync, modifier = Modifier.size(32.dp)) {
+                                            Icon(
+                                                Icons.Rounded.Refresh,
+                                                contentDescription = strings.googleSyncNowBtn,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -596,19 +689,50 @@ fun LibraryScreen(
             onDismissRequest = { showCreatePlaylistDialog = false },
             title = { Text(strings.newPlaylistBtn) },
             text = {
-                OutlinedTextField(
-                    value = newPlaylistName,
-                    onValueChange = { newPlaylistName = it },
-                    singleLine = true,
-                    placeholder = { Text(strings.playlistNameHint) }
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (isGoogleSignedIn) {
+                        Text(
+                            text = strings.createPlaylistDestinationLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = createPlaylistDestination == 0,
+                                onClick = { createPlaylistDestination = 0 },
+                                label = { Text(strings.playlistTabLocal) }
+                            )
+                            FilterChip(
+                                selected = createPlaylistDestination == 1,
+                                onClick = { createPlaylistDestination = 1 },
+                                label = { Text(strings.playlistTabYouTube) }
+                            )
+                            FilterChip(
+                                selected = createPlaylistDestination == 2,
+                                onClick = { createPlaylistDestination = 2 },
+                                label = { Text(strings.playlistTabYtMusic) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        singleLine = true,
+                        placeholder = { Text(strings.playlistNameHint) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         val clean = newPlaylistName.trim()
                         if (clean.isNotEmpty()) {
-                            onCreateLocalPlaylist(clean)
+                            when (createPlaylistDestination) {
+                                1 -> onCreateRemotePlaylist(clean, ContentMode.YOUTUBE)
+                                2 -> onCreateRemotePlaylist(clean, ContentMode.YOUTUBE_MUSIC)
+                                else -> onCreateLocalPlaylist(clean)
+                            }
                             newPlaylistName = ""
                             showCreatePlaylistDialog = false
                         }
@@ -782,7 +906,11 @@ private fun DownloadJobCard(
                     )
                     val statusTxt = when (job.status) {
                         DownloadStatus.QUEUED -> strings.statusQueued
-                        DownloadStatus.PAUSED -> strings.statusPaused
+                        DownloadStatus.PAUSED -> if (job.statusMessage == "Wi-Fi") {
+                            strings.downloadWaitingWifiStatus
+                        } else {
+                            strings.statusPaused
+                        }
                         DownloadStatus.DOWNLOADING -> "${strings.statusDownloading} • ${job.progressPercent.toInt()}%"
                         DownloadStatus.PROCESSING -> strings.statusProcessing
                         DownloadStatus.DONE -> strings.statusDone

@@ -72,6 +72,7 @@ import com.vmtube.app.core.i18n.LocalAppStrings
 import com.vmtube.app.core.model.AppColorTheme
 import com.vmtube.app.core.model.AppSettings
 import com.vmtube.app.core.model.AudioFormat
+import com.vmtube.app.core.model.DiscordRpcUiState
 import com.vmtube.app.core.model.DownloadMode
 import com.vmtube.app.core.model.EngineState
 import com.vmtube.app.core.model.HistorySyncMode
@@ -89,6 +90,7 @@ fun SettingsScreen(
     settings: AppSettings,
     engineState: EngineState,
     updateState: AppUpdateUiState,
+    discordState: DiscordRpcUiState = DiscordRpcUiState(),
     bottomPadding: Dp,
     onSignInGoogle: () -> Unit,
     onSignOutGoogle: () -> Unit,
@@ -96,9 +98,15 @@ fun SettingsScreen(
     onHistorySyncModeChange: (HistorySyncMode) -> Unit,
     onRecommendationModeChange: (RecommendationMode) -> Unit,
     onAutoplayChange: (Boolean) -> Unit,
+    onPrivateBrowsingChange: (Boolean) -> Unit = {},
+    onConnectDiscord: () -> Unit = {},
+    onDisconnectDiscord: () -> Unit = {},
+    onDiscordRpcEnabledChange: (Boolean) -> Unit = {},
+    onDiscordRpcInPrivateModeChange: (Boolean) -> Unit = {},
     onPickDownloadFolder: () -> Unit,
     onAskLocationChange: (Boolean) -> Unit,
     onAskFormatQualityChange: (Boolean) -> Unit,
+    onAllowMobileDataDownloadsChange: (Boolean) -> Unit = {},
     onUpdateDefaultFormats: (
         mode: DownloadMode,
         videoContainer: VideoContainer,
@@ -270,6 +278,138 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    HorizontalDivider()
+                    SettingsSwitchRow(
+                        label = strings.privateBrowsingLabel,
+                        checked = settings.privateBrowsingEnabled,
+                        onCheckedChange = onPrivateBrowsingChange
+                    )
+                    Text(
+                        text = strings.privateBrowsingDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // 1.5 Discord Rich Presence (OAuth2)
+            item {
+                val connected = discordState.isConnected || settings.discordConnected
+                val displayName = discordState.displayName
+                    ?: settings.discordDisplayName
+                    ?: discordState.username
+                    ?: settings.discordUsername
+                    ?: "Discord"
+                val avatarUrl = discordState.avatarUrl ?: settings.discordAvatarUrl
+
+                SettingsCard(title = strings.settingsDiscordSection) {
+                    if (connected) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (!avatarUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = avatarUrl,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Rounded.AccountCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(44.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.discordConnectedAs(displayName),
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                val statusLabel = when {
+                                    !settings.discordRpcEnabled -> strings.discordStatusDisabled
+                                    settings.privateBrowsingEnabled && !settings.discordRpcInPrivateMode ->
+                                        strings.discordStatusHiddenPrivate
+                                    discordState.isPresenceActive && !discordState.activeSummary.isNullOrBlank() ->
+                                        "${strings.discordStatusActive} • ${discordState.activeSummary}"
+                                    discordState.isPresenceActive -> strings.discordStatusIdle
+                                    else -> strings.discordStatusIdle
+                                }
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (discordState.isPresenceActive) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        OutlinedButton(onClick = onDisconnectDiscord) {
+                            Icon(Icons.Rounded.Logout, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.discordDisconnectBtn)
+                        }
+                    } else {
+                        Text(
+                            text = strings.discordNotConnectedDesc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onConnectDiscord,
+                            enabled = !discordState.isAuthenticating
+                        ) {
+                            if (discordState.isAuthenticating) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(strings.discordConnectingMsg)
+                            } else {
+                                Icon(Icons.Rounded.Login, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.discordConnectBtn)
+                            }
+                        }
+                    }
+
+                    if (!discordState.lastError.isNullOrBlank()) {
+                        Text(
+                            text = discordState.lastError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    HorizontalDivider()
+                    SettingsSwitchRow(
+                        label = strings.discordRpcEnableLabel,
+                        checked = settings.discordRpcEnabled,
+                        onCheckedChange = onDiscordRpcEnabledChange
+                    )
+                    SettingsSwitchRow(
+                        label = strings.discordRpcInPrivateLabel,
+                        checked = settings.discordRpcInPrivateMode,
+                        onCheckedChange = {
+                            if (settings.discordRpcEnabled) {
+                                onDiscordRpcInPrivateModeChange(it)
+                            }
+                        }
+                    )
+                    Text(
+                        text = strings.discordRpcInPrivateDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
@@ -311,6 +451,16 @@ fun SettingsScreen(
                         label = strings.askFormatQualityEveryTime,
                         checked = settings.askFormatQuality,
                         onCheckedChange = onAskFormatQualityChange
+                    )
+                    SettingsSwitchRow(
+                        label = strings.allowMobileDataDownloadsLabel,
+                        checked = settings.allowMobileDataDownloads,
+                        onCheckedChange = onAllowMobileDataDownloadsChange
+                    )
+                    Text(
+                        text = strings.allowMobileDataDownloadsDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     HorizontalDivider()

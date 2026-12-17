@@ -11,6 +11,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
@@ -53,7 +54,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
-        sharedTextState = extractSharedText(intent)
+        handleIncomingIntent(intent)
 
         val filter = IntentFilter().apply {
             addAction(ACTION_PIP_PREV)
@@ -87,10 +88,18 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    override fun onStart() {
+        super.onStart()
+        runCatching {
+            VMTubeApplication.from(this).discordRpcManager.setAppInForeground(true)
+        }
+    }
+
     override fun onStop() {
         super.onStop()
         runCatching {
             VMTubeApplication.from(this).playerController.persistCurrentSessionNow()
+            VMTubeApplication.from(this).discordRpcManager.setAppInForeground(false)
         }
     }
 
@@ -188,9 +197,28 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val dataUri = intent.data
+        if (intent.action == Intent.ACTION_VIEW && isDiscordAuthCallback(dataUri)) {
+            if (dataUri != null) {
+                VMTubeApplication.from(this).discordRpcManager.handleOAuthCallback(dataUri)
+            }
+            return
+        }
         extractSharedText(intent)?.let {
             sharedTextState = it
         }
+    }
+
+    private fun isDiscordAuthCallback(uri: Uri?): Boolean {
+        if (uri == null) return false
+        val scheme = uri.scheme.orEmpty()
+        return scheme.equals("discord-1583180092463513854", ignoreCase = true) ||
+            (scheme.equals("vmtube", ignoreCase = true) && uri.host.equals("discord-auth", ignoreCase = true))
     }
 
     private fun extractSharedText(intent: Intent?): String? {

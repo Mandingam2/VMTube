@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.PlaylistAdd
@@ -65,6 +66,10 @@ fun PlaylistPickerDialog(
     isGoogleSignedIn: Boolean,
     isLoadingRemote: Boolean,
     initialTab: Int = 0,
+    targetIsPlaylist: Boolean = false,
+    communityPlaylistTitle: String? = null,
+    canSaveDirectlyToGoogleLibrary: Boolean = false,
+    onSaveCommunityToGoogleLibrary: ((ContentMode) -> Unit)? = null,
     onRefreshRemote: (ContentMode) -> Unit,
     onSelectLocalPlaylist: (LocalPlaylist) -> Unit,
     onCreateLocalAndAdd: (String) -> Unit,
@@ -106,7 +111,7 @@ fun PlaylistPickerDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = strings.addToPlaylistTitle,
+                    text = if (targetIsPlaylist) strings.savePlaylistTitle else strings.addToPlaylistTitle,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -168,6 +173,47 @@ fun PlaylistPickerDialog(
 
             when (selectedTab) {
                 0 -> {
+                    val quickTitle = communityPlaylistTitle?.trim().orEmpty()
+                    if (targetIsPlaylist && quickTitle.isNotEmpty()) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onCreateLocalAndAdd(quickTitle)
+                                    onDismiss()
+                                },
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${strings.importToNewLocalPlaylistBtn} ($quickTitle)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = strings.importToNewLocalPlaylistDesc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (localPlaylists.isEmpty()) {
                         Box(
                             modifier = Modifier
@@ -281,21 +327,95 @@ fun PlaylistPickerDialog(
                         ) {
                             CircularProgressIndicator()
                         }
-                    } else if (remoteList.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(140.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = strings.noRemotePlaylistsHint,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                     } else {
-                        LazyColumn(
+                        val quickTitle = communityPlaylistTitle?.trim().orEmpty()
+                        if (targetIsPlaylist && canSaveDirectlyToGoogleLibrary && onSaveCommunityToGoogleLibrary != null) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        onSaveCommunityToGoogleLibrary(targetMode)
+                                        onDismiss()
+                                    },
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = strings.savePlaylistToGoogleLibraryBtn,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = strings.savePlaylistToGoogleLibraryDesc,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (targetIsPlaylist && quickTitle.isNotEmpty()) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        onCreateRemoteAndAdd(quickTitle, targetMode)
+                                        onDismiss()
+                                    },
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary
+                                    )
+                                    Text(
+                                        text = "${strings.copyPlaylistToNewRemoteBtn} ($quickTitle)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                        if (remoteList.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(110.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = strings.noRemotePlaylistsHint,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 320.dp),
@@ -361,6 +481,7 @@ fun PlaylistPickerDialog(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }

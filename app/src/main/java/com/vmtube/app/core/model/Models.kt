@@ -501,7 +501,15 @@ data class AppSettings(
     val autoCheckUpdates: Boolean = true,
     val updateSourceUrl: String = DEFAULT_UPDATE_SOURCE_URL,
     val ignoredUpdateVersion: String? = null,
-    val recentSearches: List<String> = emptyList()
+    val recentSearches: List<String> = emptyList(),
+    val allowMobileDataDownloads: Boolean = false,
+    val privateBrowsingEnabled: Boolean = false,
+    val discordRpcEnabled: Boolean = true,
+    val discordRpcInPrivateMode: Boolean = false,
+    val discordConnected: Boolean = false,
+    val discordUsername: String? = null,
+    val discordDisplayName: String? = null,
+    val discordAvatarUrl: String? = null
 ) {
     val isGoogleSignedIn: Boolean
         get() = !googleCookieHeader.isNullOrBlank()
@@ -564,4 +572,21 @@ data class AppUpdateInfo(
     val sha256: String? = null,
     val providerKind: UpdateProviderKind = UpdateProviderKind.IZZY_ON_DROID,
     val providerLabel: String = "IzzyOnDroid"
+)
+
+data class DiscordOAuthTokens(
+    val accessToken: String,
+    val refreshToken: String?,
+    val expiresAtMs: Long
+)
+
+data class DiscordRpcUiState(
+    val isConnected: Boolean = false,
+    val isAuthenticating: Boolean = false,
+    val username: String? = null,
+    val displayName: String? = null,
+    val avatarUrl: String? = null,
+    val isPresenceActive: Boolean = false,
+    val activeSummary: String? = null,
+    val lastError: String? = null
 )

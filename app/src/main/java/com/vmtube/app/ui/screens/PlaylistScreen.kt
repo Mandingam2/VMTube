@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
@@ -32,6 +33,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -78,6 +80,7 @@ fun PlaylistScreen(
     onRenameLocalPlaylist: (String, String) -> Unit,
     onDeleteLocalPlaylist: (String) -> Unit,
     onRemoveFromLocalPlaylist: (String, String) -> Unit,
+    onSaveCommunityPlaylist: (PlaylistDetails) -> Unit = {},
     onOpenActions: (MediaItem) -> Unit,
     onSwipeToQueue: (MediaItem) -> Unit
 ) {
@@ -118,6 +121,13 @@ fun PlaylistScreen(
                         onBack()
                     }) {
                         Icon(Icons.Rounded.Delete, contentDescription = strings.deletePlaylistBtn)
+                    }
+                } else if (playlist != null) {
+                    IconButton(onClick = { onSaveCommunityPlaylist(playlist) }) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.PlaylistAdd,
+                            contentDescription = strings.saveCommunityPlaylistBtn
+                        )
                     }
                 }
             }
@@ -233,6 +243,18 @@ fun PlaylistScreen(
                                         Icon(Icons.Rounded.Shuffle, null, Modifier.size(18.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text(strings.shufflePlayBtn)
+                                    }
+                                }
+
+                                if (!playlist.isLocal) {
+                                    FilledTonalButton(
+                                        onClick = { onSaveCommunityPlaylist(playlist) },
+                                        enabled = items.isNotEmpty() || !playlist.isMix,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(strings.saveCommunityPlaylistBtn)
                                     }
                                 }
 

@@ -12,6 +12,7 @@ import com.vmtube.app.core.model.SubtitleCue
 import com.vmtube.app.core.model.SubtitleTrackOption
 import com.vmtube.app.core.model.SyncedLyrics
 import com.vmtube.app.core.model.WatchHistoryEntry
+import com.vmtube.app.core.util.CounterpartMatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -168,7 +169,7 @@ class VmTubeDatabase(context: Context) :
                 put("media_id", item.id)
                 put("title", item.title.ifBlank { existing?.title ?: item.id })
                 put("author", item.author.ifBlank { existing?.author ?: "" })
-                put("album", item.album ?: existing?.album)
+                put("album", CounterpartMatcher.sanitizeAlbumName(item.album) ?: CounterpartMatcher.sanitizeAlbumName(existing?.album))
                 if (item.durationSeconds != null) {
                     put("duration_seconds", item.durationSeconds)
                 } else if (existing?.durationSeconds != null) {
@@ -240,7 +241,7 @@ class VmTubeDatabase(context: Context) :
                 put("media_id", item.id)
                 put("title", item.title)
                 put("author", item.author)
-                put("album", item.album)
+                put("album", CounterpartMatcher.sanitizeAlbumName(item.album))
                 if (item.durationSeconds != null) {
                     put("duration_seconds", item.durationSeconds)
                 }
@@ -318,7 +319,7 @@ class VmTubeDatabase(context: Context) :
                 put("media_id", item.id)
                 put("title", item.title)
                 put("author", item.author)
-                put("album", item.album)
+                put("album", CounterpartMatcher.sanitizeAlbumName(item.album))
                 if (item.durationSeconds != null) {
                     put("duration_seconds", item.durationSeconds)
                 }
@@ -334,6 +335,51 @@ class VmTubeDatabase(context: Context) :
                 SQLiteDatabase.CONFLICT_REPLACE
             )
             _playlists.value = queryPlaylistsSync()
+        }
+    }
+
+    suspend fun addTracksToPlaylist(playlistId: String, items: List<MediaItem>): Int = withContext(Dispatchers.IO) {
+        val valid = items.filter { it.id.isNotBlank() && !it.isPlaylist }
+        if (valid.isEmpty()) return@withContext 0
+        synchronized(writeLock) {
+            val db = writableDatabase
+            var nextPos = readableDatabase.rawQuery(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM local_playlist_items WHERE playlist_id = ?",
+                arrayOf(playlistId)
+            ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            val now = System.currentTimeMillis()
+            var added = 0
+            db.beginTransaction()
+            try {
+                for (item in valid) {
+                    val values = ContentValues().apply {
+                        put("playlist_id", playlistId)
+                        put("media_id", item.id)
+                        put("title", item.title)
+                        put("author", item.author)
+                        put("album", CounterpartMatcher.sanitizeAlbumName(item.album))
+                        if (item.durationSeconds != null) {
+                            put("duration_seconds", item.durationSeconds)
+                        }
+                        put("thumbnail_url", item.thumbnailUrl)
+                        put("content_mode", item.contentMode.name)
+                        put("position", nextPos++)
+                        put("added_at", now)
+                    }
+                    db.insertWithOnConflict(
+                        "local_playlist_items",
+                        null,
+                        values,
+                        SQLiteDatabase.CONFLICT_REPLACE
+                    )
+                    added++
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            _playlists.value = queryPlaylistsSync()
+            added
         }
     }
 
@@ -367,7 +413,7 @@ class VmTubeDatabase(context: Context) :
                             id = mediaId,
                             title = c.getString(c.getColumnIndexOrThrow("title")),
                             author = c.getString(c.getColumnIndexOrThrow("author")),
-                            album = c.getString(c.getColumnIndexOrThrow("album")),
+                            album = CounterpartMatcher.sanitizeAlbumName(c.getString(c.getColumnIndexOrThrow("album"))),
                             durationSeconds = duration,
                             thumbnailUrl = c.getString(c.getColumnIndexOrThrow("thumbnail_url")),
                             contentMode = mode
@@ -402,7 +448,7 @@ class VmTubeDatabase(context: Context) :
             mediaId = c.getString(c.getColumnIndexOrThrow("media_id")),
             title = c.getString(c.getColumnIndexOrThrow("title")),
             author = c.getString(c.getColumnIndexOrThrow("author")),
-            album = c.getString(c.getColumnIndexOrThrow("album")),
+            album = CounterpartMatcher.sanitizeAlbumName(c.getString(c.getColumnIndexOrThrow("album"))),
             durationSeconds = duration,
             thumbnailUrl = c.getString(c.getColumnIndexOrThrow("thumbnail_url")),
             contentMode = mode,
@@ -433,7 +479,7 @@ class VmTubeDatabase(context: Context) :
                         mediaId = c.getString(c.getColumnIndexOrThrow("media_id")),
                         title = c.getString(c.getColumnIndexOrThrow("title")),
                         author = c.getString(c.getColumnIndexOrThrow("author")),
-                        album = c.getString(c.getColumnIndexOrThrow("album")),
+                        album = CounterpartMatcher.sanitizeAlbumName(c.getString(c.getColumnIndexOrThrow("album"))),
                         durationSeconds = duration,
                         thumbnailUrl = c.getString(c.getColumnIndexOrThrow("thumbnail_url")),
                         contentMode = mode,

@@ -354,6 +354,49 @@ interface AppStrings {
     val downloadAddedWhilePausedToast: String
     val downloadQueuedSkippedFormat: (Int, Int) -> String
 
+    val saveCommunityPlaylistBtn: String
+    val savePlaylistTitle: String
+    val importToNewLocalPlaylistBtn: String
+    val importToNewLocalPlaylistDesc: String
+    val savePlaylistToGoogleLibraryBtn: String
+    val savePlaylistToGoogleLibraryDesc: String
+    val copyPlaylistToNewRemoteBtn: String
+    val playlistSavedToLibraryToast: String
+    val playlistImportedTracksToast: (Int, String) -> String
+    val createPlaylistDestinationLabel: String
+    val playlistCreatedToast: (String) -> String
+    val playlistCreateFailedToast: String
+
+    val allowMobileDataDownloadsLabel: String
+    val allowMobileDataDownloadsDesc: String
+    val downloadWaitingWifiBanner: String
+    val downloadWaitingWifiToast: String
+    val downloadWaitingWifiStatus: String
+
+    val privateBrowsingLabel: String
+    val privateBrowsingDesc: String
+    val privateBrowsingBannerTitle: String
+    val privateBrowsingBannerSubtitle: String
+    val privateBrowsingExitBtn: String
+    val privateBrowsingEnabledToast: String
+    val privateBrowsingDisabledToast: String
+
+    val settingsDiscordSection: String
+    val discordConnectBtn: String
+    val discordDisconnectBtn: String
+    val discordConnectedAs: (String) -> String
+    val discordConnectingMsg: String
+    val discordNotConnectedDesc: String
+    val discordRpcEnableLabel: String
+    val discordRpcInPrivateLabel: String
+    val discordRpcInPrivateDesc: String
+    val discordStatusActive: String
+    val discordStatusIdle: String
+    val discordStatusHiddenPrivate: String
+    val discordStatusDisabled: String
+    val discordLoginSuccessToast: (String) -> String
+    val discordLoginFailedToast: String
+
     fun sponsorCategoryLabel(category: SponsorBlockCategory): String
 }
 
@@ -729,6 +772,55 @@ object FrStrings : AppStrings {
     override val downloadQueuedSkippedFormat: (Int, Int) -> String = { added, skipped ->
         "$added ajouté(s) • $skipped déjà téléchargé(s) ignoré(s)"
     }
+
+    override val saveCommunityPlaylistBtn = "Enregistrer la playlist"
+    override val savePlaylistTitle = "Enregistrer la playlist"
+    override val importToNewLocalPlaylistBtn = "Importer en nouvelle playlist locale"
+    override val importToNewLocalPlaylistDesc = "Copie tous les titres dans une nouvelle playlist hors-ligne VMTube"
+    override val savePlaylistToGoogleLibraryBtn = "Enregistrer dans ma bibliothèque"
+    override val savePlaylistToGoogleLibraryDesc = "Ajoute directement cette playlist communautaire à votre compte YouTube / YT Music"
+    override val copyPlaylistToNewRemoteBtn = "Copier dans une nouvelle playlist"
+    override val playlistSavedToLibraryToast = "Playlist enregistrée dans votre bibliothèque"
+    override val playlistImportedTracksToast: (Int, String) -> String = { count, title ->
+        "$count titre(s) ajouté(s) à « $title »"
+    }
+    override val createPlaylistDestinationLabel = "Destination"
+    override val playlistCreatedToast: (String) -> String = { title ->
+        "Playlist « $title » créée"
+    }
+    override val playlistCreateFailedToast = "Impossible de créer la playlist"
+
+    override val allowMobileDataDownloadsLabel = "Télécharger avec les données mobiles"
+    override val allowMobileDataDownloadsDesc = "Désactivé par défaut pour préserver votre forfait 4G/5G (attente automatique du Wi-Fi)"
+    override val downloadWaitingWifiBanner = "En attente du Wi-Fi (téléchargement sur données mobiles désactivé)"
+    override val downloadWaitingWifiToast = "Ajouté à la file • En attente d'une connexion Wi-Fi"
+    override val downloadWaitingWifiStatus = "En attente du Wi-Fi"
+
+    override val privateBrowsingLabel = "Navigation privée"
+    override val privateBrowsingDesc = "Parcourir et lire sans enregistrer l'historique, les recherches ni influencer vos recommandations"
+    override val privateBrowsingBannerTitle = "Navigation privée activée"
+    override val privateBrowsingBannerSubtitle = "Historique, recherches et recommandations désactivés"
+    override val privateBrowsingExitBtn = "Quitter"
+    override val privateBrowsingEnabledToast = "Navigation privée activée"
+    override val privateBrowsingDisabledToast = "Navigation privée désactivée"
+
+    override val settingsDiscordSection = "Discord Rich Presence (OAuth2)"
+    override val discordConnectBtn = "Connecter avec Discord"
+    override val discordDisconnectBtn = "Déconnecter"
+    override val discordConnectedAs: (String) -> String = { name -> "Connecté en tant que $name" }
+    override val discordConnectingMsg = "Connexion à Discord en cours…"
+    override val discordNotConnectedDesc = "Affichez en temps réel ce que vous écoutez ou regardez sur votre profil Discord (logo VMTube, titre, créateur/album, pause)."
+    override val discordRpcEnableLabel = "Activer l'affichage Discord RPC"
+    override val discordRpcInPrivateLabel = "Activer le RPC en Navigation privée"
+    override val discordRpcInPrivateDesc = "Affiche quand même le statut Discord lorsque le mode navigation privée est actif"
+    override val discordStatusActive = "Statut Discord actif"
+    override val discordStatusIdle = "En ligne sur VMTube"
+    override val discordStatusHiddenPrivate = "Masqué (Navigation privée)"
+    override val discordStatusDisabled = "Affichage désactivé"
+    override val discordLoginSuccessToast: (String) -> String = { name ->
+        "Compte Discord connecté : $name"
+    }
+    override val discordLoginFailedToast = "Échec de la connexion Discord OAuth2"
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
@@ -1112,6 +1204,55 @@ object EnStrings : AppStrings {
     override val downloadQueuedSkippedFormat: (Int, Int) -> String = { added, skipped ->
         "$added queued • $skipped already downloaded skipped"
     }
+
+    override val saveCommunityPlaylistBtn = "Save playlist"
+    override val savePlaylistTitle = "Save playlist"
+    override val importToNewLocalPlaylistBtn = "Import as new local playlist"
+    override val importToNewLocalPlaylistDesc = "Copies all tracks into a new offline VMTube playlist"
+    override val savePlaylistToGoogleLibraryBtn = "Save to my library"
+    override val savePlaylistToGoogleLibraryDesc = "Saves this community playlist directly to your YouTube / YT Music library"
+    override val copyPlaylistToNewRemoteBtn = "Copy into new playlist"
+    override val playlistSavedToLibraryToast = "Playlist saved to your library"
+    override val playlistImportedTracksToast: (Int, String) -> String = { count, title ->
+        "Added $count track(s) to \"$title\""
+    }
+    override val createPlaylistDestinationLabel = "Destination"
+    override val playlistCreatedToast: (String) -> String = { title ->
+        "Playlist \"$title\" created"
+    }
+    override val playlistCreateFailedToast = "Could not create playlist"
+
+    override val allowMobileDataDownloadsLabel = "Download over mobile data"
+    override val allowMobileDataDownloadsDesc = "Off by default to save cellular data (waits automatically for Wi-Fi)"
+    override val downloadWaitingWifiBanner = "Waiting for Wi-Fi (mobile data downloads are disabled)"
+    override val downloadWaitingWifiToast = "Queued • Waiting for Wi-Fi connection"
+    override val downloadWaitingWifiStatus = "Waiting for Wi-Fi"
+
+    override val privateBrowsingLabel = "Private browsing"
+    override val privateBrowsingDesc = "Browse and play without saving watch history, searches, or affecting recommendations"
+    override val privateBrowsingBannerTitle = "Private browsing active"
+    override val privateBrowsingBannerSubtitle = "Watch history, searches & personalized recommendations paused"
+    override val privateBrowsingExitBtn = "Turn off"
+    override val privateBrowsingEnabledToast = "Private browsing enabled"
+    override val privateBrowsingDisabledToast = "Private browsing turned off"
+
+    override val settingsDiscordSection = "Discord Rich Presence (OAuth2)"
+    override val discordConnectBtn = "Connect with Discord"
+    override val discordDisconnectBtn = "Disconnect"
+    override val discordConnectedAs: (String) -> String = { name -> "Connected as $name" }
+    override val discordConnectingMsg = "Connecting to Discord…"
+    override val discordNotConnectedDesc = "Share what you watch or listen to live on your Discord profile (VMTube logo, title, creator/album, pause state)."
+    override val discordRpcEnableLabel = "Enable Discord RPC display"
+    override val discordRpcInPrivateLabel = "Enable RPC in Private browsing"
+    override val discordRpcInPrivateDesc = "Keep updating your Discord status even while Private browsing is turned on"
+    override val discordStatusActive = "Discord status active"
+    override val discordStatusIdle = "Idle in VMTube"
+    override val discordStatusHiddenPrivate = "Hidden (Private browsing)"
+    override val discordStatusDisabled = "RPC disabled"
+    override val discordLoginSuccessToast: (String) -> String = { name ->
+        "Discord connected: $name"
+    }
+    override val discordLoginFailedToast = "Discord OAuth2 sign-in failed"
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"

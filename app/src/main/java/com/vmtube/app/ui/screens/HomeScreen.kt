@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -83,9 +84,11 @@ fun HomeScreen(
     accountName: String?,
     recommendationMode: RecommendationMode,
     isOfflineFallback: Boolean,
+    isPrivateBrowsing: Boolean = false,
     downloadedMap: Map<String, DownloadedMedia>,
     bottomPadding: androidx.compose.ui.unit.Dp,
     onContentModeChange: (ContentMode) -> Unit,
+    onTogglePrivateBrowsing: () -> Unit = {},
     onRecommendationModeChange: (RecommendationMode) -> Unit,
     onRefresh: () -> Unit,
     onOpenSearch: () -> Unit,
@@ -104,30 +107,99 @@ fun HomeScreen(
             title = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_launcher_logo_foreground),
                         contentDescription = strings.appName,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(26.dp)
                     )
                     Text(
                         text = strings.appName,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.ExtraBold
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             },
             actions = {
                 ContentModeToggle(
                     mode = contentMode,
-                    onModeChange = onContentModeChange
+                    onModeChange = onContentModeChange,
+                    compact = true
                 )
-                IconButton(onClick = onOpenSearch) {
-                    Icon(Icons.Rounded.Search, contentDescription = strings.navSearch)
+                Spacer(Modifier.width(2.dp))
+                IconButton(
+                    onClick = onTogglePrivateBrowsing,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.VisibilityOff,
+                        contentDescription = strings.privateBrowsingLabel,
+                        tint = if (isPrivateBrowsing) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
+                IconButton(
+                    onClick = onOpenSearch,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = strings.navSearch,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
             }
         )
+
+        if (isPrivateBrowsing) {
+            Surface(
+                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.VisibilityOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = strings.privateBrowsingBannerTitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Text(
+                            text = strings.privateBrowsingBannerSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    TextButton(onClick = onTogglePrivateBrowsing) {
+                        Text(strings.privateBrowsingExitBtn)
+                    }
+                }
+            }
+        }
 
         PullToRefreshBox(
             isRefreshing = isManualRefreshing,

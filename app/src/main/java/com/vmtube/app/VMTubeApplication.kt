@@ -16,6 +16,7 @@ import com.vmtube.app.data.cache.HomeFeedCache
 import com.vmtube.app.data.db.VmTubeDatabase
 import com.vmtube.app.data.engine.YtDlpEngine
 import com.vmtube.app.data.network.AppUpdateManager
+import com.vmtube.app.data.network.DiscordRpcManager
 import com.vmtube.app.data.network.InnertubeClient
 import com.vmtube.app.data.network.LyricsRepository
 import com.vmtube.app.data.network.SponsorBlockClient
@@ -62,6 +63,8 @@ class VMTubeApplication : Application(), SingletonImageLoader.Factory {
     lateinit var downloadManager: DownloadManager
         private set
     lateinit var appUpdateManager: AppUpdateManager
+        private set
+    lateinit var discordRpcManager: DiscordRpcManager
         private set
 
     override fun onCreate() {
@@ -117,6 +120,13 @@ class VMTubeApplication : Application(), SingletonImageLoader.Factory {
             settingsRepository = settingsRepository,
             logger = appLogger
         )
+        discordRpcManager = DiscordRpcManager(
+            context = this,
+            httpClient = okHttpClient,
+            settingsRepository = settingsRepository,
+            logger = appLogger
+        )
+        discordRpcManager.startObserving(playerController.uiState)
 
         // Defer non-urgent background warmups so cold launch prioritizes the Home feed
         appScope.launch {

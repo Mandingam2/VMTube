@@ -166,6 +166,14 @@ fun MediaActionSheet(
                 )
                 if (!item.id.startsWith("local_")) {
                     ActionSheetRow(
+                        icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        label = strings.saveCommunityPlaylistBtn,
+                        onClick = {
+                            onDismiss()
+                            onAddToPlaylist(item)
+                        }
+                    )
+                    ActionSheetRow(
                         icon = Icons.Rounded.Share,
                         label = strings.shareLinkBtn,
                         onClick = {

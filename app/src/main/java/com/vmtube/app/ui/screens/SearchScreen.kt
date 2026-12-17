@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +53,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.vmtube.app.core.i18n.LocalAppStrings
@@ -77,10 +79,12 @@ fun SearchScreen(
     isLoading: Boolean,
     errorMessage: String?,
     hasSearched: Boolean,
+    isPrivateBrowsing: Boolean = false,
     downloadedMap: Map<String, DownloadedMedia>,
     bottomPadding: Dp,
     onQueryChange: (String) -> Unit,
     onContentModeChange: (ContentMode) -> Unit,
+    onTogglePrivateBrowsing: () -> Unit = {},
     onMusicSearchFilterChange: (MusicSearchFilter) -> Unit,
     onSubmit: (String) -> Unit,
     onOpenDirectLink: (ParsedInput) -> Unit,
@@ -105,15 +109,82 @@ fun SearchScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
-            title = { Text(strings.navSearch) },
+            title = {
+                Text(
+                    text = strings.navSearch,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
             actions = {
                 ContentModeToggle(
                     mode = contentMode,
                     onModeChange = onContentModeChange,
-                    modifier = Modifier.padding(end = 8.dp)
+                    compact = true
                 )
+                Spacer(Modifier.width(2.dp))
+                IconButton(
+                    onClick = onTogglePrivateBrowsing,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.VisibilityOff,
+                        contentDescription = strings.privateBrowsingLabel,
+                        tint = if (isPrivateBrowsing) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
             }
         )
+
+        if (isPrivateBrowsing) {
+            Surface(
+                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.VisibilityOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = strings.privateBrowsingBannerTitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Text(
+                            text = strings.privateBrowsingBannerSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    TextButton(onClick = onTogglePrivateBrowsing) {
+                        Text(strings.privateBrowsingExitBtn)
+                    }
+                }
+            }
+        }
 
         Column(
             modifier = Modifier

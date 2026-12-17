@@ -51,7 +51,8 @@ data class CounterpartMatch(
     val audioId: String? = null,
     val audioThumbnailUrl: String? = null,
     val videoId: String? = null,
-    val videoThumbnailUrl: String? = null
+    val videoThumbnailUrl: String? = null,
+    val album: String? = null
 )
 
 class InnertubeClient(
@@ -303,6 +304,7 @@ class InnertubeClient(
                     if (vid.isBlank() || !seen.add(vid)) continue
                     val title = extractText(r["title"]).ifBlank { continue }
                     val author = extractText(r["shortBylineText"]).ifBlank { extractText(r["longBylineText"]) }
+                    val album = extractAlbumFromRuns(r["longBylineText"], artistHint = author, allowFallback = true)
                     val durStr = extractText(r["lengthText"])
                     val thumb = extractBestThumbnail(r["thumbnail"], vid)
                     out.add(
@@ -310,6 +312,7 @@ class InnertubeClient(
                             id = vid,
                             title = title,
                             author = author,
+                            album = album,
                             durationSeconds = UrlParser.parseDurationText(durStr),
                             durationText = durStr,
                             thumbnailUrl = thumb,
@@ -901,15 +904,21 @@ class InnertubeClient(
     ): CounterpartMatch = withContext(Dispatchers.IO) {
         if (item.id.isBlank() || item.isPlaylist) return@withContext CounterpartMatch()
 
+        val itemKind = inferItemKind(item)
+        var resolvedAlbum: String? = item.album?.takeIf { it.isNotBlank() }
+
         counterpartCache[item.id]?.let { cached ->
             val needVideo = cached.videoId == null
             val needAudio = cached.audioId == null
-            if (!needVideo && !needAudio) {
+            val hasRequiredAlbum = cached.album != null || itemKind != MediaKind.SONG
+            if (!needVideo && !needAudio && hasRequiredAlbum) {
                 return@withContext cached
+            }
+            if (resolvedAlbum == null) {
+                resolvedAlbum = cached.album?.takeIf { it.isNotBlank() }
             }
         }
 
-        val itemKind = inferItemKind(item)
         var audioId: String? = item.counterpartAudioId ?: if (itemKind == MediaKind.SONG) item.id else null
         var audioThumb: String? = item.counterpartAudioThumbnailUrl
             ?: if (itemKind == MediaKind.SONG && item.thumbnailUrl.isNotBlank()) {
@@ -945,6 +954,17 @@ class InnertubeClient(
 
                 val primaryThumb = extractBestThumbnail(primaryRenderer["thumbnail"], primaryId)
                 val primaryType = extractMusicVideoType(primaryRenderer)
+                val primaryIsSong = primaryType == "MUSIC_VIDEO_TYPE_ATV" ||
+                    "googleusercontent.com" in primaryThumb ||
+                    "ggpht.com" in primaryThumb ||
+                    itemKind == MediaKind.SONG
+                if (primaryIsSong && resolvedAlbum == null) {
+                    resolvedAlbum = extractAlbumFromRuns(
+                        primaryRenderer["longBylineText"],
+                        artistHint = item.author,
+                        allowFallback = true
+                    )
+                }
                 val counterparts = wrapper["counterpart"]?.arrOrNull().orEmpty()
                 for (cp in counterparts) {
                     val cpRenderer = cp.objOrNull()
@@ -961,6 +981,13 @@ class InnertubeClient(
                     if (cpIsSong) {
                         audioId = cpId
                         audioThumb = CounterpartMatcher.upscaleGoogleThumbnail(cpThumb)
+                        if (resolvedAlbum == null) {
+                            resolvedAlbum = extractAlbumFromRuns(
+                                cpRenderer["longBylineText"],
+                                artistHint = item.author,
+                                allowFallback = true
+                            )
+                        }
                         if (videoId == null) {
                             videoId = primaryId
                             videoThumb = videoThumb ?: primaryThumb
@@ -974,6 +1001,30 @@ class InnertubeClient(
                         }
                     }
                     break
+                }
+            }
+            if (resolvedAlbum == null) {
+                val standaloneRenderers = mutableListOf<JsonObject>()
+                findObjectsByKey(root, "playlistPanelVideoRenderer", standaloneRenderers)
+                for (pv in standaloneRenderers) {
+                    if (pv["videoId"]?.strOrNull() != item.id) continue
+                    val pvThumb = extractBestThumbnail(pv["thumbnail"], item.id)
+                    val pvType = extractMusicVideoType(pv)
+                    val pvIsSong = pvType == "MUSIC_VIDEO_TYPE_ATV" ||
+                        "googleusercontent.com" in pvThumb ||
+                        "ggpht.com" in pvThumb ||
+                        itemKind == MediaKind.SONG
+                    if (pvIsSong) {
+                        val extracted = extractAlbumFromRuns(
+                            pv["longBylineText"],
+                            artistHint = item.author,
+                            allowFallback = true
+                        )
+                        if (!extracted.isNullOrBlank()) {
+                            resolvedAlbum = extracted
+                            break
+                        }
+                    }
                 }
             }
         }.onFailure {
@@ -1063,6 +1114,9 @@ class InnertubeClient(
             songDeferred?.await()?.let { song ->
                 audioId = song.id
                 audioThumb = CounterpartMatcher.normalizeHighResThumbnail(song.thumbnailUrl, song.id)
+                if (resolvedAlbum == null) {
+                    resolvedAlbum = song.album?.takeIf { it.isNotBlank() }
+                }
                 if (videoId == null && (resolvedKind == MediaKind.VIDEO || workingItem.contentMode == ContentMode.YOUTUBE)) {
                     videoId = item.id
                     videoThumb = CounterpartMatcher.normalizeHighResThumbnail(workingItem.thumbnailUrl, item.id)
@@ -1074,7 +1128,8 @@ class InnertubeClient(
             audioId = audioId,
             audioThumbnailUrl = audioThumb?.let { CounterpartMatcher.normalizeHighResThumbnail(it, audioId.orEmpty()) },
             videoId = videoId,
-            videoThumbnailUrl = videoThumb?.let { CounterpartMatcher.normalizeHighResThumbnail(it, videoId.orEmpty()) }
+            videoThumbnailUrl = videoThumb?.let { CounterpartMatcher.normalizeHighResThumbnail(it, videoId.orEmpty()) },
+            album = resolvedAlbum
         )
         counterpartCache[item.id] = result
         if (!result.audioId.isNullOrBlank() && result.audioId != item.id) {
@@ -1229,18 +1284,27 @@ class InnertubeClient(
         title: String,
         firstVideoId: String?,
         mode: ContentMode,
-        cookieHeader: String
+        cookieHeader: String,
+        initialVideoIds: List<String> = emptyList()
     ): PlaylistDetails? = withContext(Dispatchers.IO) {
         val cleanTitle = title.trim()
         if (cleanTitle.isBlank() || cookieHeader.isBlank()) return@withContext null
+        val allIds = (listOfNotNull(firstVideoId?.takeIf { it.isNotBlank() }) + initialVideoIds)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        val initialBatch = allIds.take(40)
+        val remaining = allIds.drop(40)
         val body = buildClientPayload(mode, "fr") {
             put("title", cleanTitle)
             put("privacyStatus", "PRIVATE")
-            if (!firstVideoId.isNullOrBlank()) {
-                put("videoIds", buildJsonArray { add(firstVideoId) })
+            if (initialBatch.isNotEmpty()) {
+                put("videoIds", buildJsonArray {
+                    initialBatch.forEach { add(it) }
+                })
             }
         }
-        runCatching {
+        val created = runCatching {
             val resp = postInnertube(mode, "playlist/create", body, cookieHeader)
             val plId = resp["playlistId"]?.strOrNull()?.trim().orEmpty()
             if (plId.isBlank()) null
@@ -1252,6 +1316,80 @@ class InnertubeClient(
         }.onFailure {
             logger.warn("InnertubeClient", "Failed to create remote playlist '$cleanTitle' ($mode)", it)
         }.getOrNull()
+        if (created != null && remaining.isNotEmpty()) {
+            addVideosToRemotePlaylist(created.id, remaining, mode, cookieHeader)
+        }
+        created
+    }
+
+    suspend fun addVideosToRemotePlaylist(
+        playlistId: String,
+        videoIds: List<String>,
+        mode: ContentMode,
+        cookieHeader: String
+    ): Int = withContext(Dispatchers.IO) {
+        val cleanPlId = playlistId.removePrefix("VL").trim()
+        val cleanIds = videoIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanPlId.isBlank() || cleanIds.isEmpty() || cookieHeader.isBlank()) return@withContext 0
+        var totalAdded = 0
+        for (chunk in cleanIds.chunked(40)) {
+            val body = buildClientPayload(mode, "fr") {
+                put("playlistId", cleanPlId)
+                put("actions", buildJsonArray {
+                    chunk.forEach { vid ->
+                        add(buildJsonObject {
+                            put("action", "ACTION_ADD_VIDEO")
+                            put("addedVideoId", vid)
+                        })
+                    }
+                })
+            }
+            val ok = runCatching {
+                val resp = postInnertube(mode, "browse/edit_playlist", body, cookieHeader)
+                val status = resp["status"]?.strOrNull().orEmpty()
+                status.isBlank() || status.equals("STATUS_SUCCEEDED", ignoreCase = true)
+            }.onFailure {
+                logger.warn("InnertubeClient", "Batch add failed for playlist $cleanPlId ($mode)", it)
+            }.getOrDefault(false)
+            if (ok) totalAdded += chunk.size
+        }
+        totalAdded
+    }
+
+    suspend fun saveCommunityPlaylistToLibrary(
+        playlistId: String,
+        mode: ContentMode,
+        cookieHeader: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanPlId = playlistId.removePrefix("VL").trim()
+        if (cleanPlId.isBlank() || cleanPlId.startsWith("RD") || cookieHeader.isBlank()) {
+            return@withContext false
+        }
+        val likeBody = buildClientPayload(mode, "fr") {
+            put("target", buildJsonObject {
+                put("playlistId", cleanPlId)
+            })
+        }
+        val likedOk = runCatching {
+            val resp = postInnertube(mode, "like/like", likeBody, cookieHeader)
+            val hasActions = resp["actions"] != null || resp["responseContext"] != null
+            logger.info("InnertubeClient", "saveCommunityPlaylist (like/like) $cleanPlId ($mode) -> ok=$hasActions")
+            hasActions
+        }.onFailure {
+            logger.warn("InnertubeClient", "like/like failed for playlist $cleanPlId ($mode)", it)
+        }.getOrDefault(false)
+        if (likedOk) return@withContext true
+
+        val libBody = buildClientPayload(mode, "fr") {
+            put("playlistId", cleanPlId)
+        }
+        runCatching {
+            postInnertube(mode, "playlist/add_to_library", libBody, cookieHeader)
+            logger.info("InnertubeClient", "saveCommunityPlaylist (add_to_library) $cleanPlId ($mode) -> ok")
+            true
+        }.onFailure {
+            logger.warn("InnertubeClient", "playlist/add_to_library failed for $cleanPlId ($mode)", it)
+        }.getOrDefault(false)
     }
 
     suspend fun fetchSyncedHistory(
@@ -1854,6 +1992,11 @@ class InnertubeClient(
             if (vid.isEmpty() || !seen.add(vid)) continue
             val t = extractText(pv["title"]).ifBlank { vid }
             val a = extractText(pv["shortBylineText"]).ifBlank { extractText(pv["longBylineText"]) }
+            val album = if (mode == ContentMode.YOUTUBE_MUSIC) {
+                extractAlbumFromRuns(pv["longBylineText"], artistHint = a, allowFallback = true)
+            } else {
+                null
+            }
             val durStr = extractText(pv["lengthText"])
             val durSec = UrlParser.parseDurationText(durStr)
             val thumb = extractBestThumbnail(pv["thumbnail"], vid)
@@ -1862,6 +2005,7 @@ class InnertubeClient(
                     id = vid,
                     title = t,
                     author = a,
+                    album = album,
                     durationSeconds = durSec,
                     durationText = durStr,
                     thumbnailUrl = thumb,
@@ -2170,7 +2314,14 @@ class InnertubeClient(
                             if (parsedDur != null && durationSec == null) {
                                 durationSec = parsedDur
                                 durationStr = txt
-                            } else if (lower.contains("play") || lower.contains("view") || lower.contains("vue") || lower.contains("écoute")) {
+                            } else if (lower.contains("play") ||
+                                lower.contains("view") ||
+                                lower.contains("vue") ||
+                                lower.contains("écoute") ||
+                                lower.contains("lecture") ||
+                                lower.contains("abonn") ||
+                                lower.contains("subscriber")
+                            ) {
                                 if (viewsStr.isEmpty()) viewsStr = txt
                             } else {
                                 fallbackText.add(txt)
@@ -2184,8 +2335,14 @@ class InnertubeClient(
                 fallbackText.firstOrNull()?.let { artists.add(it) }
             }
             if (album == null) {
-                album = fallbackText.firstOrNull { seg -> artists.none { it.equals(seg, ignoreCase = true) } }
+                album = fallbackText.firstNotNullOfOrNull { seg ->
+                    val clean = CounterpartMatcher.sanitizeAlbumName(seg) ?: return@firstNotNullOfOrNull null
+                    val isYear = clean.length == 4 && clean.all(Char::isDigit)
+                    val isKnownArtist = artists.any { it.equals(clean, ignoreCase = true) }
+                    if (isYear || isKnownArtist) null else clean
+                }
             }
+            val cleanAlbum = CounterpartMatcher.sanitizeAlbumName(album)
 
             val fixedCols = r["fixedColumns"]?.arrOrNull().orEmpty()
             if (durationSec == null && fixedCols.isNotEmpty()) {
@@ -2216,7 +2373,7 @@ class InnertubeClient(
                     id = vid,
                     title = title,
                     author = artists.joinToString(", "),
-                    album = album,
+                    album = cleanAlbum,
                     durationSeconds = durationSec,
                     durationText = durationStr,
                     viewsText = viewsStr,
@@ -2255,6 +2412,7 @@ class InnertubeClient(
             val title = extractText(r["title"]).ifBlank { continue }
             val subRuns = r["subtitle"]?.objOrNull()?.get("runs")?.arrOrNull().orEmpty()
             val artists = mutableListOf<String>()
+            var album: String? = null
             val fallbackSubParts = mutableListOf<String>()
             var viewsStr = ""
             var detectedLabelKind = MediaKind.UNKNOWN
@@ -2271,6 +2429,9 @@ class InnertubeClient(
                 when {
                     pageType == "MUSIC_PAGE_TYPE_ARTIST" || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL" -> {
                         if (txt !in artists) artists.add(txt)
+                    }
+                    pageType == "MUSIC_PAGE_TYPE_ALBUM" -> {
+                        if (album == null) album = txt
                     }
                     lower in SONG_TYPE_LABELS -> detectedLabelKind = MediaKind.SONG
                     lower in VIDEO_TYPE_LABELS -> detectedLabelKind = MediaKind.VIDEO
@@ -2306,6 +2467,7 @@ class InnertubeClient(
                     id = itemId,
                     title = title,
                     author = cleanAuthor,
+                    album = album,
                     viewsText = viewsStr,
                     thumbnailUrl = finalThumb,
                     contentMode = defaultMode,
@@ -2373,6 +2535,46 @@ class InnertubeClient(
             }
             else -> Unit
         }
+    }
+
+    private fun extractAlbumFromRuns(
+        textNode: JsonElement?,
+        artistHint: String = "",
+        allowFallback: Boolean = false
+    ): String? {
+        val runs = textNode?.objOrNull()?.get("runs")?.arrOrNull().orEmpty()
+        if (runs.isEmpty()) return null
+        val artistHintLower = artistHint.trim().lowercase()
+        val artistTokens = artistHint.split(',', '&')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val fallbackCandidates = mutableListOf<String>()
+
+        for (runEl in runs) {
+            val run = runEl.objOrNull() ?: continue
+            val txt = run["text"]?.strOrNull()?.trim().orEmpty()
+            if (txt.isEmpty() || txt in SEPARATOR_TOKENS) continue
+            val pageType = run["navigationEndpoint"]?.objOrNull()
+                ?.get("browseEndpoint")?.objOrNull()
+                ?.get("browseEndpointContextSupportedConfigs")?.objOrNull()
+                ?.get("browseEndpointContextMusicConfig")?.objOrNull()
+                ?.get("pageType")?.strOrNull().orEmpty()
+            when (pageType) {
+                "MUSIC_PAGE_TYPE_ALBUM" -> CounterpartMatcher.sanitizeAlbumName(txt)?.let { return it }
+                "MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_USER_CHANNEL" -> Unit
+                else -> if (allowFallback && runs.size >= 3) {
+                    val clean = CounterpartMatcher.sanitizeAlbumName(txt) ?: continue
+                    val isYear = clean.length == 4 && clean.all { it.isDigit() }
+                    val lower = clean.lowercase()
+                    val isArtistMatch = lower == artistHintLower || lower in artistTokens
+                    if (!isYear && !isArtistMatch) {
+                        fallbackCandidates.add(clean)
+                    }
+                }
+            }
+        }
+        return fallbackCandidates.firstOrNull()
     }
 
     private fun extractText(node: JsonElement?): String {
