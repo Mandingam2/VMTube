@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -137,7 +138,8 @@ fun SettingsScreen(
     onCheckUpdatesNow: (String?) -> Unit,
     onOpenUpdateDialog: () -> Unit,
     onUpdateYtDlp: () -> Unit,
-    onOpenLogs: () -> Unit
+    onOpenLogs: () -> Unit,
+    onOpenDefaultLinksSettings: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
 
@@ -1156,6 +1158,23 @@ fun SettingsScreen(
                             Spacer(Modifier.width(6.dp))
                             Text(strings.viewLogsBtn)
                         }
+                    }
+
+                    HorizontalDivider()
+                    Text(
+                        text = strings.defaultLinksTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = strings.defaultLinksDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(onClick = onOpenDefaultLinksSettings) {
+                        Icon(Icons.Rounded.OpenInNew, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.defaultLinksBtn)
                     }
                 }
             }

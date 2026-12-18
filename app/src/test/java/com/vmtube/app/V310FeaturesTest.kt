@@ -3,8 +3,11 @@ package com.vmtube.app
 import com.vmtube.app.core.model.ContentMode
 import com.vmtube.app.core.model.HistorySyncMode
 import com.vmtube.app.core.model.MediaItem
+import com.vmtube.app.core.model.MediaKind
 import com.vmtube.app.core.model.PlaybackMode
 import com.vmtube.app.core.util.CounterpartMatcher
+import com.vmtube.app.core.util.DiscordActivityButton
+import com.vmtube.app.core.util.DiscordButtonWireFormat
 import com.vmtube.app.core.util.DiscordRpcPayloadBuilder
 import com.vmtube.app.core.util.NetworkDownloadPolicy
 import com.vmtube.app.core.util.NetworkTransportKind
@@ -562,5 +565,199 @@ class V310FeaturesTest {
                 activeSessionToken = "h:active"
             )
         )
+    }
+
+    @Test
+    fun discordRpc_buildsLocalizedButtonsAndSerializesWireFormats() {
+        val now = 1_700_000_000_000L
+        val releasesUrl = DiscordRpcPayloadBuilder.DISCORD_RELEASES_URL
+
+        val idleFr = DiscordRpcPayloadBuilder.buildActivityPayload(
+            currentItem = null,
+            displayThumbnailUrl = "",
+            playbackMode = PlaybackMode.VIDEO,
+            isPlaying = false,
+            positionMs = 0L,
+            durationMs = 0L,
+            contentMode = ContentMode.YOUTUBE,
+            language = "fr",
+            nowMs = now
+        )
+        assertEquals(
+            listOf(DiscordActivityButton("Télécharger VMTube", releasesUrl)),
+            idleFr.buttons
+        )
+
+        val idleEn = DiscordRpcPayloadBuilder.buildActivityPayload(
+            currentItem = null,
+            displayThumbnailUrl = "",
+            playbackMode = PlaybackMode.VIDEO,
+            isPlaying = false,
+            positionMs = 0L,
+            durationMs = 0L,
+            contentMode = ContentMode.YOUTUBE,
+            language = "en",
+            nowMs = now
+        )
+        assertEquals(
+            listOf(DiscordActivityButton("Download VMTube", releasesUrl)),
+            idleEn.buttons
+        )
+
+        val musicTrack = MediaItem(
+            id = "aud123",
+            title = "Bokurano",
+            author = "Eve",
+            album = "Bokurano EP",
+            contentMode = ContentMode.YOUTUBE_MUSIC,
+            mediaKind = MediaKind.SONG,
+            counterpartAudioId = "cpAud999",
+            counterpartVideoId = "cpVid888"
+        )
+
+        val musicFr = DiscordRpcPayloadBuilder.buildActivityPayload(
+            currentItem = musicTrack,
+            displayThumbnailUrl = "https://lh3.googleusercontent.com/cover",
+            playbackMode = PlaybackMode.AUDIO,
+            isPlaying = true,
+            positionMs = 15_000L,
+            durationMs = 195_000L,
+            contentMode = ContentMode.YOUTUBE_MUSIC,
+            language = "fr",
+            nowMs = now
+        )
+        assertEquals(
+            listOf(
+                DiscordActivityButton("Télécharger VMTube", releasesUrl),
+                DiscordActivityButton("Écouter la musique", "https://music.youtube.com/watch?v=cpAud999")
+            ),
+            musicFr.buttons
+        )
+
+        val musicEn = DiscordRpcPayloadBuilder.buildActivityPayload(
+            currentItem = musicTrack,
+            displayThumbnailUrl = "https://lh3.googleusercontent.com/cover",
+            playbackMode = PlaybackMode.AUDIO,
+            isPlaying = true,
+            positionMs = 15_000L,
+            durationMs = 195_000L,
+            contentMode = ContentMode.YOUTUBE_MUSIC,
+            language = "en",
+            nowMs = now + 500L
+        )
+        assertEquals(
+            listOf(
+                DiscordActivityButton("Download VMTube", releasesUrl),
+                DiscordActivityButton("Listen to music", "https://music.youtube.com/watch?v=cpAud999")
+            ),
+            musicEn.buttons
+        )
+        // Language change alters button labels and must trigger an update
+        assertTrue(
+            DiscordRpcPayloadBuilder.shouldResendUpdate(
+                previous = musicFr,
+                previousSentAtMs = now,
+                next = musicEn,
+                nowMs = now + 500L
+            )
+        )
+
+        val videoFr = DiscordRpcPayloadBuilder.buildActivityPayload(
+            currentItem = musicTrack,
+            displayThumbnailUrl = "https://i.ytimg.com/vi/cpVid888/maxresdefault.jpg",
+            playbackMode = PlaybackMode.VIDEO,
+            isPlaying = true,
+            positionMs = 20_000L,
+            durationMs = 200_000L,
+            contentMode = ContentMode.YOUTUBE,
+            language = "fr",
+            nowMs = now
+        )
+        assertEquals(
+            listOf(
+                DiscordActivityButton("Télécharger VMTube", releasesUrl),
+                DiscordActivityButton("Regarder la vidéo", "https://www.youtube.com/watch?v=cpVid888")
+            ),
+            videoFr.buttons
+        )
+
+        val videoEn = DiscordRpcPayloadBuilder.buildActivityPayload(
+            currentItem = musicTrack,
+            displayThumbnailUrl = "https://i.ytimg.com/vi/cpVid888/maxresdefault.jpg",
+            playbackMode = PlaybackMode.VIDEO,
+            isPlaying = true,
+            positionMs = 20_000L,
+            durationMs = 200_000L,
+            contentMode = ContentMode.YOUTUBE,
+            language = "en",
+            nowMs = now
+        )
+        assertEquals(
+            listOf(
+                DiscordActivityButton("Download VMTube", releasesUrl),
+                DiscordActivityButton("Watch video", "https://www.youtube.com/watch?v=cpVid888")
+            ),
+            videoEn.buttons
+        )
+
+        val regularYtAsAudio = MediaItem(
+            id = "ytVid456",
+            title = "Podcast / Live",
+            author = "Creator",
+            contentMode = ContentMode.YOUTUBE,
+            mediaKind = MediaKind.VIDEO
+        )
+        val ytAsAudioPayload = DiscordRpcPayloadBuilder.buildActivityPayload(
+            currentItem = regularYtAsAudio,
+            displayThumbnailUrl = "https://i.ytimg.com/vi/ytVid456/hqdefault.jpg",
+            playbackMode = PlaybackMode.AUDIO,
+            isPlaying = true,
+            positionMs = 10_000L,
+            durationMs = 300_000L,
+            contentMode = ContentMode.YOUTUBE,
+            language = "fr",
+            nowMs = now
+        )
+        assertEquals(
+            listOf(
+                DiscordActivityButton("Télécharger VMTube", releasesUrl),
+                DiscordActivityButton("Écouter la musique", "https://www.youtube.com/watch?v=ytVid456")
+            ),
+            ytAsAudioPayload.buttons
+        )
+
+        // Wire format 1: STRINGS_WITH_METADATA
+        val strMetaAct = DiscordRpcPayloadBuilder.buildHeadlessSessionRequestJson(
+            payload = musicFr,
+            sessionToken = "h:tok1",
+            buttonWireFormat = DiscordButtonWireFormat.STRINGS_WITH_METADATA
+        )["activities"]!!.jsonArray[0].jsonObject
+        val strLabels = strMetaAct["buttons"]!!.jsonArray.map { it.jsonPrimitive.content }
+        val metaUrls = strMetaAct["metadata"]!!.jsonObject["button_urls"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(listOf("Télécharger VMTube", "Écouter la musique"), strLabels)
+        assertEquals(listOf(releasesUrl, "https://music.youtube.com/watch?v=cpAud999"), metaUrls)
+
+        // Wire format 2: OBJECT_ARRAY
+        val objArrayAct = DiscordRpcPayloadBuilder.buildHeadlessSessionRequestJson(
+            payload = musicEn,
+            sessionToken = "h:tok1",
+            buttonWireFormat = DiscordButtonWireFormat.OBJECT_ARRAY
+        )["activities"]!!.jsonArray[0].jsonObject
+        assertFalse(objArrayAct.containsKey("metadata"))
+        val objButtons = objArrayAct["buttons"]!!.jsonArray
+        assertEquals(2, objButtons.size)
+        assertEquals("Download VMTube", objButtons[0].jsonObject["label"]!!.jsonPrimitive.content)
+        assertEquals(releasesUrl, objButtons[0].jsonObject["url"]!!.jsonPrimitive.content)
+        assertEquals("Listen to music", objButtons[1].jsonObject["label"]!!.jsonPrimitive.content)
+        assertEquals("https://music.youtube.com/watch?v=cpAud999", objButtons[1].jsonObject["url"]!!.jsonPrimitive.content)
+
+        // Wire format 3: NONE
+        val noBtnsAct = DiscordRpcPayloadBuilder.buildHeadlessSessionRequestJson(
+            payload = musicFr,
+            sessionToken = "h:tok1",
+            buttonWireFormat = DiscordButtonWireFormat.NONE
+        )["activities"]!!.jsonArray[0].jsonObject
+        assertFalse(noBtnsAct.containsKey("buttons"))
+        assertFalse(noBtnsAct.containsKey("metadata"))
     }
 }

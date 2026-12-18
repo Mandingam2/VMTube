@@ -56,6 +56,7 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -64,6 +65,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -181,7 +183,9 @@ fun FullPlayerSheet(
     onSelectLyricsCandidate: (LyricsCandidate) -> Unit,
     onRateVideo: (LikeRating) -> Unit,
     onSelectSubtitle: (String?) -> Unit,
-    onEnterPip: () -> Unit
+    onEnterPip: () -> Unit,
+    onCopyLink: (String) -> Unit = {},
+    onShareExternal: (MediaItem, String) -> Unit = { _, _ -> }
 ) {
     val item = state.currentItem ?: return
     val strings = LocalAppStrings.current
@@ -300,11 +304,13 @@ fun FullPlayerSheet(
     var showFullscreenSuggestionsPanel by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
     var showSubtitlesSheet by remember { mutableStateOf(false) }
+    var showShareSheet by remember { mutableStateOf(false) }
 
     val anyOverlaySheetOpen = showQualitySheet ||
         showAudioTrackSheet ||
         showSpeedSheet ||
         showSubtitlesSheet ||
+        showShareSheet ||
         showSuggestionsSheet ||
         showQueueSheet ||
         showFullscreenSuggestionsPanel ||
@@ -1172,6 +1178,15 @@ fun FullPlayerSheet(
                                 }
                             )
                         }
+                        item {
+                            AssistChip(
+                                onClick = { showShareSheet = true },
+                                label = { Text(strings.playerShareBtn) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Share, null, Modifier.size(16.dp))
+                                }
+                            )
+                        }
                         if (state.playbackMode == PlaybackMode.VIDEO && !state.isOffline && state.availableVideoQualities.isNotEmpty()) {
                             item {
                                 val qLabel = state.selectedVideoHeight?.let { "${it}p" } ?: strings.playerQualityBtn
@@ -1428,6 +1443,121 @@ fun FullPlayerSheet(
                     }
                 }
                 Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+
+    if (showShareSheet) {
+        val shareUrl = UrlParser.buildShareUrl(item, state.playbackMode)
+        ModalBottomSheet(onDismissRequest = { showShareSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 8.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = strings.shareSheetTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (item.author.isNotBlank()) {
+                        Text(
+                            text = item.author,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            showShareSheet = false
+                            onCopyLink(shareUrl)
+                        }
+                ) {
+                    Text(
+                        text = shareUrl,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            showShareSheet = false
+                            onCopyLink(shareUrl)
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = strings.copyLinkBtn,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            showShareSheet = false
+                            onShareExternal(item, shareUrl)
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = strings.shareOtherAppsBtn,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
             }
         }
     }

@@ -80,6 +80,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
@@ -220,7 +221,8 @@ class PlayerController(
         val displayThumbnailUrl: String,
         val deck: ExoPlayer,
         val isPrepared: Boolean,
-        val isReady: Boolean
+        val isReady: Boolean,
+        val loadedStreamId: String? = null
     )
 
     private data class PreparedOnlineMedia(
@@ -315,6 +317,8 @@ class PlayerController(
     private var cachedAudioInfo: ResolvedMediaInfo? = null
     private var cachedVideoInfo: ResolvedMediaInfo? = null
     private var streamRetryCount = 0
+    @Volatile
+    private var activeLoadedStreamId: String? = null
     private val playGeneration = AtomicLong(0L)
     private var lastSessionSavedMs = 0L
     private var restoredInitialSession = false
@@ -731,6 +735,7 @@ class PlayerController(
         cachedAudioInfo = null
         cachedVideoInfo = null
         streamRetryCount = 0
+        activeLoadedStreamId = null
 
         val normalizedItem = item.copy(
             album = CounterpartMatcher.sanitizeAlbumName(item.album),
@@ -877,6 +882,11 @@ class PlayerController(
                 val updatedCur = updatedState.currentItem
                 if (token == playGeneration.get() && updatedCur != null && updatedCur.id == normalizedItem.id) {
                     publishMediaMetadata(updatedCur, updatedState.displayThumbnailUrl, token)
+                    maybeUpgradePlayingAudioStream(
+                        activeItemId = normalizedItem.id,
+                        discoveredAudioId = match?.audioId,
+                        expectedToken = token
+                    )
                 }
             }
         }
@@ -907,8 +917,15 @@ class PlayerController(
                     return@launch
                 }
 
+                if (resolvedInitialMode == PlaybackMode.AUDIO &&
+                    CounterpartMatcher.needsAudioCounterpartResolution(normalizedItem)
+                ) {
+                    withTimeoutOrNull(2_200L) { counterpartJob?.join() }
+                }
+                val effectiveItem = _uiState.value.currentItem?.takeIf { it.id == normalizedItem.id } ?: normalizedItem
+
                 loadOnlineAndPlay(
-                    item = normalizedItem,
+                    item = effectiveItem,
                     mode = resolvedInitialMode,
                     startPositionMs = startPositionMs.coerceAtLeast(0L),
                     autoPlay = autoPlay,
@@ -1972,6 +1989,7 @@ class PlayerController(
             deck.setPlaybackSpeed(_uiState.value.playbackSpeed)
             deck.repeatMode = exoDeckRepeatMode(_uiState.value.repeatMode)
             deck.setMediaSource(prepared.mediaSource, safeStartPositionMs)
+            activeLoadedStreamId = prepared.targetId
             deck.prepare()
             deck.playWhenReady = allowPlay
         }
@@ -2827,8 +2845,48 @@ class PlayerController(
                 }
 
                 val settings = settingsRepository.current()
+                val preloadItem = if (
+                    key.playbackMode == PlaybackMode.AUDIO &&
+                    CounterpartMatcher.needsAudioCounterpartResolution(normalizedNext)
+                ) {
+                    val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(
+                        settings.googleCookieHeader,
+                        settings.privateBrowsingEnabled
+                    )
+                    val match = runCatching {
+                        innertubeClient.resolveCounterparts(normalizedNext, settings.language, effectiveCookie)
+                    }.getOrNull()
+                    if (match != null) {
+                        val enriched = normalizedNext.copy(
+                            album = CounterpartMatcher.sanitizeAlbumName(normalizedNext.album)
+                                ?: CounterpartMatcher.sanitizeAlbumName(match.album),
+                            counterpartAudioId = normalizedNext.counterpartAudioId ?: match.audioId,
+                            counterpartAudioThumbnailUrl = normalizedNext.counterpartAudioThumbnailUrl ?: match.audioThumbnailUrl,
+                            counterpartVideoId = normalizedNext.counterpartVideoId ?: match.videoId,
+                            counterpartVideoThumbnailUrl = normalizedNext.counterpartVideoThumbnailUrl ?: match.videoThumbnailUrl
+                        )
+                        if (enriched != normalizedNext && key.sourcePlayToken == playGeneration.get()) {
+                            _uiState.update { cur ->
+                                if (key.targetIndex in cur.queue.indices && cur.queue[key.targetIndex].id == normalizedNext.id) {
+                                    cur.copy(
+                                        queue = cur.queue.toMutableList().apply { this[key.targetIndex] = enriched }
+                                    )
+                                } else {
+                                    cur
+                                }
+                            }
+                        }
+                        enriched
+                    } else {
+                        normalizedNext
+                    }
+                } else {
+                    normalizedNext
+                }
+                if (key.sourcePlayToken != playGeneration.get() || preloadingKey != key) return@launch
+
                 val prepared = resolveOnlineMediaForPlayback(
-                    item = normalizedNext,
+                    item = preloadItem,
                     mode = key.playbackMode,
                     requestedHeight = null,
                     requestedAudioLang = null,
@@ -2883,7 +2941,8 @@ class PlayerController(
                         displayThumbnailUrl = prepared.displayThumbnailUrl,
                         deck = targetDeck,
                         isPrepared = true,
-                        isReady = targetDeck.playbackState == Player.STATE_READY
+                        isReady = targetDeck.playbackState == Player.STATE_READY,
+                        loadedStreamId = prepared.targetId
                     )
                     preloadingKey = null
                     logger.info("PlayerController", "Preloaded next ${prepared.updatedItem.id} (mode=${key.playbackMode}, offline=false)")
@@ -3063,6 +3122,7 @@ class PlayerController(
         skippedSegmentIds.clear()
         suppressedSegmentIds.clear()
         streamRetryCount = 0
+        activeLoadedStreamId = preloaded.loadedStreamId
 
         if (preloaded.resolvedInfo != null) {
             if (preloaded.key.playbackMode == PlaybackMode.AUDIO) {
@@ -3199,6 +3259,11 @@ class PlayerController(
                 val updatedCur = updatedState.currentItem
                 if (newToken == playGeneration.get() && updatedCur != null && updatedCur.id == item.id) {
                     publishMediaMetadata(updatedCur, updatedState.displayThumbnailUrl, newToken)
+                    maybeUpgradePlayingAudioStream(
+                        activeItemId = item.id,
+                        discoveredAudioId = match?.audioId,
+                        expectedToken = newToken
+                    )
                 }
             }
         }
@@ -3220,6 +3285,50 @@ class PlayerController(
         }
     }
 
+    private suspend fun maybeUpgradePlayingAudioStream(
+        activeItemId: String,
+        discoveredAudioId: String?,
+        expectedToken: Long
+    ) {
+        val cleanAudioId = discoveredAudioId?.takeIf { it.isNotBlank() } ?: return
+        val state = _uiState.value
+        val updatedCur = state.currentItem
+        if (expectedToken != playGeneration.get() ||
+            updatedCur == null ||
+            updatedCur.id != activeItemId ||
+            state.playbackMode != PlaybackMode.AUDIO ||
+            state.isOffline ||
+            state.isLoadingStream
+        ) {
+            return
+        }
+        val loadedId = activeLoadedStreamId
+        if (loadedId == null || loadedId == cleanAudioId) return
+
+        val (resumePos, shouldPlay) = withContext(Dispatchers.Main.immediate) {
+            activeDeck.currentPosition.coerceAtLeast(0L) to (activeDeck.playWhenReady || _uiState.value.isPlaying)
+        }
+        if (expectedToken != playGeneration.get()) return
+        logger.info("PlayerController", "Upgrading audio stream for $activeItemId from $loadedId -> $cleanAudioId")
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            try {
+                loadOnlineAndPlay(
+                    item = updatedCur,
+                    mode = PlaybackMode.AUDIO,
+                    startPositionMs = resumePos,
+                    autoPlay = shouldPlay,
+                    requestedHeight = null,
+                    requestedAudioLang = _uiState.value.selectedAudioLanguage,
+                    expectedPlayToken = expectedToken
+                )
+            } catch (_: CancellationException) {
+            } catch (t: Throwable) {
+                logger.warn("PlayerController", "Late audio upgrade failed for $activeItemId", t)
+            }
+        }
+    }
+
     fun stopAndClear() {
         playGeneration.incrementAndGet()
         resumeOnFocusGain = false
@@ -3227,6 +3336,7 @@ class PlayerController(
         clearPreload(stopStandbyDeck = true)
         failedPreloadKey = null
         pendingShuffleNextIndex = null
+        activeLoadedStreamId = null
         loadJob?.cancel()
         sponsorJob?.cancel()
         counterpartJob?.cancel()

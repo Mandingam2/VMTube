@@ -1,8 +1,11 @@
 package com.vmtube.app.ui
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -73,6 +76,7 @@ import com.vmtube.app.core.model.HistorySyncMode
 import com.vmtube.app.core.model.LikeRating
 import com.vmtube.app.core.model.LocalPlaylist
 import com.vmtube.app.core.model.MediaItem
+import com.vmtube.app.core.model.MediaKind
 import com.vmtube.app.core.model.MusicSearchFilter
 import com.vmtube.app.core.model.PlaybackMode
 import com.vmtube.app.core.model.PlaylistDetails
@@ -722,9 +726,11 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
             author = "",
             thumbnailUrl = "https://i.ytimg.com/vi/${parsed.videoId}/hqdefault.jpg",
             contentMode = parsed.contentMode,
+            mediaKind = if (parsed.contentMode == ContentMode.YOUTUBE_MUSIC) MediaKind.SONG else MediaKind.VIDEO,
             url = parsed.normalizedUrl
         )
-        playerController.playItem(item, preferredMode = preferredMode)
+        val startMs = (parsed.startSeconds ?: 0L).coerceAtLeast(0L) * 1000L
+        playerController.playItem(item, preferredMode = preferredMode, startPositionMs = startMs)
     }
 
     fun openPlaylistOrMix(
@@ -1247,10 +1253,17 @@ fun VMTubeApp(
         onSharedTextConsumed()
         when (val parsed = UrlParser.parse(raw, contentMode)) {
             is ParsedInput.Video -> {
-                vm.openParsedVideo(parsed)
+                val targetMode = if (parsed.contentMode == ContentMode.YOUTUBE_MUSIC) {
+                    PlaybackMode.AUDIO
+                } else {
+                    PlaybackMode.VIDEO
+                }
+                vm.setContentMode(parsed.contentMode)
+                vm.openParsedVideo(parsed, preferredMode = targetMode)
                 expandPlayer()
             }
             is ParsedInput.PlaylistOrMix -> {
+                vm.setContentMode(parsed.contentMode)
                 vm.openPlaylistOrMix(
                     playlistId = parsed.playlistId,
                     seedVideoId = parsed.seedVideoId,
@@ -1359,21 +1372,28 @@ fun VMTubeApp(
         }
     }
 
-    fun handleShareItem(item: MediaItem) {
-        val shareUrl = if (item.isPlaylist) {
-            val host = if (item.contentMode == ContentMode.YOUTUBE_MUSIC) "music.youtube.com" else "www.youtube.com"
-            "https://$host/playlist?list=${item.playlistId ?: item.id}"
-        } else {
-            item.url
-        }
+    fun handleCopyLink(url: String) {
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText("VMTube", url))
+        showFeedback(strings.linkCopiedToast)
+    }
+
+    fun handleShareUrl(title: String, url: String) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, item.title)
-            putExtra(Intent.EXTRA_TEXT, shareUrl)
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_TITLE, title)
+            putExtra(Intent.EXTRA_TEXT, url)
         }
         runCatching {
             context.startActivity(Intent.createChooser(intent, strings.shareLinkBtn))
         }
+    }
+
+    fun handleShareItem(item: MediaItem) {
+        val mode = if (item.contentMode == ContentMode.YOUTUBE_MUSIC) PlaybackMode.AUDIO else PlaybackMode.VIDEO
+        val shareUrl = UrlParser.buildShareUrl(item, mode)
+        handleShareUrl(item.title, shareUrl)
     }
 
     CompositionLocalProvider(LocalAppStrings provides strings) {
@@ -1872,7 +1892,24 @@ fun VMTubeApp(
                                                 }
                                         }
                                     },
-                                    onOpenLogs = { showLogs = true }
+                                    onOpenLogs = { showLogs = true },
+                                    onOpenDefaultLinksSettings = {
+                                        val pkgUri = Uri.parse("package:${context.packageName}")
+                                        val defaultLinksIntent = Intent(
+                                            Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS,
+                                            pkgUri
+                                        )
+                                        val opened = runCatching {
+                                            context.startActivity(defaultLinksIntent)
+                                        }.isSuccess
+                                        if (!opened) {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+                                                )
+                                            }
+                                        }
+                                    }
                                 )
                                     }
                                 }
@@ -1979,7 +2016,9 @@ fun VMTubeApp(
                                 }
                             },
                             onSelectSubtitle = { vm.playerController.selectSubtitleTrack(it) },
-                            onEnterPip = onEnterPip
+                            onEnterPip = onEnterPip,
+                            onCopyLink = { handleCopyLink(it) },
+                            onShareExternal = { target, url -> handleShareUrl(target.title, url) }
                         )
                     }
                 }

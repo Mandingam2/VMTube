@@ -1,5 +1,6 @@
 package com.vmtube.app.core.util
 
+import com.vmtube.app.core.model.ContentMode
 import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.model.MediaKind
 import java.text.Normalizer
@@ -107,6 +108,18 @@ object CounterpartMatcher {
         if (ALBUM_METRIC_NOISE_REGEX.containsMatchIn(cleaned)) return null
         if (ALBUM_RELATIVE_TIME_REGEX.containsMatchIn(cleaned)) return null
         return cleaned
+    }
+
+    fun needsAudioCounterpartResolution(item: MediaItem): Boolean {
+        if (item.isPlaylist || item.id.isBlank()) return false
+        if (!item.counterpartAudioId.isNullOrBlank()) return false
+        val lowerThumb = item.thumbnailUrl.lowercase(Locale.ROOT)
+        val hasSquareMusicArt = "googleusercontent.com" in lowerThumb || "ggpht.com" in lowerThumb
+        if (item.mediaKind == MediaKind.SONG && hasSquareMusicArt) return false
+        return item.mediaKind == MediaKind.VIDEO ||
+            "i.ytimg.com" in lowerThumb ||
+            "img.youtube.com" in lowerThumb ||
+            (item.contentMode == ContentMode.YOUTUBE_MUSIC && !hasSquareMusicArt)
     }
 
     /**

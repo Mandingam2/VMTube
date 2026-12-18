@@ -9,6 +9,7 @@ import com.vmtube.app.core.model.ContentMode
 import com.vmtube.app.core.model.DiscordOAuthTokens
 import com.vmtube.app.core.model.DiscordRpcUiState
 import com.vmtube.app.core.util.DiscordActivityPayload
+import com.vmtube.app.core.util.DiscordButtonWireFormat
 import com.vmtube.app.core.util.DiscordRpcPayloadBuilder
 import com.vmtube.app.data.settings.SettingsRepository
 import com.vmtube.app.player.PlayerUiState
@@ -87,6 +88,8 @@ class DiscordRpcManager(
     private var lastSentAtMs: Long = 0L
     private var nextAllowedSendAtMs: Long = 0L
     private var consecutiveFailures: Int = 0
+    @Volatile
+    private var buttonWireFormat = DiscordButtonWireFormat.STRINGS_WITH_METADATA
 
     private suspend fun ensurePersistedSessionTokenLoaded() {
         if (!loadedPersistedSessionToken) {
@@ -154,8 +157,11 @@ class DiscordRpcManager(
                 val thumbChanged = p.displayThumbnailUrl != prev.displayThumbnailUrl
                 val albumChanged = p.currentItem?.album != prev.currentItem?.album
                 val durationBecameKnown = p.durationMs > 0L && p.durationMs != prev.durationMs
+                val counterpartChanged =
+                    p.currentItem?.counterpartAudioId != prev.currentItem?.counterpartAudioId ||
+                    p.currentItem?.counterpartVideoId != prev.currentItem?.counterpartVideoId
                 latestPlayerState = p
-                if (itemChanged || playStateChanged || modeChanged || thumbChanged || albumChanged || durationBecameKnown) {
+                if (itemChanged || playStateChanged || modeChanged || thumbChanged || albumChanged || durationBecameKnown || counterpartChanged) {
                     requestSync(force = true)
                 } else {
                     val sent = lastSentPayload
@@ -479,23 +485,8 @@ class DiscordRpcManager(
                 }
             }
 
-            val sentResult = sendHeadlessSession(activeTokens.accessToken, payload)
-            val resolvedResult = when (sentResult) {
-                SendResult.Unauthorized -> {
-                    val refreshed = refreshAccessToken(activeTokens)
-                    if (refreshed != null) {
-                        activeTokens = refreshed
-                        sendHeadlessSession(activeTokens.accessToken, payload)
-                    } else {
-                        SendResult.Failed
-                    }
-                }
-                SendResult.StaleSession -> {
-                    setHeadlessSessionToken(null)
-                    sendHeadlessSession(activeTokens.accessToken, payload)
-                }
-                else -> sentResult
-            }
+            val (resolvedResult, updatedTokens) = sendWithAuthAndButtonFallback(activeTokens, payload)
+            activeTokens = updatedTokens
 
             when (resolvedResult) {
                 is SendResult.Ok -> {
@@ -510,9 +501,10 @@ class DiscordRpcManager(
                     val rotatedToken = !resolvedResult.previousToken.isNullOrBlank() &&
                         !resolvedResult.newToken.isNullOrBlank() &&
                         resolvedResult.newToken != resolvedResult.previousToken
+                    val activeBtnCount = if (buttonWireFormat == DiscordButtonWireFormat.NONE) 0 else payload.buttons.size
                     logger.info(
                         "DiscordRPC",
-                        "Published RPC (playing=${payload.isPlaying}, type=${payload.type}, timestamps=${payload.startTimestampMs != null}, recreated=$shouldRecreate, rotatedToken=$rotatedToken): ${payload.details} — ${payload.state}"
+                        "Published RPC (playing=${payload.isPlaying}, type=${payload.type}, timestamps=${payload.startTimestampMs != null}, recreated=$shouldRecreate, rotatedToken=$rotatedToken, buttons=$activeBtnCount, btnFmt=$buttonWireFormat): ${payload.details} — ${payload.state}"
                     )
                     _state.update {
                         it.copy(
@@ -527,6 +519,7 @@ class DiscordRpcManager(
                     nextAllowedSendAtMs = System.currentTimeMillis() + retryMs
                     requestSync(force = true)
                 }
+                is SendResult.BadRequest,
                 SendResult.Failed,
                 SendResult.Unauthorized,
                 SendResult.StaleSession -> {
@@ -545,6 +538,44 @@ class DiscordRpcManager(
                 }
             }
         }
+    }
+
+    private suspend fun sendWithAuthAndButtonFallback(
+        initialTokens: DiscordOAuthTokens,
+        payload: DiscordActivityPayload
+    ): Pair<SendResult, DiscordOAuthTokens> {
+        var tokens = initialTokens
+        var didRefresh = false
+        var didClearStale = false
+        repeat(6) {
+            when (val res = sendHeadlessSession(tokens.accessToken, payload, buttonWireFormat)) {
+                SendResult.Unauthorized -> {
+                    if (didRefresh) return SendResult.Failed to tokens
+                    didRefresh = true
+                    val refreshed = refreshAccessToken(tokens) ?: return SendResult.Failed to tokens
+                    tokens = refreshed
+                }
+                SendResult.StaleSession -> {
+                    if (didClearStale) return SendResult.Failed to tokens
+                    didClearStale = true
+                    setHeadlessSessionToken(null)
+                }
+                is SendResult.BadRequest -> {
+                    if (payload.buttons.isNotEmpty() && buttonWireFormat == DiscordButtonWireFormat.STRINGS_WITH_METADATA) {
+                        buttonWireFormat = DiscordButtonWireFormat.OBJECT_ARRAY
+                        logger.info("DiscordRPC", "Retrying headless session with buttonFormat=$buttonWireFormat")
+                    } else if (payload.buttons.isNotEmpty() && buttonWireFormat == DiscordButtonWireFormat.OBJECT_ARRAY) {
+                        buttonWireFormat = DiscordButtonWireFormat.NONE
+                        logger.warn("DiscordRPC", "Discord rejected RPC buttons on headless session; falling back without buttons")
+                    } else {
+                        _state.update { it.copy(lastError = "Discord RPC HTTP 400") }
+                        return SendResult.Failed to tokens
+                    }
+                }
+                else -> return res to tokens
+            }
+        }
+        return SendResult.Failed to tokens
     }
 
     private suspend fun ensureValidAccessToken(): DiscordOAuthTokens? {
@@ -668,6 +699,7 @@ class DiscordRpcManager(
         data object Unauthorized : SendResult
         data object StaleSession : SendResult
         data class RateLimited(val retryAfterMs: Long) : SendResult
+        data class BadRequest(val body: String) : SendResult
         data object Failed : SendResult
     }
 
@@ -678,11 +710,16 @@ class DiscordRpcManager(
         data object Failed : DeleteResult
     }
 
-    private fun sendHeadlessSession(accessToken: String, payload: DiscordActivityPayload): SendResult {
+    private fun sendHeadlessSession(
+        accessToken: String,
+        payload: DiscordActivityPayload,
+        format: DiscordButtonWireFormat = buttonWireFormat
+    ): SendResult {
         val currentToken = headlessSessionToken
         val bodyJson = DiscordRpcPayloadBuilder.buildHeadlessSessionRequestJson(
             payload = payload,
-            sessionToken = currentToken
+            sessionToken = currentToken,
+            buttonWireFormat = format
         )
 
         val req = Request.Builder()
@@ -699,6 +736,10 @@ class DiscordRpcManager(
                         val obj = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
                         val newToken = obj?.get("token")?.strOrNull()?.takeIf { it.isNotBlank() }
                         SendResult.Ok(newToken = newToken, previousToken = currentToken)
+                    }
+                    resp.code == 400 -> {
+                        logger.warn("DiscordRPC", "Headless session HTTP 400 (buttonFormat=$format): ${raw.take(800)}")
+                        SendResult.BadRequest(raw)
                     }
                     resp.code == 401 -> SendResult.Unauthorized
                     resp.code == 404 && !currentToken.isNullOrBlank() -> SendResult.StaleSession

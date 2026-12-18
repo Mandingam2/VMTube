@@ -296,35 +296,10 @@ class InnertubeClient(
             val out = mutableListOf<MediaItem>()
             val seen = hashSetOf(videoId)
             if (mode == ContentMode.YOUTUBE_MUSIC) {
-                // Collect related tracks from the Automix / Up Next panel
-                val panelItems = mutableListOf<JsonObject>()
-                findObjectsByKey(root, "playlistPanelVideoRenderer", panelItems)
-                for (r in panelItems) {
-                    val vid = r["videoId"]?.strOrNull()?.trim().orEmpty()
-                    if (vid.isBlank() || !seen.add(vid)) continue
-                    val title = extractText(r["title"]).ifBlank { continue }
-                    val author = extractText(r["shortBylineText"]).ifBlank { extractText(r["longBylineText"]) }
-                    val album = extractAlbumFromRuns(r["longBylineText"], artistHint = author, allowFallback = true)
-                    val durStr = extractText(r["lengthText"])
-                    val thumb = extractBestThumbnail(r["thumbnail"], vid)
-                    out.add(
-                        MediaItem(
-                            id = vid,
-                            title = title,
-                            author = author,
-                            album = album,
-                            durationSeconds = UrlParser.parseDurationText(durStr),
-                            durationText = durStr,
-                            thumbnailUrl = thumb,
-                            contentMode = ContentMode.YOUTUBE_MUSIC,
-                            mediaKind = MediaKind.SONG
-                        )
-                    )
-                    if (out.size >= limit) break
-                }
+                collectMusicPanelEntries(root, out, seen, limit)
                 if (out.isEmpty()) {
-                    collectMusicListItems(root, out, seen, ContentMode.YOUTUBE_MUSIC, MediaKind.SONG)
-                    collectMusicTwoRowItems(root, out, seen, ContentMode.YOUTUBE_MUSIC, MediaKind.SONG)
+                    collectMusicListItems(root, out, seen, ContentMode.YOUTUBE_MUSIC, MediaKind.UNKNOWN)
+                    collectMusicTwoRowItems(root, out, seen, ContentMode.YOUTUBE_MUSIC, MediaKind.UNKNOWN)
                 }
             } else {
                 collectYouTubeItems(root, out, seen, ContentMode.YOUTUBE)
@@ -954,10 +929,23 @@ class InnertubeClient(
 
                 val primaryThumb = extractBestThumbnail(primaryRenderer["thumbnail"], primaryId)
                 val primaryType = extractMusicVideoType(primaryRenderer)
+                val primaryKindByType = mediaKindFromMusicVideoType(primaryType)
                 val primaryIsSong = primaryType == "MUSIC_VIDEO_TYPE_ATV" ||
-                    "googleusercontent.com" in primaryThumb ||
-                    "ggpht.com" in primaryThumb ||
-                    itemKind == MediaKind.SONG
+                    (primaryKindByType != MediaKind.VIDEO && (
+                        "googleusercontent.com" in primaryThumb ||
+                            "ggpht.com" in primaryThumb ||
+                            itemKind == MediaKind.SONG
+                        ))
+                if (primaryKindByType == MediaKind.VIDEO) {
+                    if (videoId == null) {
+                        videoId = primaryId
+                        videoThumb = videoThumb ?: primaryThumb
+                    }
+                    if (audioId == item.id) {
+                        audioId = null
+                        audioThumb = null
+                    }
+                }
                 if (primaryIsSong && resolvedAlbum == null) {
                     resolvedAlbum = extractAlbumFromRuns(
                         primaryRenderer["longBylineText"],
@@ -1010,10 +998,23 @@ class InnertubeClient(
                     if (pv["videoId"]?.strOrNull() != item.id) continue
                     val pvThumb = extractBestThumbnail(pv["thumbnail"], item.id)
                     val pvType = extractMusicVideoType(pv)
+                    val pvKindByType = mediaKindFromMusicVideoType(pvType)
+                    if (pvKindByType == MediaKind.VIDEO) {
+                        if (videoId == null) {
+                            videoId = item.id
+                            videoThumb = videoThumb ?: pvThumb
+                        }
+                        if (audioId == item.id) {
+                            audioId = null
+                            audioThumb = null
+                        }
+                    }
                     val pvIsSong = pvType == "MUSIC_VIDEO_TYPE_ATV" ||
-                        "googleusercontent.com" in pvThumb ||
-                        "ggpht.com" in pvThumb ||
-                        itemKind == MediaKind.SONG
+                        (pvKindByType != MediaKind.VIDEO && (
+                            "googleusercontent.com" in pvThumb ||
+                                "ggpht.com" in pvThumb ||
+                                itemKind == MediaKind.SONG
+                            ))
                     if (pvIsSong) {
                         val extracted = extractAlbumFromRuns(
                             pv["longBylineText"],
@@ -1048,7 +1049,7 @@ class InnertubeClient(
 
         // Tier 2: Targeted YouTube Music SONGS / VIDEOS search with strict CounterpartMatcher scoring
         val resolvedKind = inferItemKind(workingItem)
-        if (audioId == null && resolvedKind == MediaKind.SONG) {
+        if (audioId == null && resolvedKind == MediaKind.SONG && videoId != workingItem.id) {
             audioId = workingItem.id
             audioThumb = audioThumb ?: CounterpartMatcher.normalizeHighResThumbnail(workingItem.thumbnailUrl, workingItem.id)
         }
@@ -1985,33 +1986,32 @@ class InnertubeClient(
 
         val items = mutableListOf<MediaItem>()
         val seen = hashSetOf<String>()
-        val panelVideos = mutableListOf<JsonObject>()
-        findObjectsByKey(panel ?: root, "playlistPanelVideoRenderer", panelVideos)
-        for (pv in panelVideos) {
-            val vid = pv["videoId"]?.strOrNull()?.trim().orEmpty()
-            if (vid.isEmpty() || !seen.add(vid)) continue
-            val t = extractText(pv["title"]).ifBlank { vid }
-            val a = extractText(pv["shortBylineText"]).ifBlank { extractText(pv["longBylineText"]) }
-            val album = if (mode == ContentMode.YOUTUBE_MUSIC) {
-                extractAlbumFromRuns(pv["longBylineText"], artistHint = a, allowFallback = true)
-            } else {
-                null
-            }
-            val durStr = extractText(pv["lengthText"])
-            val durSec = UrlParser.parseDurationText(durStr)
-            val thumb = extractBestThumbnail(pv["thumbnail"], vid)
-            items.add(
-                MediaItem(
-                    id = vid,
-                    title = t,
-                    author = a,
-                    album = album,
-                    durationSeconds = durSec,
-                    durationText = durStr,
-                    thumbnailUrl = thumb,
-                    contentMode = mode
+        if (mode == ContentMode.YOUTUBE_MUSIC) {
+            collectMusicPanelEntries(panel ?: root, items, seen)
+        } else {
+            val panelVideos = mutableListOf<JsonObject>()
+            findObjectsByKey(panel ?: root, "playlistPanelVideoRenderer", panelVideos)
+            for (pv in panelVideos) {
+                val vid = pv["videoId"]?.strOrNull()?.trim().orEmpty()
+                if (vid.isEmpty() || !seen.add(vid)) continue
+                val t = extractText(pv["title"]).ifBlank { vid }
+                val a = extractText(pv["shortBylineText"]).ifBlank { extractText(pv["longBylineText"]) }
+                val durStr = extractText(pv["lengthText"])
+                val durSec = UrlParser.parseDurationText(durStr)
+                val thumb = extractBestThumbnail(pv["thumbnail"], vid)
+                items.add(
+                    MediaItem(
+                        id = vid,
+                        title = t,
+                        author = a,
+                        album = null,
+                        durationSeconds = durSec,
+                        durationText = durStr,
+                        thumbnailUrl = thumb,
+                        contentMode = mode
+                    )
                 )
-            )
+            }
         }
 
         return PlaylistDetails(
@@ -2498,6 +2498,139 @@ class InnertubeClient(
         "MUSIC_VIDEO_TYPE_UGC",
         "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC" -> MediaKind.VIDEO
         else -> MediaKind.UNKNOWN
+    }
+
+    internal fun collectMusicPanelEntries(
+        element: JsonElement,
+        out: MutableList<MediaItem>,
+        seen: MutableSet<String>,
+        limit: Int = Int.MAX_VALUE
+    ) {
+        if (out.size >= limit) return
+        data class PanelCand(
+            val r: JsonObject,
+            val vid: String,
+            val thumb: String,
+            val kind: MediaKind
+        )
+
+        fun buildCand(r: JsonObject): PanelCand? {
+            val vid = r["videoId"]?.strOrNull()?.trim().orEmpty()
+            if (vid.isBlank()) return null
+            val thumb = extractBestThumbnail(r["thumbnail"], vid)
+            val mvType = extractMusicVideoType(r)
+            val kind = resolveMusicMediaKind(mvType, MediaKind.UNKNOWN, MediaKind.UNKNOWN, thumb)
+            return PanelCand(r = r, vid = vid, thumb = thumb, kind = kind)
+        }
+
+        when (element) {
+            is JsonObject -> {
+                element["playlistPanelVideoWrapperRenderer"]?.objOrNull()?.let { wrapper ->
+                    val candidates = mutableListOf<PanelCand>()
+                    wrapper["primaryRenderer"]?.objOrNull()
+                        ?.get("playlistPanelVideoRenderer")?.objOrNull()
+                        ?.let(::buildCand)
+                        ?.let { candidates.add(it) }
+                    for (cp in wrapper["counterpart"]?.arrOrNull().orEmpty()) {
+                        cp.objOrNull()
+                            ?.get("counterpartRenderer")?.objOrNull()
+                            ?.get("playlistPanelVideoRenderer")?.objOrNull()
+                            ?.let(::buildCand)
+                            ?.let { candidates.add(it) }
+                    }
+                    if (candidates.isEmpty()) return
+                    if (candidates.any { it.vid in seen }) {
+                        candidates.forEach { seen.add(it.vid) }
+                        return
+                    }
+                    candidates.forEach { seen.add(it.vid) }
+
+                    val songCand = candidates.firstOrNull { it.kind == MediaKind.SONG }
+                    val videoCand = candidates.firstOrNull { it.kind == MediaKind.VIDEO && it.vid != songCand?.vid }
+                        ?: candidates.firstOrNull { it.vid != songCand?.vid }
+                    val chosen = songCand ?: candidates.firstOrNull() ?: return
+
+                    val title = extractText(chosen.r["title"]).ifBlank { return }
+                    val author = extractText(chosen.r["shortBylineText"])
+                        .ifBlank { extractText(chosen.r["longBylineText"]) }
+                    val album = extractAlbumFromRuns(chosen.r["longBylineText"], artistHint = author, allowFallback = true)
+                        ?: songCand?.let { extractAlbumFromRuns(it.r["longBylineText"], artistHint = author, allowFallback = true) }
+                    val durStr = extractText(chosen.r["lengthText"])
+                    val finalThumb = if (chosen.kind == MediaKind.SONG) {
+                        CounterpartMatcher.upscaleGoogleThumbnail(chosen.thumb)
+                    } else {
+                        chosen.thumb
+                    }
+                    val songThumb = songCand?.let { CounterpartMatcher.upscaleGoogleThumbnail(it.thumb) }
+                    val videoThumb = videoCand?.thumb ?: if (chosen.kind == MediaKind.VIDEO) finalThumb else null
+
+                    out.add(
+                        MediaItem(
+                            id = chosen.vid,
+                            title = title,
+                            author = author,
+                            album = album,
+                            durationSeconds = UrlParser.parseDurationText(durStr),
+                            durationText = durStr,
+                            thumbnailUrl = finalThumb,
+                            contentMode = ContentMode.YOUTUBE_MUSIC,
+                            mediaKind = chosen.kind,
+                            counterpartAudioId = songCand?.vid,
+                            counterpartAudioThumbnailUrl = songThumb,
+                            counterpartVideoId = videoCand?.vid ?: if (chosen.kind == MediaKind.VIDEO) chosen.vid else null,
+                            counterpartVideoThumbnailUrl = videoThumb
+                        )
+                    )
+                    return
+                }
+
+                element["playlistPanelVideoRenderer"]?.objOrNull()?.let { r ->
+                    val cand = buildCand(r) ?: return
+                    if (!seen.add(cand.vid)) return
+                    val title = extractText(r["title"]).ifBlank { return }
+                    val author = extractText(r["shortBylineText"]).ifBlank { extractText(r["longBylineText"]) }
+                    val album = extractAlbumFromRuns(r["longBylineText"], artistHint = author, allowFallback = true)
+                    val durStr = extractText(r["lengthText"])
+                    val finalThumb = if (cand.kind == MediaKind.SONG) {
+                        CounterpartMatcher.upscaleGoogleThumbnail(cand.thumb)
+                    } else {
+                        cand.thumb
+                    }
+                    out.add(
+                        MediaItem(
+                            id = cand.vid,
+                            title = title,
+                            author = author,
+                            album = album,
+                            durationSeconds = UrlParser.parseDurationText(durStr),
+                            durationText = durStr,
+                            thumbnailUrl = finalThumb,
+                            contentMode = ContentMode.YOUTUBE_MUSIC,
+                            mediaKind = cand.kind,
+                            counterpartAudioId = if (cand.kind == MediaKind.SONG) cand.vid else null,
+                            counterpartAudioThumbnailUrl = if (cand.kind == MediaKind.SONG) finalThumb else null,
+                            counterpartVideoId = if (cand.kind == MediaKind.VIDEO) cand.vid else null,
+                            counterpartVideoThumbnailUrl = if (cand.kind == MediaKind.VIDEO) finalThumb else null
+                        )
+                    )
+                    return
+                }
+
+                for ((k, v) in element) {
+                    if (out.size >= limit) break
+                    if (k !in IGNORED_AD_KEYS) {
+                        collectMusicPanelEntries(v, out, seen, limit)
+                    }
+                }
+            }
+            is JsonArray -> {
+                for (child in element) {
+                    if (out.size >= limit) break
+                    collectMusicPanelEntries(child, out, seen, limit)
+                }
+            }
+            else -> Unit
+        }
     }
 
     private fun resolveMusicMediaKind(

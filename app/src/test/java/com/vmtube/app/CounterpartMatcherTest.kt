@@ -193,4 +193,58 @@ class CounterpartMatcherTest {
             CounterpartMatcher.cleanTitle("Ender Ember (avec TK (凛として時雨))", "Artist")
         )
     }
+
+    @Test
+    fun needsAudioCounterpartResolution_detectsVideoItemsAndSkipsResolvedSongs() {
+        val songWithSquareArt = MediaItem(
+            id = "song_1",
+            title = "Bokurano",
+            author = "Eve",
+            thumbnailUrl = "https://lh3.googleusercontent.com/art=w544-h544-l90-rj",
+            contentMode = ContentMode.YOUTUBE_MUSIC,
+            mediaKind = MediaKind.SONG
+        )
+        assertEquals(false, CounterpartMatcher.needsAudioCounterpartResolution(songWithSquareArt))
+
+        val videoAlreadyResolved = MediaItem(
+            id = "vid_1",
+            title = "Bokurano",
+            author = "Eve",
+            thumbnailUrl = "https://i.ytimg.com/vi/vid_1/hqdefault.jpg",
+            contentMode = ContentMode.YOUTUBE_MUSIC,
+            mediaKind = MediaKind.VIDEO,
+            counterpartAudioId = "song_1"
+        )
+        assertEquals(false, CounterpartMatcher.needsAudioCounterpartResolution(videoAlreadyResolved))
+
+        val playlistItem = MediaItem(
+            id = "PL_123",
+            title = "Anime Mix",
+            author = "User",
+            thumbnailUrl = "https://i.ytimg.com/vi/vid_1/hqdefault.jpg",
+            isPlaylist = true,
+            playlistId = "PL_123"
+        )
+        assertEquals(false, CounterpartMatcher.needsAudioCounterpartResolution(playlistItem))
+
+        val omvVideo = MediaItem(
+            id = "vid_2",
+            title = "Idol (Official Music Video)",
+            author = "YOASOBI",
+            thumbnailUrl = "https://i.ytimg.com/vi/vid_2/hqdefault.jpg",
+            contentMode = ContentMode.YOUTUBE_MUSIC,
+            mediaKind = MediaKind.VIDEO
+        )
+        assertEquals(true, CounterpartMatcher.needsAudioCounterpartResolution(omvVideo))
+
+        val unknownThumbItem = MediaItem(
+            id = "yt_3",
+            title = "Track",
+            author = "Artist",
+            thumbnailUrl = "https://i.ytimg.com/vi/yt_3/hqdefault.jpg",
+            contentMode = ContentMode.YOUTUBE,
+            mediaKind = MediaKind.UNKNOWN
+        )
+        assertEquals(true, CounterpartMatcher.needsAudioCounterpartResolution(unknownThumbItem))
+    }
 }

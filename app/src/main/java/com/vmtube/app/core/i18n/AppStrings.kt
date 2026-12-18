@@ -397,6 +397,15 @@ interface AppStrings {
     val discordLoginSuccessToast: (String) -> String
     val discordLoginFailedToast: String
 
+    val playerShareBtn: String
+    val shareSheetTitle: String
+    val copyLinkBtn: String
+    val shareOtherAppsBtn: String
+    val linkCopiedToast: String
+    val defaultLinksTitle: String
+    val defaultLinksDesc: String
+    val defaultLinksBtn: String
+
     fun sponsorCategoryLabel(category: SponsorBlockCategory): String
 }
 
@@ -821,6 +830,15 @@ object FrStrings : AppStrings {
         "Compte Discord connecté : $name"
     }
     override val discordLoginFailedToast = "Échec de la connexion Discord OAuth2"
+
+    override val playerShareBtn = "Partager"
+    override val shareSheetTitle = "Partager le lien"
+    override val copyLinkBtn = "Copier le lien"
+    override val shareOtherAppsBtn = "Partager vers d'autres applis"
+    override val linkCopiedToast = "Lien copié dans le presse-papiers"
+    override val defaultLinksTitle = "Ouvrir les liens YouTube / YT Music"
+    override val defaultLinksDesc = "Autorisez VMTube à ouvrir les liens YouTube, YouTube Music et youtu.be depuis d'autres applications."
+    override val defaultLinksBtn = "Configurer « Ouvrir par défaut »"
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
@@ -1253,6 +1271,15 @@ object EnStrings : AppStrings {
         "Discord connected: $name"
     }
     override val discordLoginFailedToast = "Discord OAuth2 sign-in failed"
+
+    override val playerShareBtn = "Share"
+    override val shareSheetTitle = "Share link"
+    override val copyLinkBtn = "Copy link"
+    override val shareOtherAppsBtn = "Share to other apps"
+    override val linkCopiedToast = "Link copied to clipboard"
+    override val defaultLinksTitle = "Open YouTube / YT Music links"
+    override val defaultLinksDesc = "Allow VMTube to open YouTube, YouTube Music, and youtu.be links from other apps."
+    override val defaultLinksBtn = "Configure \"Open by default\""
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"

@@ -1,6 +1,9 @@
 package com.vmtube.app
 
 import com.vmtube.app.core.model.ContentMode
+import com.vmtube.app.core.model.MediaItem
+import com.vmtube.app.core.model.MediaKind
+import com.vmtube.app.core.model.PlaybackMode
 import com.vmtube.app.core.util.ParsedInput
 import com.vmtube.app.core.util.UrlParser
 import org.junit.Assert.assertEquals
@@ -64,5 +67,78 @@ class UrlParserTest {
         assertEquals("1:01:05", UrlParser.formatDuration(3665))
         assertEquals(225L, UrlParser.parseDurationText("3:45"))
         assertEquals("1.5 Mo", UrlParser.formatFileSize(1572864L))
+    }
+
+    @Test
+    fun parsesExplicitHostModeTimestampsSearchUrlsAndBuildsShareUrls() {
+        val ytWithFallbackMusic = UrlParser.parse(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=90",
+            fallbackMode = ContentMode.YOUTUBE_MUSIC
+        ) as ParsedInput.Video
+        assertEquals(ContentMode.YOUTUBE, ytWithFallbackMusic.contentMode)
+        assertEquals(90L, ytWithFallbackMusic.startSeconds)
+
+        val shortWithFallbackMusic = UrlParser.parse(
+            "https://youtu.be/abcDEF12345?t=1m30s",
+            fallbackMode = ContentMode.YOUTUBE_MUSIC
+        ) as ParsedInput.Video
+        assertEquals(ContentMode.YOUTUBE, shortWithFallbackMusic.contentMode)
+        assertEquals(90L, shortWithFallbackMusic.startSeconds)
+
+        val musicWithHms = UrlParser.parse(
+            "https://music.youtube.com/watch?v=9bZkp7q19f0&t=1h2m3s",
+            fallbackMode = ContentMode.YOUTUBE
+        ) as ParsedInput.Video
+        assertEquals(ContentMode.YOUTUBE_MUSIC, musicWithHms.contentMode)
+        assertEquals(3723L, musicWithHms.startSeconds)
+
+        val startParam = UrlParser.parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ&start=45") as ParsedInput.Video
+        assertEquals(45L, startParam.startSeconds)
+
+        val searchResults = UrlParser.parse("https://www.youtube.com/results?search_query=lofi+beats") as ParsedInput.SearchQuery
+        assertEquals("lofi beats", searchResults.query)
+
+        val dualTrack = MediaItem(
+            id = "aud123",
+            title = "Bokurano",
+            author = "Eve",
+            contentMode = ContentMode.YOUTUBE_MUSIC,
+            mediaKind = MediaKind.SONG,
+            counterpartAudioId = "cpAud999",
+            counterpartVideoId = "cpVid888"
+        )
+        assertEquals(
+            "https://music.youtube.com/watch?v=cpAud999",
+            UrlParser.buildShareUrl(dualTrack, PlaybackMode.AUDIO)
+        )
+        assertEquals(
+            "https://www.youtube.com/watch?v=cpVid888",
+            UrlParser.buildShareUrl(dualTrack, PlaybackMode.VIDEO)
+        )
+
+        val ytVideoAsAudio = MediaItem(
+            id = "ytVid456",
+            title = "Podcast",
+            author = "Creator",
+            contentMode = ContentMode.YOUTUBE,
+            mediaKind = MediaKind.VIDEO
+        )
+        assertEquals(
+            "https://www.youtube.com/watch?v=ytVid456",
+            UrlParser.buildShareUrl(ytVideoAsAudio, PlaybackMode.AUDIO)
+        )
+
+        val playlist = MediaItem(
+            id = "PL_test_123",
+            title = "My Playlist",
+            author = "User",
+            contentMode = ContentMode.YOUTUBE_MUSIC,
+            isPlaylist = true,
+            playlistId = "PL_test_123"
+        )
+        assertEquals(
+            "https://music.youtube.com/playlist?list=PL_test_123",
+            UrlParser.buildShareUrl(playlist, PlaybackMode.AUDIO)
+        )
     }
 }

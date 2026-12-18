@@ -1,13 +1,18 @@
 package com.vmtube.app.core.util
 
 import com.vmtube.app.core.model.ContentMode
+import com.vmtube.app.core.model.MediaItem
+import com.vmtube.app.core.model.MediaKind
+import com.vmtube.app.core.model.PlaybackMode
+import java.net.URLDecoder
 import java.util.Locale
 
 sealed class ParsedInput {
     data class Video(
         val videoId: String,
         val contentMode: ContentMode,
-        val normalizedUrl: String
+        val normalizedUrl: String,
+        val startSeconds: Long? = null
     ) : ParsedInput()
 
     data class PlaylistOrMix(
@@ -26,6 +31,8 @@ object UrlParser {
     private val VIDEO_ID_REGEX = Regex("""^[A-Za-z0-9_-]{11}$""")
     private val QUERY_V_REGEX = Regex("""[?&]v=([A-Za-z0-9_-]{11})""")
     private val QUERY_LIST_REGEX = Regex("""[?&]list=([A-Za-z0-9_-]+)""")
+    private val QUERY_T_REGEX = Regex("""[?&](?:t|start)=([0-9hmsHMS]+)""")
+    private val QUERY_SEARCH_REGEX = Regex("""[?&]search_query=([^&#]+)""")
     private val YOUTU_BE_REGEX = Regex("""https?://(?:www\.)?youtu\.be/([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
     private val PATH_VIDEO_REGEX = Regex("""https?://(?:www\.|m\.|music\.)?youtube\.com/(?:shorts|live|embed|v)/([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
     private val MUSIC_BROWSE_PLAYLIST_REGEX = Regex("""https?://music\.youtube\.com/browse/(VL[A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
@@ -34,6 +41,48 @@ object UrlParser {
         val text = rawText?.trim().orEmpty()
         if (text.isEmpty()) return null
         return URL_IN_TEXT_REGEX.find(text)?.value
+    }
+
+    fun parseTimestampSeconds(url: String?): Long? {
+        val token = url?.let { QUERY_T_REGEX.find(it)?.groupValues?.getOrNull(1) }?.trim().orEmpty()
+        if (token.isEmpty()) return null
+        if (token.all(Char::isDigit)) {
+            return token.toLongOrNull()?.takeIf { it > 0L }
+        }
+        val hours = Regex("""(\d+)h""", RegexOption.IGNORE_CASE).find(token)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+        val mins = Regex("""(\d+)m""", RegexOption.IGNORE_CASE).find(token)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+        val secs = Regex("""(\d+)s""", RegexOption.IGNORE_CASE).find(token)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+        val total = hours * 3600L + mins * 60L + secs
+        return total.takeIf { it > 0L }
+    }
+
+    fun buildShareUrl(item: MediaItem, playbackMode: PlaybackMode): String {
+        if (item.isPlaylist) {
+            val plId = (item.playlistId?.takeIf { it.isNotBlank() } ?: item.id).trim()
+            if (plId.isBlank() || plId.startsWith("local_", ignoreCase = true) || plId.any(Char::isWhitespace)) {
+                return item.url
+            }
+            val host = if (item.contentMode == ContentMode.YOUTUBE_MUSIC || playbackMode == PlaybackMode.AUDIO) {
+                "music.youtube.com"
+            } else {
+                "www.youtube.com"
+            }
+            return "https://$host/playlist?list=$plId"
+        }
+        val activeId = when (playbackMode) {
+            PlaybackMode.AUDIO -> item.counterpartAudioId?.takeIf { it.isNotBlank() } ?: item.id
+            PlaybackMode.VIDEO -> item.counterpartVideoId?.takeIf { it.isNotBlank() } ?: item.id
+        }.trim()
+        if (activeId.isBlank() || activeId.startsWith("local_", ignoreCase = true) || activeId.any(Char::isWhitespace)) {
+            return item.url
+        }
+        val useMusicHost = playbackMode == PlaybackMode.AUDIO && (
+            item.contentMode == ContentMode.YOUTUBE_MUSIC ||
+                item.mediaKind == MediaKind.SONG ||
+                !item.counterpartAudioId.isNullOrBlank()
+            )
+        val host = if (useMusicHost) "music.youtube.com" else "www.youtube.com"
+        return "https://$host/watch?v=$activeId"
     }
 
     fun parse(rawInput: String?, fallbackMode: ContentMode = ContentMode.YOUTUBE): ParsedInput {
@@ -48,7 +97,15 @@ object UrlParser {
             }
 
         val isMusic = candidateUrl.contains("music.youtube.com", ignoreCase = true)
-        val detectedMode = if (isMusic) ContentMode.YOUTUBE_MUSIC else fallbackMode
+        val isExplicitYouTube = !isMusic && (
+            candidateUrl.contains("youtube.com", ignoreCase = true) ||
+                candidateUrl.contains("youtu.be", ignoreCase = true)
+            )
+        val detectedMode = when {
+            isMusic -> ContentMode.YOUTUBE_MUSIC
+            isExplicitYouTube -> ContentMode.YOUTUBE
+            else -> fallbackMode
+        }
         val host = if (isMusic) "music.youtube.com" else "www.youtube.com"
 
         val browseMatch = MUSIC_BROWSE_PLAYLIST_REGEX.find(candidateUrl)
@@ -87,8 +144,19 @@ object UrlParser {
             return ParsedInput.Video(
                 videoId = videoId,
                 contentMode = detectedMode,
-                normalizedUrl = "https://$host/watch?v=$videoId"
+                normalizedUrl = "https://$host/watch?v=$videoId",
+                startSeconds = parseTimestampSeconds(candidateUrl)
             )
+        }
+
+        if (candidateUrl.contains("/results", ignoreCase = true)) {
+            val rawQuery = QUERY_SEARCH_REGEX.find(candidateUrl)?.groupValues?.getOrNull(1)
+            val decodedQuery = rawQuery?.let {
+                runCatching { URLDecoder.decode(it, "UTF-8") }.getOrNull()
+            }?.trim()
+            if (!decodedQuery.isNullOrBlank()) {
+                return ParsedInput.SearchQuery(decodedQuery)
+            }
         }
 
         return ParsedInput.SearchQuery(trimmed)
