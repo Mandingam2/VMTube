@@ -2066,15 +2066,26 @@ private fun FullscreenSuggestionsDrawer(
                                 .padding(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AsyncImage(
-                                model = upItem.thumbnailUrl,
-                                contentDescription = upItem.title,
-                                contentScale = ContentScale.Crop,
+                            Box(
                                 modifier = Modifier
                                     .size(width = if (isSquare) 44.dp else 72.dp, height = 44.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(Color.White.copy(alpha = 0.1f))
-                            )
+                            ) {
+                                AsyncImage(
+                                    model = upItem.thumbnailUrl,
+                                    contentDescription = upItem.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (!isSquare) {
+                                    VideoWatchProgressBar(
+                                        item = upItem,
+                                        modifier = Modifier.align(Alignment.BottomCenter),
+                                        barHeight = 3.dp
+                                    )
+                                }
+                            }
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -2176,15 +2187,26 @@ private fun FullscreenSuggestionsDrawer(
                             .padding(vertical = 4.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AsyncImage(
-                            model = suggested.thumbnailUrl,
-                            contentDescription = suggested.title,
-                            contentScale = ContentScale.Crop,
+                        Box(
                             modifier = Modifier
                                 .size(width = if (isSquare) 46.dp else 76.dp, height = 46.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(Color.White.copy(alpha = 0.1f))
-                        )
+                        ) {
+                            AsyncImage(
+                                model = suggested.thumbnailUrl,
+                                contentDescription = suggested.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (!isSquare) {
+                                VideoWatchProgressBar(
+                                    item = suggested,
+                                    modifier = Modifier.align(Alignment.BottomCenter),
+                                    barHeight = 3.dp
+                                )
+                            }
+                        }
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(

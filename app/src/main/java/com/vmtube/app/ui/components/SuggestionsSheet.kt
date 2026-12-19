@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -239,15 +240,26 @@ fun SuggestionsBottomSheet(
                             ) {
                                 val isSquare = upNextItem.contentMode == ContentMode.YOUTUBE_MUSIC ||
                                     upNextItem.mediaKind == MediaKind.SONG
-                                AsyncImage(
-                                    model = upNextItem.thumbnailUrl,
-                                    contentDescription = upNextItem.title,
-                                    contentScale = ContentScale.Crop,
+                                Box(
                                     modifier = Modifier
                                         .size(width = if (isSquare) 52.dp else 80.dp, height = 52.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(MaterialTheme.colorScheme.surfaceVariant)
-                                )
+                                ) {
+                                    AsyncImage(
+                                        model = upNextItem.thumbnailUrl,
+                                        contentDescription = upNextItem.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    if (!isSquare) {
+                                        VideoWatchProgressBar(
+                                            item = upNextItem,
+                                            modifier = Modifier.align(Alignment.BottomCenter),
+                                            barHeight = 3.dp
+                                        )
+                                    }
+                                }
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -365,15 +377,26 @@ fun SuggestionsBottomSheet(
                                 .padding(horizontal = 6.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AsyncImage(
-                                model = suggested.thumbnailUrl,
-                                contentDescription = suggested.title,
-                                contentScale = ContentScale.Crop,
+                            Box(
                                 modifier = Modifier
                                     .size(width = if (isSquare) 52.dp else 84.dp, height = 52.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                            )
+                            ) {
+                                AsyncImage(
+                                    model = suggested.thumbnailUrl,
+                                    contentDescription = suggested.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (!isSquare) {
+                                    VideoWatchProgressBar(
+                                        item = suggested,
+                                        modifier = Modifier.align(Alignment.BottomCenter),
+                                        barHeight = 3.dp
+                                    )
+                                }
+                            }
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(

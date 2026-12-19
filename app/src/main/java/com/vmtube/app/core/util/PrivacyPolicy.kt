@@ -33,4 +33,6 @@ object PrivacyPolicy {
     fun shouldSaveSearchHistory(privateBrowsing: Boolean): Boolean = !privateBrowsing
 
     fun shouldPersistPlaybackSession(privateBrowsing: Boolean): Boolean = !privateBrowsing
+
+    fun shouldRecordWatchProgress(privateBrowsing: Boolean): Boolean = !privateBrowsing
 }

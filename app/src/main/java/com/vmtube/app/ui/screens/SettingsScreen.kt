@@ -28,15 +28,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Audiotrack
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -46,10 +51,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
@@ -83,6 +92,7 @@ import com.vmtube.app.core.model.ThemePreference
 import com.vmtube.app.core.model.VideoContainer
 import com.vmtube.app.data.network.AppUpdateStatus
 import com.vmtube.app.data.network.AppUpdateUiState
+import com.vmtube.app.ui.theme.LocalThemePalette
 import com.vmtube.app.ui.theme.SuccessGreen
 import com.vmtube.app.ui.theme.paletteFor
 
@@ -105,9 +115,12 @@ fun SettingsScreen(
     onDiscordRpcEnabledChange: (Boolean) -> Unit = {},
     onDiscordRpcInPrivateModeChange: (Boolean) -> Unit = {},
     onPickDownloadFolder: () -> Unit,
+    onResetDownloadFolder: () -> Unit = {},
     onAskLocationChange: (Boolean) -> Unit,
     onAskFormatQualityChange: (Boolean) -> Unit,
     onAllowMobileDataDownloadsChange: (Boolean) -> Unit = {},
+    onProtectedAudioDownloadsChange: (Boolean) -> Unit = {},
+    onProtectedVideoDownloadsChange: (Boolean) -> Unit = {},
     onUpdateDefaultFormats: (
         mode: DownloadMode,
         videoContainer: VideoContainer,
@@ -122,6 +135,7 @@ fun SettingsScreen(
     onLanguageChange: (String) -> Unit,
     onThemeChange: (ThemePreference) -> Unit,
     onColorThemeChange: (AppColorTheme) -> Unit,
+    onAdaptiveThemeChange: (Boolean) -> Unit = {},
     onDynamicColorChange: (Boolean) -> Unit,
     onMaxConcurrentDownloadsChange: (Int) -> Unit,
     onConcurrentFragmentsChange: (Int) -> Unit,
@@ -430,17 +444,31 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = settings.downloadFolderName,
+                                text = if (settings.downloadTreeUri.isNullOrBlank()) {
+                                    strings.defaultPublicFoldersLabel
+                                } else {
+                                    settings.downloadFolderName
+                                },
                                 style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        OutlinedButton(onClick = onPickDownloadFolder) {
-                            Icon(Icons.Rounded.FolderOpen, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(strings.chooseFolderBtn)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (!settings.downloadTreeUri.isNullOrBlank()) {
+                                TextButton(onClick = onResetDownloadFolder) {
+                                    Text(strings.resetDefaultFolderBtn)
+                                }
+                            }
+                            OutlinedButton(onClick = onPickDownloadFolder) {
+                                Icon(Icons.Rounded.FolderOpen, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.chooseFolderBtn)
+                            }
                         }
                     }
 
@@ -461,6 +489,102 @@ fun SettingsScreen(
                     )
                     Text(
                         text = strings.allowMobileDataDownloadsDesc,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    HorizontalDivider()
+                    Text(
+                        text = strings.downloadProtectionTitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Audiotrack,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = strings.downloadProtectionMusicLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = !settings.protectedAudioDownloads,
+                            onClick = { onProtectedAudioDownloadsChange(false) },
+                            shape = SegmentedButtonDefaults.itemShape(0, 2),
+                            icon = { Icon(Icons.Rounded.LockOpen, null, Modifier.size(16.dp)) }
+                        ) {
+                            Text(strings.downloadModeUnprotected, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        SegmentedButton(
+                            selected = settings.protectedAudioDownloads,
+                            onClick = { onProtectedAudioDownloadsChange(true) },
+                            shape = SegmentedButtonDefaults.itemShape(1, 2),
+                            icon = { Icon(Icons.Rounded.Lock, null, Modifier.size(16.dp)) }
+                        ) {
+                            Text(strings.downloadModeProtected, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Text(
+                        text = if (settings.protectedAudioDownloads) {
+                            strings.protectedAudioDescOn
+                        } else {
+                            strings.protectedAudioDescOff
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Videocam,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = strings.downloadProtectionVideoLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = !settings.protectedVideoDownloads,
+                            onClick = { onProtectedVideoDownloadsChange(false) },
+                            shape = SegmentedButtonDefaults.itemShape(0, 2),
+                            icon = { Icon(Icons.Rounded.LockOpen, null, Modifier.size(16.dp)) }
+                        ) {
+                            Text(strings.downloadModeUnprotected, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        SegmentedButton(
+                            selected = settings.protectedVideoDownloads,
+                            onClick = { onProtectedVideoDownloadsChange(true) },
+                            shape = SegmentedButtonDefaults.itemShape(1, 2),
+                            icon = { Icon(Icons.Rounded.Lock, null, Modifier.size(16.dp)) }
+                        ) {
+                            Text(strings.downloadModeProtected, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Text(
+                        text = if (settings.protectedVideoDownloads) {
+                            strings.protectedVideoDescOn
+                        } else {
+                            strings.protectedVideoDescOff
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -683,7 +807,7 @@ fun SettingsScreen(
                     ) {
                         items(AppColorTheme.entries, key = { it.name }) { theme ->
                             val pal = paletteFor(theme)
-                            val isSelected = !settings.dynamicColor && settings.colorTheme == theme
+                            val isSelected = !settings.dynamicColor && !settings.adaptiveThemeEnabled && settings.colorTheme == theme
                             val borderColor by animateColorAsState(
                                 targetValue = if (isSelected) {
                                     MaterialTheme.colorScheme.primary
@@ -755,6 +879,72 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    val livePalette = LocalThemePalette.current
+                    Surface(
+                        color = if (settings.adaptiveThemeEnabled) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = strings.adaptiveThemeLabel,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Switch(
+                                    checked = settings.adaptiveThemeEnabled,
+                                    onCheckedChange = onAdaptiveThemeChange
+                                )
+                            }
+                            Text(
+                                text = strings.adaptiveThemeDesc,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (settings.adaptiveThemeEnabled) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                colors = listOf(livePalette.previewStart, livePalette.previewEnd)
+                                            )
+                                        )
+                                )
+                            }
+                        }
+                    }
 
                     SettingsSwitchRow(
                         label = strings.dynamicColorLabel,

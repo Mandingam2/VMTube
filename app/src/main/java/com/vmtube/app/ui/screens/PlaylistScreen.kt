@@ -65,6 +65,7 @@ import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.model.PlaylistDetails
 import com.vmtube.app.ui.components.OfflineStatusBadge
 import com.vmtube.app.ui.components.SwipeToQueueContainer
+import com.vmtube.app.ui.components.VideoWatchProgressBar
 
 @Composable
 fun PlaylistScreen(
@@ -329,14 +330,25 @@ fun PlaylistScreen(
                                         }
                                     }
                                 )
-                                AsyncImage(
-                                    model = media.thumbnailUrl,
-                                    contentDescription = media.title,
-                                    contentScale = ContentScale.Crop,
+                                Box(
                                     modifier = Modifier
                                         .size(width = 76.dp, height = 48.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                )
+                                ) {
+                                    AsyncImage(
+                                        model = media.thumbnailUrl,
+                                        contentDescription = media.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    if (!media.isPlaylist) {
+                                        VideoWatchProgressBar(
+                                            item = media,
+                                            modifier = Modifier.align(Alignment.BottomCenter),
+                                            barHeight = 3.dp
+                                        )
+                                    }
+                                }
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(

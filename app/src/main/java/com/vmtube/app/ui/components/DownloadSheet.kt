@@ -130,6 +130,8 @@ fun DownloadSheet(
     var selectedAudioLang by remember { mutableStateOf<String?>(null) }
     var customFileName by remember { mutableStateOf("") }
     var useSponsorBlock by remember { mutableStateOf(settings.sponsorBlockEnabled) }
+    var protectVideo by remember { mutableStateOf(settings.protectedVideoDownloads) }
+    var protectAudio by remember { mutableStateOf(settings.protectedAudioDownloads) }
 
     var dontAskLocationAgain by remember { mutableStateOf(false) }
     var dontAskFormatQualityAgain by remember { mutableStateOf(false) }
@@ -292,6 +294,11 @@ fun DownloadSheet(
                                 onCheckedChange = { embedSubs = it },
                                 label = strings.embedSubsLabel
                             )
+                            SheetCheckboxRow(
+                                checked = protectVideo,
+                                onCheckedChange = { protectVideo = it },
+                                label = strings.protectVideoDownloadCheck
+                            )
                         }
                     }
                 }
@@ -354,6 +361,12 @@ fun DownloadSheet(
                                     }
                                 }
                             }
+
+                            SheetCheckboxRow(
+                                checked = protectAudio,
+                                onCheckedChange = { protectAudio = it },
+                                label = strings.protectMusicDownloadCheck
+                            )
                         }
                     }
                 }
@@ -438,16 +451,26 @@ fun DownloadSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
+                        val isAllProtected = when (selectedMode) {
+                            DownloadMode.VIDEO -> protectVideo
+                            DownloadMode.AUDIO -> protectAudio
+                            DownloadMode.BOTH -> protectVideo && protectAudio
+                        }
+                        val locationSummary = when {
+                            isAllProtected -> strings.protectedStorageLocationLabel
+                            settings.downloadTreeUri.isNullOrBlank() -> strings.defaultPublicFoldersLabel
+                            else -> settings.downloadFolderName
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = strings.downloadLocationLabel,
                                 style = MaterialTheme.typography.labelMedium
                             )
                             Text(
-                                text = settings.downloadFolderName,
+                                text = locationSummary,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -511,7 +534,9 @@ fun DownloadSheet(
                         treeUri = settings.downloadTreeUri,
                         folderDisplayName = settings.downloadFolderName,
                         concurrentFragments = settings.concurrentFragments,
-                        downloadLyrics = downloadLyrics
+                        downloadLyrics = downloadLyrics,
+                        protectVideo = protectVideo,
+                        protectAudio = protectAudio
                     )
                     onConfirm(config, dontAskLocationAgain, dontAskFormatQualityAgain)
                 },

@@ -11,6 +11,7 @@ import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.model.SubtitleCue
 import com.vmtube.app.core.model.SubtitleTrackOption
 import com.vmtube.app.core.model.SyncedLyrics
+import com.vmtube.app.core.model.VideoWatchProgress
 import com.vmtube.app.core.model.WatchHistoryEntry
 import com.vmtube.app.core.util.CounterpartMatcher
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +37,9 @@ class VmTubeDatabase(context: Context) :
 
     private val _playlists = MutableStateFlow<List<LocalPlaylist>>(emptyList())
     val playlists: StateFlow<List<LocalPlaylist>> = _playlists.asStateFlow()
+
+    private val _watchProgress = MutableStateFlow<Map<String, VideoWatchProgress>>(emptyMap())
+    val watchProgress: StateFlow<Map<String, VideoWatchProgress>> = _watchProgress.asStateFlow()
 
     init {
         refreshAllSync()
@@ -103,12 +107,30 @@ class VmTubeDatabase(context: Context) :
             """.trimIndent()
         )
         createLyricsAndSubtitlesTables(db)
+        createWatchProgressTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createLyricsAndSubtitlesTables(db)
         }
+        if (oldVersion < 3) {
+            createWatchProgressTable(db)
+        }
+    }
+
+    private fun createWatchProgressTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS video_watch_progress (
+                media_id TEXT PRIMARY KEY,
+                position_ms INTEGER NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                completed INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createLyricsAndSubtitlesTables(db: SQLiteDatabase) {
@@ -141,6 +163,7 @@ class VmTubeDatabase(context: Context) :
             _downloads.value = queryDownloadsSync()
             _history.value = queryHistorySync()
             _playlists.value = queryPlaylistsSync()
+            _watchProgress.value = queryWatchProgressSync()
         }
     }
 
@@ -269,8 +292,67 @@ class VmTubeDatabase(context: Context) :
     suspend fun clearWatchHistory() = withContext(Dispatchers.IO) {
         synchronized(writeLock) {
             writableDatabase.delete("watch_history", null, null)
+            writableDatabase.delete("video_watch_progress", null, null)
             _history.value = emptyList()
+            _watchProgress.value = emptyMap()
         }
+    }
+
+    fun getWatchProgressSync(mediaId: String): VideoWatchProgress? {
+        if (mediaId.isBlank()) return null
+        return _watchProgress.value[mediaId]
+    }
+
+    suspend fun upsertWatchProgress(progress: VideoWatchProgress) = withContext(Dispatchers.IO) {
+        if (progress.mediaId.isBlank()) return@withContext
+        synchronized(writeLock) {
+            val values = ContentValues().apply {
+                put("media_id", progress.mediaId)
+                put("position_ms", progress.positionMs)
+                put("duration_ms", progress.durationMs)
+                put("completed", if (progress.completed) 1 else 0)
+                put("updated_at", progress.updatedAt)
+            }
+            writableDatabase.insertWithOnConflict(
+                "video_watch_progress",
+                null,
+                values,
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+            _watchProgress.value = queryWatchProgressSync()
+        }
+    }
+
+    suspend fun clearWatchProgress() = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            writableDatabase.delete("video_watch_progress", null, null)
+            _watchProgress.value = emptyMap()
+        }
+    }
+
+    private fun queryWatchProgressSync(): Map<String, VideoWatchProgress> {
+        val out = LinkedHashMap<String, VideoWatchProgress>()
+        readableDatabase.rawQuery(
+            "SELECT * FROM video_watch_progress ORDER BY updated_at DESC LIMIT 1000",
+            null
+        ).use { c ->
+            val idIdx = c.getColumnIndexOrThrow("media_id")
+            val posIdx = c.getColumnIndexOrThrow("position_ms")
+            val durIdx = c.getColumnIndexOrThrow("duration_ms")
+            val compIdx = c.getColumnIndexOrThrow("completed")
+            val updIdx = c.getColumnIndexOrThrow("updated_at")
+            while (c.moveToNext()) {
+                val id = c.getString(idIdx)
+                out[id] = VideoWatchProgress(
+                    mediaId = id,
+                    positionMs = c.getLong(posIdx),
+                    durationMs = c.getLong(durIdx),
+                    completed = c.getInt(compIdx) != 0,
+                    updatedAt = c.getLong(updIdx)
+                )
+            }
+        }
+        return out
     }
 
     suspend fun createPlaylist(title: String): LocalPlaylist = withContext(Dispatchers.IO) {
@@ -631,6 +713,6 @@ class VmTubeDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "vmtube.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
     }
 }

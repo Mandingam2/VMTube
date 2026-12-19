@@ -140,6 +140,7 @@ import com.vmtube.app.core.model.SponsorBlockCategory
 import com.vmtube.app.core.util.PlayerGestureMath
 import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.player.PlayerUiState
+import com.vmtube.app.ui.theme.LocalAdaptiveThemeActive
 import com.vmtube.app.ui.theme.SuccessGreen
 import kotlin.math.abs
 
@@ -402,6 +403,21 @@ fun FullPlayerSheet(
         )
     } else {
 
+    val isAdaptiveTheme = LocalAdaptiveThemeActive.current
+    val backdropColors = if (isAdaptiveTheme) {
+        listOf(
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f),
+            MaterialTheme.colorScheme.background
+        )
+    } else {
+        listOf(
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+            MaterialTheme.colorScheme.background,
+            MaterialTheme.colorScheme.background
+        )
+    }
+
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
@@ -410,13 +426,7 @@ fun FullPlayerSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                            MaterialTheme.colorScheme.background,
-                            MaterialTheme.colorScheme.background
-                        )
-                    )
+                    Brush.verticalGradient(colors = backdropColors)
                 )
                 .statusBarsPadding()
                 .navigationBarsPadding()

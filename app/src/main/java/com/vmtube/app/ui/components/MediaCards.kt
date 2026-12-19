@@ -51,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,6 +63,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -70,9 +72,48 @@ import com.vmtube.app.core.model.DownloadedMedia
 import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.model.MediaKind
 import com.vmtube.app.core.model.PlaybackMode
+import com.vmtube.app.core.model.VideoWatchProgress
+import com.vmtube.app.core.util.WatchProgressPolicy
 import com.vmtube.app.ui.theme.SuccessGreen
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+
+val LocalWatchProgressMap = staticCompositionLocalOf<Map<String, VideoWatchProgress>> { emptyMap() }
+
+@Composable
+fun VideoWatchProgressBar(
+    item: MediaItem,
+    modifier: Modifier = Modifier,
+    barHeight: Dp = 3.dp
+) {
+    val progressMap = LocalWatchProgressMap.current
+    val local = progressMap[item.id]
+        ?: item.counterpartVideoId?.let { progressMap[it] }
+    val fraction = WatchProgressPolicy.resolveProgressBarFraction(
+        local = local,
+        remoteWatchedPercentHint = item.watchedPercentHint,
+        isPlaylist = item.isPlaylist
+    ) ?: return
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(barHeight)
+            .background(Color.Black.copy(alpha = 0.35f))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.White.copy(alpha = 0.28f))
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction)
+                .height(barHeight)
+                .background(Color(0xFFFF0033))
+        )
+    }
+}
 
 /**
  * YouTube Music / Metrolist-style left-to-right quick swipe wrapper that triggers
@@ -282,7 +323,7 @@ fun MediaVideoCard(
                         shape = RoundedCornerShape(6.dp),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(8.dp)
+                            .padding(start = 8.dp, top = 8.dp, end = 8.dp, bottom = 10.dp)
                     ) {
                         Text(
                             text = item.durationText,
@@ -292,6 +333,11 @@ fun MediaVideoCard(
                         )
                     }
                 }
+                VideoWatchProgressBar(
+                    item = item,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    barHeight = 3.5.dp
+                )
             }
 
             Row(
@@ -510,7 +556,7 @@ fun MediaCompactRow(
                         shape = RoundedCornerShape(4.dp),
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(4.dp)
+                            .padding(start = 4.dp, top = 4.dp, end = 4.dp, bottom = 6.dp)
                     ) {
                         Text(
                             text = item.durationText,
@@ -519,6 +565,13 @@ fun MediaCompactRow(
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                         )
                     }
+                }
+                if (!isSquareArt) {
+                    VideoWatchProgressBar(
+                        item = item,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                        barHeight = 3.dp
+                    )
                 }
             }
 

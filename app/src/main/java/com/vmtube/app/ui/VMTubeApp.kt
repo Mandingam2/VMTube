@@ -96,6 +96,7 @@ import com.vmtube.app.ui.components.AnimatedNavigationBar
 import com.vmtube.app.ui.components.DownloadSheet
 import com.vmtube.app.ui.components.FullPlayerSheet
 import com.vmtube.app.ui.components.HistorySyncChoiceDialog
+import com.vmtube.app.ui.components.LocalWatchProgressMap
 import com.vmtube.app.ui.components.MediaActionSheet
 import com.vmtube.app.ui.components.MiniPlayerBar
 import com.vmtube.app.ui.components.NavBarTabItem
@@ -109,8 +110,12 @@ import com.vmtube.app.ui.screens.LogsScreen
 import com.vmtube.app.ui.screens.PlaylistScreen
 import com.vmtube.app.ui.screens.SearchScreen
 import com.vmtube.app.ui.screens.SettingsScreen
+import com.vmtube.app.ui.theme.ArtworkThemeExtractor
+import com.vmtube.app.ui.theme.ColorThemePalette
 import com.vmtube.app.ui.theme.VMTubeTheme
+import com.vmtube.app.ui.theme.paletteFor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -121,6 +126,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 
@@ -190,6 +196,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
     val downloads = database.downloads
     val localHistory = database.history
     val localPlaylists = database.playlists
+    val watchProgress = database.watchProgress
     val jobs = downloadManager.jobs
     val isDownloadQueuePaused = downloadManager.isQueuePaused
     val isWaitingForWifi = downloadManager.isWaitingForWifi
@@ -730,7 +737,12 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
             url = parsed.normalizedUrl
         )
         val startMs = (parsed.startSeconds ?: 0L).coerceAtLeast(0L) * 1000L
-        playerController.playItem(item, preferredMode = preferredMode, startPositionMs = startMs)
+        playerController.playItem(
+            item = item,
+            preferredMode = preferredMode,
+            startPositionMs = startMs,
+            useSavedProgress = (parsed.startSeconds == null)
+        )
     }
 
     fun openPlaylistOrMix(
@@ -859,7 +871,9 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
             treeUri = s.downloadTreeUri,
             folderDisplayName = s.downloadFolderName,
             concurrentFragments = s.concurrentFragments,
-            downloadLyrics = s.defaultDownloadLyrics
+            downloadLyrics = s.defaultDownloadLyrics,
+            protectVideo = s.protectedVideoDownloads,
+            protectAudio = s.protectedAudioDownloads
         )
     }
 
@@ -886,6 +900,8 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                     embedSubs = config.embedSubs,
                     downloadLyrics = config.downloadLyrics
                 )
+                settingsRepo.setProtectedVideoDownloads(config.protectVideo)
+                settingsRepo.setProtectedAudioDownloads(config.protectAudio)
             }
         }
         return if (!batchItems.isNullOrEmpty()) {
@@ -1155,6 +1171,13 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
             settingsRepo.setDownloadLocation(uri.toString(), displayName)
         }
     }
+
+    fun resetDownloadFolder() {
+        val defaultName = stringsForLanguage(settings.value.language).defaultPublicFoldersLabel
+        viewModelScope.launch {
+            settingsRepo.setDownloadLocation(null, defaultName)
+        }
+    }
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -1179,6 +1202,7 @@ fun VMTubeApp(
     val isWaitingForWifi by vm.isWaitingForWifi.collectAsStateWithLifecycle()
     val localHistory by vm.localHistory.collectAsStateWithLifecycle()
     val localPlaylists by vm.localPlaylists.collectAsStateWithLifecycle()
+    val watchProgressMap by vm.watchProgress.collectAsStateWithLifecycle()
     val playerState by vm.playerState.collectAsStateWithLifecycle()
     val activeExoPlayer by vm.activePlayer.collectAsStateWithLifecycle()
     val engineState by vm.engineState.collectAsStateWithLifecycle()
@@ -1396,11 +1420,49 @@ fun VMTubeApp(
         handleShareUrl(item.title, shareUrl)
     }
 
-    CompositionLocalProvider(LocalAppStrings provides strings) {
+    val activeArtworkUrl = if (!playerState.hasActiveSession) {
+        ""
+    } else {
+        playerState.displayThumbnailUrl.ifBlank {
+            playerState.currentItem?.thumbnailUrl.orEmpty()
+        }
+    }
+    var adaptivePalette by remember { mutableStateOf<ColorThemePalette?>(null) }
+    val fallbackPalette = remember(settings.colorTheme) { paletteFor(settings.colorTheme) }
+
+    LaunchedEffect(settings.adaptiveThemeEnabled, activeArtworkUrl, settings.colorTheme) {
+        if (!settings.adaptiveThemeEnabled || activeArtworkUrl.isBlank()) {
+            adaptivePalette = null
+            return@LaunchedEffect
+        }
+        val cached = ArtworkThemeExtractor.getCached(activeArtworkUrl)
+        if (cached != null) {
+            adaptivePalette = cached
+            return@LaunchedEffect
+        }
+        val extracted = withContext(Dispatchers.IO) {
+            val bytes = vm.playerController.getArtworkBytes(activeArtworkUrl)
+            if (bytes != null) {
+                ArtworkThemeExtractor.extractPaletteFromBytes(bytes, fallbackPalette)
+            } else {
+                null
+            }
+        }
+        if (extracted != null) {
+            ArtworkThemeExtractor.putCached(activeArtworkUrl, extracted)
+        }
+        adaptivePalette = extracted
+    }
+
+    CompositionLocalProvider(
+        LocalAppStrings provides strings,
+        LocalWatchProgressMap provides watchProgressMap
+    ) {
         VMTubeTheme(
             themePreference = settings.theme,
             colorTheme = settings.colorTheme,
             dynamicColor = settings.dynamicColor,
+            adaptivePalette = if (settings.adaptiveThemeEnabled) adaptivePalette else null,
             contentMode = contentMode
         ) {
             if (isInPipMode && playerState.hasActiveSession) {
@@ -1792,6 +1854,7 @@ fun VMTubeApp(
                                         scope.launch { vm.settingsRepo.setDiscordRpcInPrivateMode(enabled) }
                                     },
                                     onPickDownloadFolder = { folderPickerLauncher.launch(null) },
+                                    onResetDownloadFolder = { vm.resetDownloadFolder() },
                                     onAskLocationChange = { ask ->
                                         scope.launch { vm.settingsRepo.setAskDownloadLocation(ask) }
                                     },
@@ -1800,6 +1863,12 @@ fun VMTubeApp(
                                     },
                                     onAllowMobileDataDownloadsChange = { allow ->
                                         scope.launch { vm.settingsRepo.setAllowMobileDataDownloads(allow) }
+                                    },
+                                    onProtectedAudioDownloadsChange = { enabled ->
+                                        scope.launch { vm.settingsRepo.setProtectedAudioDownloads(enabled) }
+                                    },
+                                    onProtectedVideoDownloadsChange = { enabled ->
+                                        scope.launch { vm.settingsRepo.setProtectedVideoDownloads(enabled) }
                                     },
                                     onUpdateDefaultFormats = { mode, vCont, vQ, aFmt, aBr, eMeta, eThumb, eSubs ->
                                         scope.launch {
@@ -1819,6 +1888,9 @@ fun VMTubeApp(
                                     },
                                     onColorThemeChange = { theme ->
                                         scope.launch { vm.settingsRepo.setColorTheme(theme) }
+                                    },
+                                    onAdaptiveThemeChange = { enabled ->
+                                        scope.launch { vm.settingsRepo.setAdaptiveThemeEnabled(enabled) }
                                     },
                                     onDynamicColorChange = { enabled ->
                                         scope.launch { vm.settingsRepo.setDynamicColor(enabled) }

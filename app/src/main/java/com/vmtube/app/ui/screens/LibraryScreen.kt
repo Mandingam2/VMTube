@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistPlay
@@ -90,6 +91,7 @@ import com.vmtube.app.ui.components.ContentModeToggle
 import com.vmtube.app.ui.components.MediaCompactRow
 import com.vmtube.app.ui.components.OfflineStatusBadge
 import com.vmtube.app.ui.components.SwipeToQueueContainer
+import com.vmtube.app.ui.components.VideoWatchProgressBar
 import com.vmtube.app.ui.theme.InfoBlue
 import com.vmtube.app.ui.theme.SuccessGreen
 
@@ -782,14 +784,25 @@ private fun DownloadedMediaCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AsyncImage(
-                    model = item.thumbnailUrl,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
+                Box(
                     modifier = Modifier
                         .size(width = 96.dp, height = 62.dp)
                         .clip(RoundedCornerShape(10.dp))
-                )
+                ) {
+                    AsyncImage(
+                        model = item.thumbnailUrl,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (item.hasVideo) {
+                        VideoWatchProgressBar(
+                            item = item.toMediaItem(),
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                            barHeight = 3.dp
+                        )
+                    }
+                }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -807,7 +820,15 @@ private fun DownloadedMediaCard(
                         )
                     }
                     Spacer(Modifier.height(4.dp))
-                    OfflineStatusBadge(downloaded = item)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OfflineStatusBadge(downloaded = item)
+                        if (item.hasAnyProtected) {
+                            ProtectedStatusBadge()
+                        }
+                    }
                 }
                 IconButton(onClick = onRequestDelete) {
                     Icon(
@@ -867,6 +888,34 @@ private fun DownloadedMediaCard(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ProtectedStatusBadge() {
+    val strings = LocalAppStrings.current
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        shape = RoundedCornerShape(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Lock,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.size(12.dp)
+            )
+            Text(
+                text = strings.badgeProtected,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
         }
     }
 }

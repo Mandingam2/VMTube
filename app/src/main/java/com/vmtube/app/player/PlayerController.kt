@@ -58,6 +58,7 @@ import com.vmtube.app.core.util.PlaybackTransitionEngine
 import com.vmtube.app.core.util.PrivacyPolicy
 import com.vmtube.app.core.util.QueueEditor
 import com.vmtube.app.core.util.SubtitleParser
+import com.vmtube.app.core.util.WatchProgressPolicy
 import com.vmtube.app.data.db.VmTubeDatabase
 import com.vmtube.app.data.engine.YtDlpEngine
 import com.vmtube.app.data.network.InnertubeClient
@@ -357,6 +358,7 @@ class PlayerController(
                     if (state.isPlaying && !state.isLoadingStream && nowMs - lastSessionSavedMs >= 5000L) {
                         lastSessionSavedMs = nowMs
                         persistCurrentSessionNow(positionOverrideMs = effectivePos)
+                        saveCurrentVideoWatchProgress(positionOverrideMs = effectivePos)
                     }
                     val latestState = _uiState.value
                     if (latestState.isPlaying && !latestState.isLoadingStream && !item.isPlaylist) {
@@ -394,6 +396,7 @@ class PlayerController(
                     streamRetryCount = 0
                 } else {
                     persistCurrentSessionNow()
+                    saveCurrentVideoWatchProgress()
                 }
                 _uiState.update {
                     it.copy(
@@ -656,6 +659,41 @@ class PlayerController(
         }
     }
 
+    private fun saveCurrentVideoWatchProgress(
+        positionOverrideMs: Long? = null,
+        forceCompleted: Boolean = false
+    ) {
+        val state = _uiState.value
+        val item = state.currentItem ?: return
+        if (!WatchProgressPolicy.isVideoProgressEligible(item, state.playbackMode)) return
+        val livePos = positionOverrideMs ?: run {
+            val exoPos = activeDeck.currentPosition.coerceAtLeast(0L)
+            if (state.isLoadingStream && exoPos == 0L) state.positionMs else exoPos
+        }
+        val liveDur = activeDeck.duration.takeIf { it > 0L && it != C.TIME_UNSET }
+            ?: state.durationMs.takeIf { it > 0L }
+            ?: ((item.durationSeconds ?: 0L) * 1000L)
+        val record = WatchProgressPolicy.buildUpdatedRecord(
+            mediaId = item.id,
+            positionMs = livePos,
+            durationMs = liveDur,
+            forceCompleted = forceCompleted
+        ) ?: return
+        val counterpartVideoId = item.counterpartVideoId?.takeIf { it.isNotBlank() && it != item.id }
+        scope.launch(Dispatchers.IO) {
+            val s = runCatching { settingsRepository.current() }.getOrNull()
+            if (s != null && !PrivacyPolicy.shouldRecordWatchProgress(s.privateBrowsingEnabled)) {
+                return@launch
+            }
+            runCatching {
+                database.upsertWatchProgress(record)
+                if (counterpartVideoId != null) {
+                    database.upsertWatchProgress(record.copy(mediaId = counterpartVideoId))
+                }
+            }
+        }
+    }
+
     fun persistCurrentSessionNow(positionOverrideMs: Long? = null) {
         val state = _uiState.value
         val item = state.currentItem ?: return
@@ -700,7 +738,8 @@ class PlayerController(
                 startIndex = safeIdx,
                 startPositionMs = saved.positionMs.coerceAtLeast(0L),
                 autoPlay = false,
-                queueOrigins = saved.queueOrigins
+                queueOrigins = saved.queueOrigins,
+                useSavedProgress = false
             )
         }
     }
@@ -713,8 +752,10 @@ class PlayerController(
         startPositionMs: Long = 0L,
         autoPlay: Boolean = true,
         queueOrigins: List<QueueOrigin>? = null,
-        transitionDirection: Int? = null
+        transitionDirection: Int? = null,
+        useSavedProgress: Boolean = true
     ) {
+        saveCurrentVideoWatchProgress()
         val token = playGeneration.incrementAndGet()
         ensureServiceConnected()
         finishOutgoingFadeImmediately()
@@ -767,6 +808,24 @@ class PlayerController(
         }
 
         val initialThumb = computeDisplayThumbnail(normalizedItem, resolvedInitialMode)
+        val isVideoEligible = WatchProgressPolicy.isVideoProgressEligible(normalizedItem, resolvedInitialMode)
+        val savedProgress = if (useSavedProgress && isVideoEligible) {
+            database.getWatchProgressSync(normalizedItem.id)
+                ?: normalizedItem.counterpartVideoId?.let { database.getWatchProgressSync(it) }
+        } else {
+            null
+        }
+        val effectiveStartPositionMs = if (useSavedProgress) {
+            WatchProgressPolicy.resolveResumePositionMs(
+                local = savedProgress,
+                remoteWatchedPercentHint = normalizedItem.watchedPercentHint,
+                itemDurationSeconds = normalizedItem.durationSeconds,
+                explicitStartPositionMs = startPositionMs.coerceAtLeast(0L),
+                isVideoEligible = isVideoEligible
+            )
+        } else {
+            startPositionMs.coerceAtLeast(0L)
+        }
         val resolvedQueueIndex = startIndex.coerceIn(0, (normalizedQueue.size - 1).coerceAtLeast(0))
         val resolvedOrigins = QueueEditor.normalizeOrigins(normalizedQueue.size, queueOrigins ?: emptyList())
         val resolvedDirection = transitionDirection ?: run {
@@ -791,7 +850,7 @@ class PlayerController(
                 hasLocalVideo = hasLocalVideo,
                 hasLocalAudio = hasLocalAudio,
                 isLoadingStream = true,
-                positionMs = startPositionMs.coerceAtLeast(0L),
+                positionMs = effectiveStartPositionMs,
                 durationMs = (normalizedItem.durationSeconds ?: 0L) * 1000L,
                 availableVideoQualities = emptyList(),
                 selectedVideoHeight = null,
@@ -905,7 +964,7 @@ class PlayerController(
                     prepareLocalUri(
                         item = normalizedItem,
                         uri = Uri.parse(localUri),
-                        startPositionMs = startPositionMs.coerceAtLeast(0L),
+                        startPositionMs = effectiveStartPositionMs,
                         autoPlay = autoPlay,
                         displayThumb = initialThumb
                     )
@@ -913,7 +972,7 @@ class PlayerController(
                         if (token != playGeneration.get() || cur.currentItem?.id != normalizedItem.id) cur
                         else cur.copy(isOffline = true, isLoadingStream = false)
                     }
-                    persistCurrentSessionNow(positionOverrideMs = startPositionMs.coerceAtLeast(0L))
+                    persistCurrentSessionNow(positionOverrideMs = effectiveStartPositionMs)
                     return@launch
                 }
 
@@ -927,13 +986,13 @@ class PlayerController(
                 loadOnlineAndPlay(
                     item = effectiveItem,
                     mode = resolvedInitialMode,
-                    startPositionMs = startPositionMs.coerceAtLeast(0L),
+                    startPositionMs = effectiveStartPositionMs,
                     autoPlay = autoPlay,
                     requestedHeight = null,
                     requestedAudioLang = null,
                     expectedPlayToken = token
                 )
-                persistCurrentSessionNow(positionOverrideMs = startPositionMs.coerceAtLeast(0L))
+                persistCurrentSessionNow(positionOverrideMs = effectiveStartPositionMs)
             } catch (_: CancellationException) {
                 // Normal cancellation when user picks another item
             } catch (t: Throwable) {
@@ -954,6 +1013,9 @@ class PlayerController(
         if (state.playbackMode == targetMode && !state.isLoadingStream) return
 
         val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        if (state.playbackMode == PlaybackMode.VIDEO) {
+            saveCurrentVideoWatchProgress(positionOverrideMs = resumePos)
+        }
         val shouldPlay = exoPlayer.playWhenReady || state.isPlaying
 
         val downloaded = database.getDownloadedMediaSync(item.id)
@@ -1101,6 +1163,9 @@ class PlayerController(
         }
 
         val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        if (state.playbackMode == PlaybackMode.VIDEO) {
+            saveCurrentVideoWatchProgress(positionOverrideMs = resumePos)
+        }
         val shouldPlay = exoPlayer.playWhenReady || state.isPlaying
 
         loadJob?.cancel()
@@ -1145,6 +1210,9 @@ class PlayerController(
         }
 
         val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
+        if (state.playbackMode == PlaybackMode.VIDEO) {
+            saveCurrentVideoWatchProgress(positionOverrideMs = resumePos)
+        }
         val shouldPlay = exoPlayer.playWhenReady || state.isPlaying
 
         loadJob?.cancel()
@@ -2173,6 +2241,8 @@ class PlayerController(
         }
     }
 
+    suspend fun getArtworkBytes(url: String): ByteArray? = fetchArtworkBytes(url)
+
     private suspend fun fetchArtworkBytes(url: String): ByteArray? = withContext(Dispatchers.IO) {
         if (url.isBlank()) return@withContext null
         synchronized(artworkCacheLock) {
@@ -2448,6 +2518,7 @@ class PlayerController(
     }
 
     fun stopPlayback() {
+        saveCurrentVideoWatchProgress()
         resumeOnFocusGain = false
         finishOutgoingFadeImmediately()
         clearPreload(stopStandbyDeck = true)
@@ -2462,6 +2533,7 @@ class PlayerController(
         activeDeck.seekTo(clamped)
         _uiState.update { it.copy(positionMs = clamped) }
         persistCurrentSessionNow(positionOverrideMs = clamped)
+        saveCurrentVideoWatchProgress(positionOverrideMs = clamped)
     }
 
     fun setPlaybackSpeed(speed: Float) {
@@ -2557,6 +2629,7 @@ class PlayerController(
     }
 
     private fun handlePlaybackEnded() {
+        saveCurrentVideoWatchProgress(forceCompleted = true)
         val state = _uiState.value
         if (state.repeatMode == Player.REPEAT_MODE_ONE) {
             activeDeck.seekTo(0L)
@@ -2807,6 +2880,21 @@ class PlayerController(
                     val source = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
                         .createMediaSource(mediaItem)
 
+                    val offlinePreloadStartMs = if (key.playbackMode == PlaybackMode.VIDEO) {
+                        val isElig = WatchProgressPolicy.isVideoProgressEligible(normalizedNext, key.playbackMode)
+                        val saved = if (isElig) {
+                            database.getWatchProgressSync(normalizedNext.id)
+                                ?: normalizedNext.counterpartVideoId?.let { database.getWatchProgressSync(it) }
+                        } else null
+                        WatchProgressPolicy.resolveResumePositionMs(
+                            local = saved,
+                            remoteWatchedPercentHint = normalizedNext.watchedPercentHint,
+                            itemDurationSeconds = normalizedNext.durationSeconds,
+                            explicitStartPositionMs = 0L,
+                            isVideoEligible = isElig
+                        )
+                    } else 0L
+
                     withContext(Dispatchers.Main.immediate) {
                         if (key.sourcePlayToken != playGeneration.get() ||
                             preloadingKey != key ||
@@ -2820,7 +2908,7 @@ class PlayerController(
                         targetDeck.setPlaybackSpeed(_uiState.value.playbackSpeed)
                         targetDeck.repeatMode = Player.REPEAT_MODE_OFF
                         targetDeck.playWhenReady = false
-                        targetDeck.setMediaSource(source, 0L)
+                        targetDeck.setMediaSource(source, offlinePreloadStartMs)
                         targetDeck.prepare()
 
                         preloadedTrack = PreloadedTrack(
@@ -2902,6 +2990,23 @@ class PlayerController(
                     launch(Dispatchers.IO) { fetchArtworkBytes(prepared.displayThumbnailUrl) }
                 }
 
+                val onlinePreloadStartMs = if (key.playbackMode == PlaybackMode.VIDEO) {
+                    val isElig = WatchProgressPolicy.isVideoProgressEligible(prepared.updatedItem, key.playbackMode)
+                    val saved = if (isElig) {
+                        database.getWatchProgressSync(prepared.updatedItem.id)
+                            ?: prepared.updatedItem.counterpartVideoId?.let { database.getWatchProgressSync(it) }
+                    } else null
+                    val rawResume = WatchProgressPolicy.resolveResumePositionMs(
+                        local = saved,
+                        remoteWatchedPercentHint = prepared.updatedItem.watchedPercentHint,
+                        itemDurationSeconds = prepared.info.durationSeconds ?: prepared.updatedItem.durationSeconds,
+                        explicitStartPositionMs = 0L,
+                        isVideoEligible = isElig
+                    )
+                    val durMs = (prepared.info.durationSeconds ?: prepared.updatedItem.durationSeconds ?: 0L) * 1000L
+                    if (durMs > 2500L && rawResume >= durMs - 1500L) (durMs - 2000L).coerceAtLeast(0L) else rawResume
+                } else 0L
+
                 withContext(Dispatchers.Main.immediate) {
                     if (key.sourcePlayToken != playGeneration.get() ||
                         preloadingKey != key ||
@@ -2925,7 +3030,7 @@ class PlayerController(
                     targetDeck.setPlaybackSpeed(_uiState.value.playbackSpeed)
                     targetDeck.repeatMode = Player.REPEAT_MODE_OFF
                     targetDeck.playWhenReady = false
-                    targetDeck.setMediaSource(prepared.mediaSource, 0L)
+                    targetDeck.setMediaSource(prepared.mediaSource, onlinePreloadStartMs)
                     targetDeck.prepare()
 
                     preloadedTrack = PreloadedTrack(
@@ -2964,6 +3069,7 @@ class PlayerController(
         effectiveCrossfadeMs: Long
     ) {
         if (crossfadeJob?.isActive == true || outgoingFadingDeck != null) return
+        saveCurrentVideoWatchProgress()
         val outgoing = activeDeck
         val incoming = preloaded.deck
         if (incoming === outgoing) return
@@ -3064,6 +3170,7 @@ class PlayerController(
     }
 
     private fun activatePreloadedTrackInstant(preloaded: PreloadedTrack) {
+        saveCurrentVideoWatchProgress()
         finishOutgoingFadeImmediately()
         val oldActive = activeDeck
         val incoming = preloaded.deck
@@ -3281,7 +3388,7 @@ class PlayerController(
                     }
                 }
             }
-            persistCurrentSessionNow(positionOverrideMs = 0L)
+            persistCurrentSessionNow(positionOverrideMs = activeDeck.currentPosition.coerceAtLeast(0L))
         }
     }
 
@@ -3330,6 +3437,7 @@ class PlayerController(
     }
 
     fun stopAndClear() {
+        saveCurrentVideoWatchProgress()
         playGeneration.incrementAndGet()
         resumeOnFocusGain = false
         finishOutgoingFadeImmediately()

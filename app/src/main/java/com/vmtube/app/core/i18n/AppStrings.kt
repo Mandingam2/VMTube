@@ -259,6 +259,23 @@ interface AppStrings {
     val swipeNextHint: String
     val swipePreviousHint: String
     val dynamicColorLabel: String
+    val adaptiveThemeLabel: String
+    val adaptiveThemeDesc: String
+    val downloadProtectionTitle: String
+    val downloadProtectionMusicLabel: String
+    val downloadProtectionVideoLabel: String
+    val downloadModeUnprotected: String
+    val downloadModeProtected: String
+    val protectedAudioDescOn: String
+    val protectedAudioDescOff: String
+    val protectedVideoDescOn: String
+    val protectedVideoDescOff: String
+    val protectMusicDownloadCheck: String
+    val protectVideoDownloadCheck: String
+    val protectedStorageLocationLabel: String
+    val defaultPublicFoldersLabel: String
+    val resetDefaultFolderBtn: String
+    val badgeProtected: String
 
     val settingsEngineSection: String
     val maxConcurrentDownloadsLabel: String
@@ -674,6 +691,23 @@ object FrStrings : AppStrings {
     override val swipeNextHint = "Suivant"
     override val swipePreviousHint = "Précédent"
     override val dynamicColorLabel = "Couleurs dynamiques Material You"
+    override val adaptiveThemeLabel = "Thème adaptatif (Pochette / Miniature)"
+    override val adaptiveThemeDesc = "Adapte automatiquement les couleurs de l'interface à la pochette de la musique ou à la miniature vidéo en cours."
+    override val downloadProtectionTitle = "Protection des téléchargements"
+    override val downloadProtectionMusicLabel = "Musiques (Audio)"
+    override val downloadProtectionVideoLabel = "Vidéos"
+    override val downloadModeUnprotected = "Non protégé"
+    override val downloadModeProtected = "Protégé"
+    override val protectedAudioDescOn = "Stockage privé dans VMTube : vos musiques restent masquées dans vos lecteurs audio externes."
+    override val protectedAudioDescOff = "Stockage public (Music/VMTube) : vos musiques apparaissent dans vos applis de musique."
+    override val protectedVideoDescOn = "Stockage privé dans VMTube : vos vidéos restent masquées dans votre Galerie / Albums."
+    override val protectedVideoDescOff = "Stockage public (Movies/VMTube) : vos vidéos apparaissent dans votre Galerie / Albums."
+    override val protectMusicDownloadCheck = "Mode protégé (masquer des applis de musique)"
+    override val protectVideoDownloadCheck = "Mode protégé (masquer de l'album / Galerie)"
+    override val protectedStorageLocationLabel = "Stockage privé protégé (VMTube uniquement)"
+    override val defaultPublicFoldersLabel = "Dossiers publics (Music/VMTube & Movies/VMTube)"
+    override val resetDefaultFolderBtn = "Par défaut"
+    override val badgeProtected = "Protégé"
 
     override val settingsEngineSection = "Moteur & Lecture en streaming"
     override val maxConcurrentDownloadsLabel = "Téléchargements simultanés"
@@ -1115,6 +1149,23 @@ object EnStrings : AppStrings {
     override val swipeNextHint = "Next"
     override val swipePreviousHint = "Previous"
     override val dynamicColorLabel = "Material You dynamic colors"
+    override val adaptiveThemeLabel = "Adaptive theme (Artwork / Thumbnail)"
+    override val adaptiveThemeDesc = "Automatically adapts the app's colors to match the playing music cover art or video thumbnail."
+    override val downloadProtectionTitle = "Download protection"
+    override val downloadProtectionMusicLabel = "Music (Audio)"
+    override val downloadProtectionVideoLabel = "Videos"
+    override val downloadModeUnprotected = "Unprotected"
+    override val downloadModeProtected = "Protected"
+    override val protectedAudioDescOn = "Private VMTube storage: downloaded music stays hidden from external music apps."
+    override val protectedAudioDescOff = "Public storage (Music/VMTube): downloaded music appears in external music apps."
+    override val protectedVideoDescOn = "Private VMTube storage: downloaded videos stay hidden from Android Gallery / Albums."
+    override val protectedVideoDescOff = "Public storage (Movies/VMTube): downloaded videos appear in Android Gallery / Albums."
+    override val protectMusicDownloadCheck = "Protected mode (hide from external music apps)"
+    override val protectVideoDownloadCheck = "Protected mode (hide from Gallery / Albums)"
+    override val protectedStorageLocationLabel = "Protected private storage (VMTube only)"
+    override val defaultPublicFoldersLabel = "Public folders (Music/VMTube & Movies/VMTube)"
+    override val resetDefaultFolderBtn = "Default"
+    override val badgeProtected = "Protected"
 
     override val settingsEngineSection = "Engine & Streaming Player"
     override val maxConcurrentDownloadsLabel = "Concurrent downloads"

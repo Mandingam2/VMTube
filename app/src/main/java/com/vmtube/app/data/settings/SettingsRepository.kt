@@ -41,12 +41,15 @@ class SettingsRepository(private val context: Context) {
         val THEME = stringPreferencesKey("theme")
         val COLOR_THEME = stringPreferencesKey("color_theme")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+        val ADAPTIVE_THEME_ENABLED = booleanPreferencesKey("adaptive_theme_enabled")
         val LAST_CONTENT_MODE = stringPreferencesKey("last_content_mode")
 
         val DOWNLOAD_TREE_URI = stringPreferencesKey("download_tree_uri")
         val DOWNLOAD_FOLDER_NAME = stringPreferencesKey("download_folder_name")
         val ASK_DOWNLOAD_LOCATION = booleanPreferencesKey("ask_download_location")
         val ASK_FORMAT_QUALITY = booleanPreferencesKey("ask_format_quality")
+        val PROTECTED_AUDIO_DOWNLOADS = booleanPreferencesKey("protected_audio_downloads")
+        val PROTECTED_VIDEO_DOWNLOADS = booleanPreferencesKey("protected_video_downloads")
 
         val DEFAULT_DOWNLOAD_MODE = stringPreferencesKey("default_download_mode")
         val DEFAULT_VIDEO_CONTAINER = stringPreferencesKey("default_video_container")
@@ -122,6 +125,7 @@ class SettingsRepository(private val context: Context) {
             colorTheme = prefs[Keys.COLOR_THEME]?.let { runCatching { AppColorTheme.valueOf(it) }.getOrNull() }
                 ?: AppColorTheme.CRIMSON_PULSE,
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
+            adaptiveThemeEnabled = prefs[Keys.ADAPTIVE_THEME_ENABLED] ?: false,
             lastContentMode = prefs[Keys.LAST_CONTENT_MODE]?.let {
                 runCatching { ContentMode.valueOf(it) }.getOrNull()
             } ?: ContentMode.YOUTUBE,
@@ -129,6 +133,8 @@ class SettingsRepository(private val context: Context) {
             downloadFolderName = prefs[Keys.DOWNLOAD_FOLDER_NAME] ?: "Downloads/VMTube",
             askDownloadLocation = prefs[Keys.ASK_DOWNLOAD_LOCATION] ?: true,
             askFormatQuality = prefs[Keys.ASK_FORMAT_QUALITY] ?: true,
+            protectedAudioDownloads = prefs[Keys.PROTECTED_AUDIO_DOWNLOADS] ?: false,
+            protectedVideoDownloads = prefs[Keys.PROTECTED_VIDEO_DOWNLOADS] ?: false,
             defaultDownloadMode = prefs[Keys.DEFAULT_DOWNLOAD_MODE]?.let {
                 runCatching { DownloadMode.valueOf(it) }.getOrNull()
             } ?: DownloadMode.VIDEO,
@@ -196,11 +202,34 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit {
             it[Keys.COLOR_THEME] = theme.name
             it[Keys.DYNAMIC_COLOR] = false
+            it[Keys.ADAPTIVE_THEME_ENABLED] = false
         }
     }
 
     suspend fun setDynamicColor(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+        context.dataStore.edit {
+            it[Keys.DYNAMIC_COLOR] = enabled
+            if (enabled) {
+                it[Keys.ADAPTIVE_THEME_ENABLED] = false
+            }
+        }
+    }
+
+    suspend fun setAdaptiveThemeEnabled(enabled: Boolean) {
+        context.dataStore.edit {
+            it[Keys.ADAPTIVE_THEME_ENABLED] = enabled
+            if (enabled) {
+                it[Keys.DYNAMIC_COLOR] = false
+            }
+        }
+    }
+
+    suspend fun setProtectedAudioDownloads(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.PROTECTED_AUDIO_DOWNLOADS] = enabled }
+    }
+
+    suspend fun setProtectedVideoDownloads(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.PROTECTED_VIDEO_DOWNLOADS] = enabled }
     }
 
     suspend fun setLastContentMode(mode: ContentMode) {

@@ -1,5 +1,6 @@
 package com.vmtube.app.core.model
 
+import com.vmtube.app.core.util.DownloadStoragePolicy
 import kotlinx.serialization.Serializable
 
 enum class ContentMode {
@@ -137,6 +138,7 @@ data class MediaItem(
     val mediaKind: MediaKind = MediaKind.UNKNOWN,
     val counterpartVideoThumbnailUrl: String? = null,
     val counterpartAudioThumbnailUrl: String? = null,
+    val watchedPercentHint: Int? = null,
     val url: String = buildWatchUrl(id, contentMode, playlistId)
 ) {
     companion object {
@@ -366,7 +368,9 @@ data class DownloadRequestConfig(
     val treeUri: String? = null,
     val folderDisplayName: String = "Downloads/VMTube",
     val concurrentFragments: Int = 4,
-    val downloadLyrics: Boolean = true
+    val downloadLyrics: Boolean = true,
+    val protectVideo: Boolean = false,
+    val protectAudio: Boolean = false
 )
 
 data class DownloadJob(
@@ -408,6 +412,9 @@ data class DownloadedMedia(
     val hasVideo: Boolean get() = !videoUri.isNullOrBlank()
     val hasAudio: Boolean get() = !audioUri.isNullOrBlank()
     val hasBoth: Boolean get() = hasVideo && hasAudio
+    val isVideoProtected: Boolean get() = DownloadStoragePolicy.isProtectedUri(videoUri)
+    val isAudioProtected: Boolean get() = DownloadStoragePolicy.isProtectedUri(audioUri)
+    val hasAnyProtected: Boolean get() = isVideoProtected || isAudioProtected
 
     fun toMediaItem(): MediaItem = MediaItem(
         id = mediaId,
@@ -420,6 +427,14 @@ data class DownloadedMedia(
         contentMode = contentMode
     )
 }
+
+data class VideoWatchProgress(
+    val mediaId: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val completed: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+)
 
 data class WatchHistoryEntry(
     val mediaId: String,
@@ -463,11 +478,14 @@ data class AppSettings(
     val theme: ThemePreference = ThemePreference.SYSTEM,
     val colorTheme: AppColorTheme = AppColorTheme.CRIMSON_PULSE,
     val dynamicColor: Boolean = true,
+    val adaptiveThemeEnabled: Boolean = false,
     val lastContentMode: ContentMode = ContentMode.YOUTUBE,
     val downloadTreeUri: String? = null,
     val downloadFolderName: String = "Downloads/VMTube",
     val askDownloadLocation: Boolean = true,
     val askFormatQuality: Boolean = true,
+    val protectedAudioDownloads: Boolean = false,
+    val protectedVideoDownloads: Boolean = false,
     val defaultDownloadMode: DownloadMode = DownloadMode.VIDEO,
     val defaultVideoContainer: VideoContainer = VideoContainer.MP4,
     val defaultVideoQuality: Int = 1080,

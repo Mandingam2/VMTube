@@ -33,6 +33,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -1941,6 +1942,7 @@ class InnertubeClient(
             val durStr = extractText(r["lengthText"])
             val durSec = r["lengthSeconds"]?.strOrNull()?.toLongOrNull() ?: UrlParser.parseDurationText(durStr)
             val thumb = extractBestThumbnail(r["thumbnail"], vid)
+            val watchedPct = extractThumbnailWatchedPercent(r["thumbnailOverlays"])
             items.add(
                 MediaItem(
                     id = vid,
@@ -1949,7 +1951,8 @@ class InnertubeClient(
                     durationSeconds = durSec,
                     durationText = durStr.ifBlank { UrlParser.formatDuration(durSec) },
                     thumbnailUrl = thumb,
-                    contentMode = mode
+                    contentMode = mode,
+                    watchedPercentHint = watchedPct
                 )
             )
         }
@@ -2075,6 +2078,7 @@ class InnertubeClient(
         val durSec = UrlParser.parseDurationText(durStr)
         val views = extractText(r["shortViewCountText"]).ifBlank { extractText(r["viewCountText"]) }
         val thumb = extractBestThumbnail(r["thumbnail"], vid)
+        val watchedPct = extractThumbnailWatchedPercent(r["thumbnailOverlays"])
         return MediaItem(
             id = vid,
             title = title,
@@ -2083,7 +2087,8 @@ class InnertubeClient(
             durationText = durStr,
             viewsText = views,
             thumbnailUrl = thumb,
-            contentMode = mode
+            contentMode = mode,
+            watchedPercentHint = watchedPct
         )
     }
 
@@ -2109,6 +2114,7 @@ class InnertubeClient(
         val durStr = extractLockupDuration(lk)
         val durSec = UrlParser.parseDurationText(durStr)
         val thumb = extractLockupThumb(lk, if (isPlaylist) "" else contentId)
+        val watchedPct = if (isPlaylist) null else extractLockupWatchedPercent(lk)
 
         return MediaItem(
             id = contentId,
@@ -2120,8 +2126,39 @@ class InnertubeClient(
             thumbnailUrl = thumb,
             contentMode = mode,
             isPlaylist = isPlaylist,
-            playlistId = if (isPlaylist) contentId else null
+            playlistId = if (isPlaylist) contentId else null,
+            watchedPercentHint = watchedPct
         )
+    }
+
+    private fun extractThumbnailWatchedPercent(overlaysElement: JsonElement?): Int? {
+        val overlays = overlaysElement?.arrOrNull().orEmpty()
+        for (ov in overlays) {
+            val resumeRenderer = ov.objOrNull()?.get("thumbnailOverlayResumePlaybackRenderer")?.objOrNull()
+                ?: continue
+            val pct = resumeRenderer["percentDurationWatched"]?.jsonPrimitive?.let { p ->
+                p.intOrNull ?: p.doubleOrNull?.toInt()
+            }
+            if (pct != null && pct in 1..100) {
+                return pct
+            }
+        }
+        return null
+    }
+
+    private fun extractLockupWatchedPercent(lk: JsonObject): Int? {
+        val contentImage = lk["contentImage"]?.objOrNull() ?: return null
+        val bars = mutableListOf<JsonObject>()
+        findObjectsByKey(contentImage, "thumbnailOverlayProgressBarViewModel", bars)
+        for (bar in bars) {
+            val pct = bar["startPercent"]?.jsonPrimitive?.let { p ->
+                p.intOrNull ?: p.doubleOrNull?.toInt()
+            }
+            if (pct != null && pct in 1..100) {
+                return pct
+            }
+        }
+        return null
     }
 
     private fun extractLockupThumb(lk: JsonObject, fallbackVideoId: String): String {

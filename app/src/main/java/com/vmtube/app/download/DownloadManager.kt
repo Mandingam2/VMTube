@@ -14,6 +14,7 @@ import com.vmtube.app.core.model.DownloadRequestConfig
 import com.vmtube.app.core.model.DownloadStatus
 import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.storage.StorageManager
+import com.vmtube.app.core.util.CounterpartMatcher
 import com.vmtube.app.core.util.DownloadDuplicateFilter
 import com.vmtube.app.core.util.NetworkDownloadPolicy
 import com.vmtube.app.core.util.NetworkTransportKind
@@ -613,11 +614,17 @@ class DownloadManager(
                 it.copy(status = DownloadStatus.PROCESSING, progressPercent = 99f)
             }
 
+            val isProtected = if (job.isVideo) cfg.protectVideo else cfg.protectAudio
             val saved = storageManager.saveStagedFile(
                 stagedFile = stagedFile,
                 desiredDisplayName = baseDisplayName,
                 mimeType = mimeType,
-                treeUriString = cfg.treeUri
+                treeUriString = cfg.treeUri,
+                isVideo = job.isVideo,
+                isProtected = isProtected,
+                title = item.title,
+                artist = item.author,
+                album = CounterpartMatcher.sanitizeAlbumName(item.album)
             )
 
             // Link both Audio and Video under the same item.id in downloaded_media

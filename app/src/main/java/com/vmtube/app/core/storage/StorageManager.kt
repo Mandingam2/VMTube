@@ -7,8 +7,11 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import com.vmtube.app.core.log.AppLogger
+import com.vmtube.app.core.util.DownloadStoragePolicy
+import com.vmtube.app.core.util.StorageDestination
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 
 class StorageManager(
@@ -19,7 +22,12 @@ class StorageManager(
         stagedFile: File,
         desiredDisplayName: String,
         mimeType: String,
-        treeUriString: String?
+        treeUriString: String?,
+        isVideo: Boolean = true,
+        isProtected: Boolean = false,
+        title: String? = null,
+        artist: String? = null,
+        album: String? = null
     ): SavedFileResult {
         require(stagedFile.exists() && stagedFile.length() > 0L) {
             "Staged download file is missing or empty: ${stagedFile.absolutePath}"
@@ -32,17 +40,190 @@ class StorageManager(
             "$cleanBase.$ext"
         }
 
-        if (!treeUriString.isNullOrBlank()) {
-            val savedViaSaf = runCatching {
-                saveToSafTree(stagedFile, fullName, mimeType, Uri.parse(treeUriString))
+        val destination = DownloadStoragePolicy.resolveDestination(
+            isVideo = isVideo,
+            protectVideo = isProtected,
+            protectAudio = isProtected,
+            treeUriString = treeUriString
+        )
+
+        return when (destination) {
+            StorageDestination.PROTECTED_PRIVATE -> saveToProtectedStorage(stagedFile, fullName, isVideo)
+            StorageDestination.PUBLIC_SAF -> {
+                val savedViaSaf = runCatching {
+                    saveToSafTree(stagedFile, fullName, mimeType, Uri.parse(treeUriString))
+                }
+                savedViaSaf.getOrElse { err ->
+                    logger.warn("StorageManager", "SAF save failed, falling back to public MediaStore", err)
+                    saveToPublicMediaStore(stagedFile, fullName, mimeType, isVideo, title, artist, album)
+                }
             }
-            savedViaSaf.onSuccess { return it }
-            savedViaSaf.onFailure {
-                logger.warn("StorageManager", "SAF save failed, falling back to MediaStore Downloads/VMTube", it)
+            StorageDestination.PUBLIC_MEDIA_STORE_VIDEO,
+            StorageDestination.PUBLIC_MEDIA_STORE_AUDIO -> {
+                saveToPublicMediaStore(stagedFile, fullName, mimeType, isVideo, title, artist, album)
             }
         }
+    }
 
-        return saveToMediaStoreDownloads(stagedFile, fullName, mimeType)
+    private fun saveToProtectedStorage(
+        stagedFile: File,
+        desiredFileName: String,
+        isVideo: Boolean
+    ): SavedFileResult {
+        val protectedRoot = File(context.filesDir, DownloadStoragePolicy.PROTECTED_MEDIA_SUBDIR)
+        if (!protectedRoot.exists()) {
+            protectedRoot.mkdirs()
+        }
+        val noMedia = File(protectedRoot, ".nomedia")
+        if (!noMedia.exists()) {
+            runCatching { noMedia.createNewFile() }
+        }
+        val targetDir = File(protectedRoot, if (isVideo) "video" else "audio")
+        if (!targetDir.exists()) {
+            targetDir.mkdirs()
+        }
+        val destFile = resolveUniqueLocalFile(targetDir, desiredFileName)
+        try {
+            FileInputStream(stagedFile).use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output, BUFFER_SIZE)
+                }
+            }
+            return SavedFileResult(
+                uriString = Uri.fromFile(destFile).toString(),
+                fileName = destFile.name,
+                sizeBytes = destFile.length().takeIf { it > 0L } ?: stagedFile.length()
+            )
+        } catch (t: Throwable) {
+            runCatching { destFile.delete() }
+            throw t
+        }
+    }
+
+    private fun resolveUniqueLocalFile(dir: File, desiredName: String): File {
+        val direct = File(dir, desiredName)
+        if (!direct.exists()) return direct
+        val dot = desiredName.lastIndexOf('.')
+        val stem = if (dot > 0) desiredName.substring(0, dot) else desiredName
+        val ext = if (dot > 0) desiredName.substring(dot) else ""
+        var index = 2
+        while (index < 999) {
+            val candidate = File(dir, "$stem ($index)$ext")
+            if (!candidate.exists()) return candidate
+            index++
+        }
+        return File(dir, "${stem}_${System.currentTimeMillis()}$ext")
+    }
+
+    private fun saveToPublicMediaStore(
+        stagedFile: File,
+        desiredFileName: String,
+        mimeType: String,
+        isVideo: Boolean,
+        title: String?,
+        artist: String?,
+        album: String?
+    ): SavedFileResult {
+        val primary = if (isVideo) {
+            runCatching { saveToMediaStoreVideo(stagedFile, desiredFileName, mimeType, title, artist) }
+        } else {
+            runCatching { saveToMediaStoreAudio(stagedFile, desiredFileName, mimeType, title, artist, album) }
+        }
+        return primary.getOrElse { err ->
+            logger.warn(
+                "StorageManager",
+                "MediaStore ${if (isVideo) "Video" else "Audio"} insert failed for $desiredFileName ($mimeType), falling back to Downloads/VMTube",
+                err
+            )
+            saveToMediaStoreDownloads(stagedFile, desiredFileName, mimeType)
+        }
+    }
+
+    private fun saveToMediaStoreAudio(
+        stagedFile: File,
+        desiredFileName: String,
+        mimeType: String,
+        title: String?,
+        artist: String?,
+        album: String?
+    ): SavedFileResult {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Audio.Media.DISPLAY_NAME, desiredFileName)
+            put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
+            put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/VMTube")
+            put(MediaStore.Audio.Media.IS_MUSIC, 1)
+            put(MediaStore.Audio.Media.IS_PENDING, 1)
+            title?.trim()?.takeIf { it.isNotEmpty() }?.let { put(MediaStore.Audio.Media.TITLE, it) }
+            artist?.trim()?.takeIf { it.isNotEmpty() }?.let { put(MediaStore.Audio.Media.ARTIST, it) }
+            album?.trim()?.takeIf { it.isNotEmpty() }?.let { put(MediaStore.Audio.Media.ALBUM, it) }
+        }
+        val itemUri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("Failed to insert MediaStore entry in Music/VMTube")
+
+        try {
+            resolver.openOutputStream(itemUri)?.use { out ->
+                FileInputStream(stagedFile).use { input ->
+                    input.copyTo(out, BUFFER_SIZE)
+                }
+            } ?: throw IOException("Failed to open MediaStore Audio output stream for $itemUri")
+
+            val doneValues = ContentValues().apply {
+                put(MediaStore.Audio.Media.IS_PENDING, 0)
+            }
+            resolver.update(itemUri, doneValues, null, null)
+            val size = getFileSize(itemUri.toString()).takeIf { it > 0L } ?: stagedFile.length()
+            return SavedFileResult(
+                uriString = itemUri.toString(),
+                fileName = desiredFileName,
+                sizeBytes = size
+            )
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(itemUri, null, null) }
+            throw t
+        }
+    }
+
+    private fun saveToMediaStoreVideo(
+        stagedFile: File,
+        desiredFileName: String,
+        mimeType: String,
+        title: String?,
+        artist: String?
+    ): SavedFileResult {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, desiredFileName)
+            put(MediaStore.Video.Media.MIME_TYPE, mimeType)
+            put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/VMTube")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+            title?.trim()?.takeIf { it.isNotEmpty() }?.let { put(MediaStore.Video.Media.TITLE, it) }
+            artist?.trim()?.takeIf { it.isNotEmpty() }?.let { put(MediaStore.Video.Media.ARTIST, it) }
+        }
+        val itemUri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("Failed to insert MediaStore entry in Movies/VMTube")
+
+        try {
+            resolver.openOutputStream(itemUri)?.use { out ->
+                FileInputStream(stagedFile).use { input ->
+                    input.copyTo(out, BUFFER_SIZE)
+                }
+            } ?: throw IOException("Failed to open MediaStore Video output stream for $itemUri")
+
+            val doneValues = ContentValues().apply {
+                put(MediaStore.Video.Media.IS_PENDING, 0)
+            }
+            resolver.update(itemUri, doneValues, null, null)
+            val size = getFileSize(itemUri.toString()).takeIf { it > 0L } ?: stagedFile.length()
+            return SavedFileResult(
+                uriString = itemUri.toString(),
+                fileName = desiredFileName,
+                sizeBytes = size
+            )
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(itemUri, null, null) }
+            throw t
+        }
     }
 
     private fun saveToSafTree(
