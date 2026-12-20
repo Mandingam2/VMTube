@@ -85,6 +85,8 @@ import com.vmtube.app.core.model.ResolvedMediaInfo
 import com.vmtube.app.core.model.SponsorBlockCategory
 import com.vmtube.app.core.model.ThemePreference
 import com.vmtube.app.core.model.VideoContainer
+import com.vmtube.app.core.util.DownloadDeletionPlan
+import com.vmtube.app.core.util.DownloadDeletionPolicy
 import com.vmtube.app.core.util.ParsedInput
 import com.vmtube.app.core.util.PlayerGestureMath
 import com.vmtube.app.core.util.PrivacyPolicy
@@ -911,14 +913,35 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun deleteDownloadedMedia(media: DownloadedMedia) {
+    fun deleteDownloadedMedia(
+        media: DownloadedMedia,
+        mode: DownloadMode = DownloadMode.BOTH
+    ): DownloadDeletionPlan {
+        val plan = DownloadDeletionPolicy.planDeletion(media, mode)
+        if (plan.isNoOp) return plan
         viewModelScope.launch {
-            storageManager.delete(media.videoUri)
-            storageManager.delete(media.audioUri)
-            database.deleteDownloadedMedia(media.mediaId)
-            database.deleteSavedLyrics(media.mediaId)
-            database.deleteSavedSubtitles(media.mediaId)
+            withContext(Dispatchers.IO) {
+                if (plan.deleteVideoFile) {
+                    storageManager.delete(media.videoUri)
+                }
+                if (plan.deleteAudioFile) {
+                    storageManager.delete(media.audioUri)
+                }
+            }
+            when {
+                plan.removeDatabaseRow -> database.deleteDownloadedMedia(media.mediaId)
+                plan.deleteVideoFile -> database.removeDownloadedVersion(media.mediaId, isVideo = true)
+                plan.deleteAudioFile -> database.removeDownloadedVersion(media.mediaId, isVideo = false)
+            }
+            if (plan.deleteSavedLyrics) {
+                database.deleteSavedLyrics(media.mediaId)
+            }
+            if (plan.deleteSavedSubtitles) {
+                database.deleteSavedSubtitles(media.mediaId)
+            }
+            playerController.refreshLocalAvailabilityFor(media.mediaId)
         }
+        return plan
     }
 
     fun handleGoogleCookiesCaptured(cookieHeader: String) {
@@ -1786,7 +1809,18 @@ fun VMTubeApp(
                                     onDownloadMissingVersion = { dl, missingMode ->
                                         triggerDownloadRequest(dl.toMediaItem(), modeOverride = missingMode)
                                     },
-                                    onDeleteDownloaded = { vm.deleteDownloadedMedia(it) },
+                                    onDeleteDownloaded = { media, mode ->
+                                        val plan = vm.deleteDownloadedMedia(media, mode)
+                                        if (!plan.isNoOp) {
+                                            val msg = when {
+                                                plan.removeDatabaseRow -> strings.deletedDownloadToast
+                                                plan.deleteVideoFile -> strings.deletedVideoOnlyToast
+                                                plan.deleteAudioFile -> strings.deletedAudioOnlyToast
+                                                else -> strings.deletedDownloadToast
+                                            }
+                                            showFeedback(msg)
+                                        }
+                                    },
                                     onCancelJob = { vm.downloadManager.cancelJob(it) },
                                     onRetryJob = { vm.downloadManager.retryJob(it) },
                                     onClearCompletedJobs = { vm.downloadManager.clearCompleted() },

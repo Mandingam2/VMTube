@@ -89,6 +89,19 @@ interface AppStrings {
     val deleteFilesBtn: String
     val deleteConfirmTitle: String
     val deleteConfirmBody: String
+    val deleteChoiceTitle: String
+    val deleteOnlyVideoOption: String
+    val deleteOnlyVideoSub: String
+    val deleteOnlyAudioOption: String
+    val deleteOnlyAudioSub: String
+    val deleteBothOption: String
+    val deleteBothSub: String
+    val deleteVideoBtn: String
+    val deleteAudioBtn: String
+    val deleteBothBtn: String
+    val deletedVideoOnlyToast: String
+    val deletedAudioOnlyToast: String
+    val deletedDownloadToast: String
 
     val queueEmptyTitle: String
     val queueEmptySub: String
@@ -527,6 +540,19 @@ object FrStrings : AppStrings {
     override val deleteFilesBtn = "Supprimer"
     override val deleteConfirmTitle = "Supprimer ce média ?"
     override val deleteConfirmBody = "Les fichiers téléchargés associés seront retirés de la bibliothèque et du stockage."
+    override val deleteChoiceTitle = "Que voulez-vous supprimer ?"
+    override val deleteOnlyVideoOption = "Seulement la vidéo"
+    override val deleteOnlyVideoSub = "Conserve la musique hors ligne"
+    override val deleteOnlyAudioOption = "Seulement la musique"
+    override val deleteOnlyAudioSub = "Conserve la vidéo hors ligne"
+    override val deleteBothOption = "La vidéo et la musique"
+    override val deleteBothSub = "Retire complètement ce contenu des téléchargements"
+    override val deleteVideoBtn = "Supprimer la vidéo"
+    override val deleteAudioBtn = "Supprimer la musique"
+    override val deleteBothBtn = "Supprimer les deux"
+    override val deletedVideoOnlyToast = "Vidéo supprimée (musique conservée)"
+    override val deletedAudioOnlyToast = "Musique supprimée (vidéo conservée)"
+    override val deletedDownloadToast = "Téléchargement supprimé"
 
     override val queueEmptyTitle = "File d'attente vide"
     override val queueEmptySub = "Les téléchargements en cours et terminés apparaîtront ici."
@@ -1001,6 +1027,19 @@ object EnStrings : AppStrings {
     override val deleteFilesBtn = "Delete"
     override val deleteConfirmTitle = "Delete this item?"
     override val deleteConfirmBody = "Downloaded files will be removed from your library and storage."
+    override val deleteChoiceTitle = "What do you want to delete?"
+    override val deleteOnlyVideoOption = "Video only"
+    override val deleteOnlyVideoSub = "Keeps the offline audio"
+    override val deleteOnlyAudioOption = "Audio only"
+    override val deleteOnlyAudioSub = "Keeps the offline video"
+    override val deleteBothOption = "Both video and audio"
+    override val deleteBothSub = "Completely removes this item from downloads"
+    override val deleteVideoBtn = "Delete video"
+    override val deleteAudioBtn = "Delete audio"
+    override val deleteBothBtn = "Delete both"
+    override val deletedVideoOnlyToast = "Video deleted (audio kept)"
+    override val deletedAudioOnlyToast = "Audio deleted (video kept)"
+    override val deletedDownloadToast = "Download deleted"
 
     override val queueEmptyTitle = "Queue is empty"
     override val queueEmptySub = "Active and finished downloads will appear here."

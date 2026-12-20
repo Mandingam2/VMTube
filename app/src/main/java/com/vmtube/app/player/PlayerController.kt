@@ -1026,6 +1026,46 @@ class PlayerController(
         }
     }
 
+    fun refreshLocalAvailabilityFor(mediaId: String) {
+        if (mediaId.isBlank()) return
+        val preloaded = preloadedTrack
+        if (preloaded != null && preloaded.isOffline && (
+                preloaded.key.targetItemId == mediaId ||
+                    preloaded.targetItem.counterpartVideoId == mediaId ||
+                    preloaded.targetItem.counterpartAudioId == mediaId
+                )
+        ) {
+            clearPreload(stopStandbyDeck = true)
+        }
+        val cur = _uiState.value.currentItem ?: return
+        if (cur.id != mediaId && cur.counterpartVideoId != mediaId && cur.counterpartAudioId != mediaId) {
+            return
+        }
+        scope.launch {
+            val (hasLocalVideo, hasLocalAudio) = withContext(Dispatchers.IO) {
+                val liveOverride = database.getCounterpartOverrideSync(cur.id)
+                val localVideoId = liveOverride?.videoId?.takeIf { it.isNotBlank() } ?: cur.id
+                val localAudioId = liveOverride?.audioId?.takeIf { it.isNotBlank() } ?: cur.id
+                val downloadedVideo = database.getDownloadedMediaSync(localVideoId)
+                val downloadedAudio = if (localAudioId == localVideoId) {
+                    downloadedVideo
+                } else {
+                    database.getDownloadedMediaSync(localAudioId)
+                }
+                val videoExists = downloadedVideo?.hasVideo == true && storageManager.exists(downloadedVideo.videoUri)
+                val audioExists = downloadedAudio?.hasAudio == true && storageManager.exists(downloadedAudio.audioUri)
+                videoExists to audioExists
+            }
+            _uiState.update { state ->
+                if (state.currentItem?.id != cur.id) state
+                else state.copy(
+                    hasLocalVideo = hasLocalVideo,
+                    hasLocalAudio = hasLocalAudio
+                )
+            }
+        }
+    }
+
     fun switchPlaybackMode(targetMode: PlaybackMode) {
         val state = _uiState.value
         val rawItem = state.currentItem ?: return

@@ -6,7 +6,9 @@
 
 package com.vmtube.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +55,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -67,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -86,6 +90,7 @@ import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.model.PlaybackMode
 import com.vmtube.app.core.model.PlaylistDetails
 import com.vmtube.app.core.model.WatchHistoryEntry
+import com.vmtube.app.core.util.DownloadDeletionPolicy
 import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.ui.components.ContentModeToggle
 import com.vmtube.app.ui.components.MediaCompactRow
@@ -114,7 +119,7 @@ fun LibraryScreen(
     onTogglePrivateBrowsing: () -> Unit = {},
     onPlayDownloaded: (DownloadedMedia, PlaybackMode) -> Unit,
     onDownloadMissingVersion: (DownloadedMedia, DownloadMode) -> Unit,
-    onDeleteDownloaded: (DownloadedMedia) -> Unit,
+    onDeleteDownloaded: (DownloadedMedia, DownloadMode) -> Unit,
     onCancelJob: (String) -> Unit,
     onRetryJob: (String) -> Unit,
     onClearCompletedJobs: () -> Unit,
@@ -664,18 +669,94 @@ fun LibraryScreen(
     }
 
     pendingDeleteMedia?.let { target ->
+        var selectedDeleteMode by remember(target.mediaId, target.hasVideo, target.hasAudio) {
+            mutableStateOf(DownloadDeletionPolicy.defaultSelectionMode(target))
+        }
+        val videoMeta = listOfNotNull(
+            target.videoFormatLabel?.takeIf { it.isNotBlank() },
+            UrlParser.formatFileSize(target.videoSizeBytes).takeIf { it.isNotEmpty() }
+        ).joinToString(" • ")
+        val audioMeta = listOfNotNull(
+            target.audioFormatLabel?.takeIf { it.isNotBlank() },
+            UrlParser.formatFileSize(target.audioSizeBytes).takeIf { it.isNotEmpty() }
+        ).joinToString(" • ")
+        val hasDualVersions = target.hasVideo && target.hasAudio
+        val confirmButtonLabel = when {
+            selectedDeleteMode == DownloadMode.VIDEO && target.hasVideo -> strings.deleteVideoBtn
+            selectedDeleteMode == DownloadMode.AUDIO && target.hasAudio -> strings.deleteAudioBtn
+            hasDualVersions -> strings.deleteBothBtn
+            else -> strings.deleteFilesBtn
+        }
+
         AlertDialog(
             onDismissRequest = { pendingDeleteMedia = null },
-            title = { Text(strings.deleteConfirmTitle) },
-            text = { Text(strings.deleteConfirmBody) },
+            title = {
+                Text(if (hasDualVersions) strings.deleteChoiceTitle else strings.deleteConfirmTitle)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = target.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (hasDualVersions) {
+                        DeleteOptionRow(
+                            selected = selectedDeleteMode == DownloadMode.VIDEO,
+                            icon = Icons.Rounded.Videocam,
+                            title = strings.deleteOnlyVideoOption,
+                            metadata = videoMeta,
+                            subtitle = strings.deleteOnlyVideoSub,
+                            onClick = { selectedDeleteMode = DownloadMode.VIDEO }
+                        )
+                        DeleteOptionRow(
+                            selected = selectedDeleteMode == DownloadMode.AUDIO,
+                            icon = Icons.Rounded.Audiotrack,
+                            title = strings.deleteOnlyAudioOption,
+                            metadata = audioMeta,
+                            subtitle = strings.deleteOnlyAudioSub,
+                            onClick = { selectedDeleteMode = DownloadMode.AUDIO }
+                        )
+                        DeleteOptionRow(
+                            selected = selectedDeleteMode == DownloadMode.BOTH,
+                            icon = Icons.Rounded.Delete,
+                            title = strings.deleteBothOption,
+                            metadata = UrlParser.formatFileSize(target.videoSizeBytes + target.audioSizeBytes),
+                            subtitle = strings.deleteBothSub,
+                            isDestructiveAll = true,
+                            onClick = { selectedDeleteMode = DownloadMode.BOTH }
+                        )
+                    } else {
+                        val singleDetail = if (target.hasVideo) {
+                            listOfNotNull(strings.badgeVideoOnly, videoMeta.takeIf { it.isNotEmpty() }).joinToString(" • ")
+                        } else {
+                            listOfNotNull(strings.badgeAudioOnly, audioMeta.takeIf { it.isNotEmpty() }).joinToString(" • ")
+                        }
+                        if (singleDetail.isNotBlank()) {
+                            Text(
+                                text = singleDetail,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Text(
+                            text = strings.deleteConfirmBody,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        onDeleteDownloaded(target)
+                        onDeleteDownloaded(target, selectedDeleteMode)
                         pendingDeleteMedia = null
                     }
                 ) {
-                    Text(strings.deleteFilesBtn, color = MaterialTheme.colorScheme.error)
+                    Text(confirmButtonLabel, color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
@@ -749,6 +830,90 @@ fun LibraryScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun DeleteOptionRow(
+    selected: Boolean,
+    icon: ImageVector,
+    title: String,
+    metadata: String,
+    subtitle: String,
+    isDestructiveAll: Boolean = false,
+    onClick: () -> Unit
+) {
+    val activeBg = if (isDestructiveAll) {
+        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+    } else {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+    }
+    val activeBorder = if (isDestructiveAll) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val activeTint = if (isDestructiveAll) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) activeBg else MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = if (selected) BorderStroke(1.2.dp, activeBorder) else null,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            RadioButton(
+                selected = selected,
+                onClick = null
+            )
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) activeTint else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (metadata.isNotBlank()) {
+                    Text(
+                        text = metadata,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selected) activeTint else MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
