@@ -5,15 +5,18 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.vmtube.app.core.model.ContentMode
+import com.vmtube.app.core.model.CounterpartOverride
 import com.vmtube.app.core.model.DownloadedMedia
 import com.vmtube.app.core.model.LocalPlaylist
 import com.vmtube.app.core.model.MediaItem
+import com.vmtube.app.core.model.PlaybackMode
 import com.vmtube.app.core.model.SubtitleCue
 import com.vmtube.app.core.model.SubtitleTrackOption
 import com.vmtube.app.core.model.SyncedLyrics
 import com.vmtube.app.core.model.VideoWatchProgress
 import com.vmtube.app.core.model.WatchHistoryEntry
 import com.vmtube.app.core.util.CounterpartMatcher
+import com.vmtube.app.core.util.CounterpartOverridePolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,6 +43,9 @@ class VmTubeDatabase(context: Context) :
 
     private val _watchProgress = MutableStateFlow<Map<String, VideoWatchProgress>>(emptyMap())
     val watchProgress: StateFlow<Map<String, VideoWatchProgress>> = _watchProgress.asStateFlow()
+
+    private val _counterpartOverrides = MutableStateFlow<Map<String, CounterpartOverride>>(emptyMap())
+    val counterpartOverrides: StateFlow<Map<String, CounterpartOverride>> = _counterpartOverrides.asStateFlow()
 
     init {
         refreshAllSync()
@@ -108,6 +114,7 @@ class VmTubeDatabase(context: Context) :
         )
         createLyricsAndSubtitlesTables(db)
         createWatchProgressTable(db)
+        createCounterpartOverridesTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -117,6 +124,25 @@ class VmTubeDatabase(context: Context) :
         if (oldVersion < 3) {
             createWatchProgressTable(db)
         }
+        if (oldVersion < 4) {
+            createCounterpartOverridesTable(db)
+        }
+    }
+
+    private fun createCounterpartOverridesTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS counterpart_overrides (
+                media_id TEXT PRIMARY KEY,
+                audio_id TEXT,
+                audio_thumbnail_url TEXT,
+                video_id TEXT,
+                video_thumbnail_url TEXT,
+                album TEXT,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createWatchProgressTable(db: SQLiteDatabase) {
@@ -164,6 +190,7 @@ class VmTubeDatabase(context: Context) :
             _history.value = queryHistorySync()
             _playlists.value = queryPlaylistsSync()
             _watchProgress.value = queryWatchProgressSync()
+            _counterpartOverrides.value = queryCounterpartOverridesSync()
         }
     }
 
@@ -711,8 +738,94 @@ class VmTubeDatabase(context: Context) :
         }
     }
 
+    fun getCounterpartOverrideSync(mediaId: String): CounterpartOverride? {
+        if (mediaId.isBlank()) return null
+        return _counterpartOverrides.value[mediaId]
+    }
+
+    suspend fun upsertCounterpartOverride(override: CounterpartOverride) = withContext(Dispatchers.IO) {
+        if (override.mediaId.isBlank()) return@withContext
+        synchronized(writeLock) {
+            if (override.isEmpty) {
+                writableDatabase.delete("counterpart_overrides", "media_id = ?", arrayOf(override.mediaId))
+            } else {
+                val values = ContentValues().apply {
+                    put("media_id", override.mediaId)
+                    put("audio_id", override.audioId?.takeIf { it.isNotBlank() })
+                    put("audio_thumbnail_url", override.audioThumbnailUrl?.takeIf { it.isNotBlank() })
+                    put("video_id", override.videoId?.takeIf { it.isNotBlank() })
+                    put("video_thumbnail_url", override.videoThumbnailUrl?.takeIf { it.isNotBlank() })
+                    put("album", CounterpartMatcher.sanitizeAlbumName(override.album))
+                    put("updated_at", override.updatedAt)
+                }
+                writableDatabase.insertWithOnConflict(
+                    "counterpart_overrides",
+                    null,
+                    values,
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            _counterpartOverrides.value = queryCounterpartOverridesSync()
+        }
+    }
+
+    suspend fun clearCounterpartOverride(
+        mediaId: String,
+        targetMode: PlaybackMode? = null
+    ) = withContext(Dispatchers.IO) {
+        if (mediaId.isBlank()) return@withContext
+        synchronized(writeLock) {
+            val existing = _counterpartOverrides.value[mediaId]
+            val remaining = CounterpartOverridePolicy.clearOverrideSide(existing, targetMode)
+            if (remaining == null) {
+                writableDatabase.delete("counterpart_overrides", "media_id = ?", arrayOf(mediaId))
+            } else {
+                val values = ContentValues().apply {
+                    put("media_id", remaining.mediaId)
+                    put("audio_id", remaining.audioId?.takeIf { it.isNotBlank() })
+                    put("audio_thumbnail_url", remaining.audioThumbnailUrl?.takeIf { it.isNotBlank() })
+                    put("video_id", remaining.videoId?.takeIf { it.isNotBlank() })
+                    put("video_thumbnail_url", remaining.videoThumbnailUrl?.takeIf { it.isNotBlank() })
+                    put("album", CounterpartMatcher.sanitizeAlbumName(remaining.album))
+                    put("updated_at", remaining.updatedAt)
+                }
+                writableDatabase.insertWithOnConflict(
+                    "counterpart_overrides",
+                    null,
+                    values,
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+            }
+            _counterpartOverrides.value = queryCounterpartOverridesSync()
+        }
+    }
+
+    private fun queryCounterpartOverridesSync(): Map<String, CounterpartOverride> {
+        val out = LinkedHashMap<String, CounterpartOverride>()
+        readableDatabase.rawQuery(
+            "SELECT media_id, audio_id, audio_thumbnail_url, video_id, video_thumbnail_url, album, updated_at FROM counterpart_overrides",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val mediaId = c.getString(0)
+                if (!mediaId.isNullOrBlank()) {
+                    out[mediaId] = CounterpartOverride(
+                        mediaId = mediaId,
+                        audioId = c.getString(1)?.takeIf { it.isNotBlank() },
+                        audioThumbnailUrl = c.getString(2)?.takeIf { it.isNotBlank() },
+                        videoId = c.getString(3)?.takeIf { it.isNotBlank() },
+                        videoThumbnailUrl = c.getString(4)?.takeIf { it.isNotBlank() },
+                        album = CounterpartMatcher.sanitizeAlbumName(c.getString(5)),
+                        updatedAt = c.getLong(6)
+                    )
+                }
+            }
+        }
+        return out
+    }
+
     companion object {
         private const val DB_NAME = "vmtube.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
     }
 }

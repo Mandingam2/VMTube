@@ -2090,7 +2090,21 @@ fun VMTubeApp(
                             onSelectSubtitle = { vm.playerController.selectSubtitleTrack(it) },
                             onEnterPip = onEnterPip,
                             onCopyLink = { handleCopyLink(it) },
-                            onShareExternal = { target, url -> handleShareUrl(target.title, url) }
+                            onShareExternal = { target, url -> handleShareUrl(target.title, url) },
+                            onLoadCounterpartCandidates = { mode, query ->
+                                vm.playerController.loadCounterpartCandidates(mode, query)
+                            },
+                            onSelectManualCounterpart = { mode, candidate ->
+                                vm.playerController.selectManualCounterpart(mode, candidate)
+                                showFeedback(
+                                    if (mode == PlaybackMode.VIDEO) strings.counterpartVideoUpdatedToast
+                                    else strings.counterpartAudioUpdatedToast
+                                )
+                            },
+                            onResetManualCounterpart = { mode ->
+                                vm.playerController.resetManualCounterpart(mode)
+                                showFeedback(strings.counterpartResetToast)
+                            }
                         )
                     }
                 }

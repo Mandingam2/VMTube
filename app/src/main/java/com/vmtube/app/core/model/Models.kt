@@ -608,3 +608,17 @@ data class DiscordRpcUiState(
     val activeSummary: String? = null,
     val lastError: String? = null
 )
+
+data class CounterpartOverride(
+    val mediaId: String,
+    val audioId: String? = null,
+    val audioThumbnailUrl: String? = null,
+    val videoId: String? = null,
+    val videoThumbnailUrl: String? = null,
+    val album: String? = null,
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    val hasAudioOverride: Boolean get() = !audioId.isNullOrBlank()
+    val hasVideoOverride: Boolean get() = !videoId.isNullOrBlank()
+    val isEmpty: Boolean get() = !hasAudioOverride && !hasVideoOverride
+}

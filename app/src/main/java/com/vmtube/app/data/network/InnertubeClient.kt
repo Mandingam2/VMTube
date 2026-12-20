@@ -10,18 +10,21 @@ import com.vmtube.app.core.model.LikeRating
 import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.model.MediaKind
 import com.vmtube.app.core.model.MusicSearchFilter
+import com.vmtube.app.core.model.PlaybackMode
 import com.vmtube.app.core.model.PlaylistDetails
 import com.vmtube.app.core.model.ResolvedMediaInfo
 import com.vmtube.app.core.model.SubtitleCue
 import com.vmtube.app.core.model.SubtitleTrackOption
 import com.vmtube.app.core.model.VideoStreamOption
 import com.vmtube.app.core.util.CounterpartMatcher
+import com.vmtube.app.core.util.ParsedInput
 import com.vmtube.app.core.util.SubtitleParser
 import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.core.util.YouTubeCookieSanitizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -1141,6 +1144,99 @@ class InnertubeClient(
             counterpartCache.putIfAbsent(result.videoId, result)
         }
         result
+    }
+
+    fun clearCounterpartCache(mediaId: String) {
+        if (mediaId.isBlank()) return
+        counterpartCache.remove(mediaId)
+        val keysToDrop = counterpartCache.entries
+            .filter { it.value.audioId == mediaId || it.value.videoId == mediaId }
+            .map { it.key }
+        keysToDrop.forEach { counterpartCache.remove(it) }
+    }
+
+    suspend fun searchCounterpartCandidates(
+        query: String,
+        targetMode: PlaybackMode,
+        language: String,
+        cookieHeader: String?,
+        limit: Int = 18
+    ): List<MediaItem> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext emptyList()
+
+        val fallbackContentMode = if (targetMode == PlaybackMode.AUDIO) {
+            ContentMode.YOUTUBE_MUSIC
+        } else {
+            ContentMode.YOUTUBE
+        }
+        val parsed = UrlParser.parse(trimmed, fallbackContentMode)
+        if (parsed is ParsedInput.Video) {
+            val fast = runCatching {
+                fetchPlayerStreamsFast(parsed.videoId, language, parsed.contentMode)
+            }.getOrNull()
+            val candidate = MediaItem(
+                id = parsed.videoId,
+                title = fast?.title?.takeIf { it.isNotBlank() } ?: parsed.videoId,
+                author = fast?.author.orEmpty(),
+                album = CounterpartMatcher.sanitizeAlbumName(fast?.album),
+                durationSeconds = fast?.durationSeconds,
+                durationText = fast?.durationText.orEmpty(),
+                thumbnailUrl = CounterpartMatcher.normalizeHighResThumbnail(
+                    fast?.thumbnailUrl.orEmpty(),
+                    parsed.videoId
+                ),
+                contentMode = fallbackContentMode,
+                mediaKind = if (targetMode == PlaybackMode.AUDIO) MediaKind.SONG else MediaKind.VIDEO,
+                url = parsed.normalizedUrl
+            )
+            return@withContext listOf(candidate)
+        }
+
+        val rawCandidates: List<MediaItem> = if (targetMode == PlaybackMode.AUDIO) {
+            val songs = runCatching {
+                search(trimmed, ContentMode.YOUTUBE_MUSIC, language, cookieHeader, MusicSearchFilter.SONGS)
+            }.getOrDefault(emptyList())
+                .filter { !it.isPlaylist && it.id.isNotBlank() }
+            if (songs.size >= 6) {
+                songs
+            } else {
+                val allYtm = runCatching {
+                    search(trimmed, ContentMode.YOUTUBE_MUSIC, language, cookieHeader, MusicSearchFilter.ALL)
+                }.getOrDefault(emptyList())
+                    .filter { !it.isPlaylist && it.id.isNotBlank() && it.mediaKind != MediaKind.VIDEO }
+                songs + allYtm
+            }
+        } else {
+            coroutineScope {
+                val ytmDeferred = async {
+                    runCatching {
+                        search(trimmed, ContentMode.YOUTUBE_MUSIC, language, cookieHeader, MusicSearchFilter.VIDEOS)
+                    }.getOrDefault(emptyList())
+                        .filter { !it.isPlaylist && it.id.isNotBlank() }
+                }
+                val ytDeferred = async {
+                    runCatching {
+                        search(trimmed, ContentMode.YOUTUBE, language, cookieHeader)
+                    }.getOrDefault(emptyList())
+                        .filter { !it.isPlaylist && it.id.isNotBlank() }
+                }
+                val ytmVideos = ytmDeferred.await()
+                val ytVideos = ytDeferred.await()
+                ytmVideos.take(5) + ytVideos + ytmVideos.drop(5)
+            }
+        }
+
+        rawCandidates
+            .distinctBy { it.id }
+            .map { cand ->
+                cand.copy(
+                    album = CounterpartMatcher.sanitizeAlbumName(cand.album),
+                    thumbnailUrl = CounterpartMatcher.normalizeHighResThumbnail(cand.thumbnailUrl, cand.id),
+                    mediaKind = if (targetMode == PlaybackMode.VIDEO) MediaKind.VIDEO else cand.mediaKind
+                )
+            }
+            .take(limit)
     }
 
     private fun inferItemKind(item: MediaItem): MediaKind {

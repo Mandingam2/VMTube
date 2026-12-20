@@ -423,6 +423,22 @@ interface AppStrings {
     val defaultLinksDesc: String
     val defaultLinksBtn: String
 
+    val playerChangeVideoBtn: String
+    val playerChangeAudioBtn: String
+    val counterpartPickerTitle: String
+    val counterpartAudioTab: String
+    val counterpartVideoTab: String
+    val counterpartSearchHint: String
+    val counterpartSearchingMsg: String
+    val counterpartNoResults: String
+    val counterpartStatusManual: String
+    val counterpartStatusAuto: String
+    val counterpartResetAutoBtn: String
+    val counterpartCurrentBadge: String
+    val counterpartVideoUpdatedToast: String
+    val counterpartAudioUpdatedToast: String
+    val counterpartResetToast: String
+
     fun sponsorCategoryLabel(category: SponsorBlockCategory): String
 }
 
@@ -873,6 +889,22 @@ object FrStrings : AppStrings {
     override val defaultLinksTitle = "Ouvrir les liens YouTube / YT Music"
     override val defaultLinksDesc = "Autorisez VMTube à ouvrir les liens YouTube, YouTube Music et youtu.be depuis d'autres applications."
     override val defaultLinksBtn = "Configurer « Ouvrir par défaut »"
+
+    override val playerChangeVideoBtn = "Changer la vidéo"
+    override val playerChangeAudioBtn = "Changer l'audio"
+    override val counterpartPickerTitle = "Version Audio / Vidéo associée"
+    override val counterpartAudioTab = "Audio associé"
+    override val counterpartVideoTab = "Vidéo associée"
+    override val counterpartSearchHint = "Rechercher un titre, un clip ou coller un lien..."
+    override val counterpartSearchingMsg = "Recherche de correspondances…"
+    override val counterpartNoResults = "Aucun résultat trouvé. Essayez une autre recherche ou collez un lien YouTube."
+    override val counterpartStatusManual = "Association manuelle active"
+    override val counterpartStatusAuto = "Association automatique"
+    override val counterpartResetAutoBtn = "Réinitialiser (Auto)"
+    override val counterpartCurrentBadge = "Actuel"
+    override val counterpartVideoUpdatedToast = "Vidéo associée mise à jour"
+    override val counterpartAudioUpdatedToast = "Audio associé mis à jour"
+    override val counterpartResetToast = "Association réinitialisée en mode automatique"
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
@@ -1331,6 +1363,22 @@ object EnStrings : AppStrings {
     override val defaultLinksTitle = "Open YouTube / YT Music links"
     override val defaultLinksDesc = "Allow VMTube to open YouTube, YouTube Music, and youtu.be links from other apps."
     override val defaultLinksBtn = "Configure \"Open by default\""
+
+    override val playerChangeVideoBtn = "Change video"
+    override val playerChangeAudioBtn = "Change audio"
+    override val counterpartPickerTitle = "Linked Audio / Video version"
+    override val counterpartAudioTab = "Linked audio"
+    override val counterpartVideoTab = "Linked video"
+    override val counterpartSearchHint = "Search a track, clip or paste a link..."
+    override val counterpartSearchingMsg = "Searching matches…"
+    override val counterpartNoResults = "No results found. Try another query or paste a YouTube link."
+    override val counterpartStatusManual = "Manual link active"
+    override val counterpartStatusAuto = "Automatic matching"
+    override val counterpartResetAutoBtn = "Reset (Auto)"
+    override val counterpartCurrentBadge = "Current"
+    override val counterpartVideoUpdatedToast = "Linked video updated"
+    override val counterpartAudioUpdatedToast = "Linked audio updated"
+    override val counterpartResetToast = "Link reset to automatic"
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"

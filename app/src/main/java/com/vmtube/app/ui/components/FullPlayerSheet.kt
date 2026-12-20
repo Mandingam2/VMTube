@@ -71,6 +71,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbDownOffAlt
 import androidx.compose.material.icons.rounded.ThumbUp
@@ -186,7 +187,10 @@ fun FullPlayerSheet(
     onSelectSubtitle: (String?) -> Unit,
     onEnterPip: () -> Unit,
     onCopyLink: (String) -> Unit = {},
-    onShareExternal: (MediaItem, String) -> Unit = { _, _ -> }
+    onShareExternal: (MediaItem, String) -> Unit = { _, _ -> },
+    onLoadCounterpartCandidates: (PlaybackMode, String?) -> Unit = { _, _ -> },
+    onSelectManualCounterpart: (PlaybackMode, MediaItem) -> Unit = { _, _ -> },
+    onResetManualCounterpart: (PlaybackMode) -> Unit = {}
 ) {
     val item = state.currentItem ?: return
     val strings = LocalAppStrings.current
@@ -306,12 +310,14 @@ fun FullPlayerSheet(
     var showLyrics by remember { mutableStateOf(false) }
     var showSubtitlesSheet by remember { mutableStateOf(false) }
     var showShareSheet by remember { mutableStateOf(false) }
+    var showCounterpartSheet by remember { mutableStateOf(false) }
 
     val anyOverlaySheetOpen = showQualitySheet ||
         showAudioTrackSheet ||
         showSpeedSheet ||
         showSubtitlesSheet ||
         showShareSheet ||
+        showCounterpartSheet ||
         showSuggestionsSheet ||
         showQueueSheet ||
         showFullscreenSuggestionsPanel ||
@@ -1153,6 +1159,34 @@ fun FullPlayerSheet(
                                 }
                             )
                         }
+                        if (!item.isPlaylist) {
+                            item {
+                                val isVideoMode = state.playbackMode == PlaybackMode.VIDEO
+                                val hasManualActive = if (isVideoMode) {
+                                    state.hasManualVideoCounterpart
+                                } else {
+                                    state.hasManualAudioCounterpart
+                                }
+                                AssistChip(
+                                    onClick = { showCounterpartSheet = true },
+                                    label = {
+                                        Text(if (isVideoMode) strings.playerChangeVideoBtn else strings.playerChangeAudioBtn)
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Rounded.SwapHoriz,
+                                            null,
+                                            Modifier.size(16.dp),
+                                            tint = if (hasManualActive) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
+                                )
+                            }
+                        }
                         if (state.playbackMode == PlaybackMode.VIDEO) {
                             item {
                                 val subLabel = state.selectedSubtitleLang?.uppercase() ?: strings.playerSubtitlesBtn
@@ -1570,6 +1604,21 @@ fun FullPlayerSheet(
                 }
             }
         }
+    }
+
+    if (showCounterpartSheet) {
+        CounterpartPickerSheet(
+            item = item,
+            initialTargetMode = state.playbackMode,
+            candidates = state.counterpartCandidates,
+            isLoading = state.isLoadingCounterpartCandidates,
+            hasManualAudio = state.hasManualAudioCounterpart,
+            hasManualVideo = state.hasManualVideoCounterpart,
+            onLoadCandidates = onLoadCounterpartCandidates,
+            onSelectCandidate = onSelectManualCounterpart,
+            onResetAuto = onResetManualCounterpart,
+            onDismiss = { showCounterpartSheet = false }
+        )
     }
 }
 

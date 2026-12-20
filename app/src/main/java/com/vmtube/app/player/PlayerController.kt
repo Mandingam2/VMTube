@@ -54,6 +54,7 @@ import com.vmtube.app.core.model.VideoQualityOption
 import com.vmtube.app.core.model.VideoStreamOption
 import com.vmtube.app.core.storage.StorageManager
 import com.vmtube.app.core.util.CounterpartMatcher
+import com.vmtube.app.core.util.CounterpartOverridePolicy
 import com.vmtube.app.core.util.PlaybackTransitionEngine
 import com.vmtube.app.core.util.PrivacyPolicy
 import com.vmtube.app.core.util.QueueEditor
@@ -128,6 +129,11 @@ data class PlayerUiState(
     val lastSkippedSponsor: SkippedSponsorNotice? = null,
     val displayThumbnailUrl: String = "",
     val isResolvingCounterpart: Boolean = false,
+    val counterpartCandidates: List<MediaItem> = emptyList(),
+    val isLoadingCounterpartCandidates: Boolean = false,
+    val counterpartSearchTargetMode: PlaybackMode = PlaybackMode.VIDEO,
+    val hasManualVideoCounterpart: Boolean = false,
+    val hasManualAudioCounterpart: Boolean = false,
     val lyrics: SyncedLyrics? = null,
     val isLoadingLyrics: Boolean = false,
     val lyricsCandidates: List<LyricsCandidate> = emptyList(),
@@ -299,6 +305,7 @@ class PlayerController(
     private var crossfadeJob: Job? = null
     private var sponsorJob: Job? = null
     private var counterpartJob: Job? = null
+    private var counterpartCandidatesJob: Job? = null
     private var lyricsJob: Job? = null
     private var lyricsCandidatesJob: Job? = null
     private var likeStatusJob: Job? = null
@@ -765,6 +772,7 @@ class PlayerController(
         loadJob?.cancel()
         sponsorJob?.cancel()
         counterpartJob?.cancel()
+        counterpartCandidatesJob?.cancel()
         lyricsJob?.cancel()
         lyricsCandidatesJob?.cancel()
         likeStatusJob?.cancel()
@@ -778,7 +786,7 @@ class PlayerController(
         streamRetryCount = 0
         activeLoadedStreamId = null
 
-        val normalizedItem = item.copy(
+        val normalizedBaseItem = item.copy(
             album = CounterpartMatcher.sanitizeAlbumName(item.album),
             thumbnailUrl = CounterpartMatcher.normalizeHighResThumbnail(item.thumbnailUrl, item.id),
             counterpartAudioThumbnailUrl = item.counterpartAudioThumbnailUrl?.let {
@@ -788,14 +796,23 @@ class PlayerController(
                 CounterpartMatcher.normalizeHighResThumbnail(it, item.counterpartVideoId ?: item.id)
             }
         )
+        val manualOverride = database.getCounterpartOverrideSync(normalizedBaseItem.id)
+        val normalizedItem = CounterpartOverridePolicy.applyOverride(normalizedBaseItem, manualOverride)
         val normalizedQueue = (if (queue.isEmpty()) listOf(normalizedItem) else queue).map { q ->
             if (q.id == normalizedItem.id) normalizedItem
             else q.copy(thumbnailUrl = CounterpartMatcher.normalizeHighResThumbnail(q.thumbnailUrl, q.id))
         }
 
-        val downloaded = database.getDownloadedMediaSync(normalizedItem.id)
-        val hasLocalVideo = downloaded?.hasVideo == true && storageManager.exists(downloaded.videoUri)
-        val hasLocalAudio = downloaded?.hasAudio == true && storageManager.exists(downloaded.audioUri)
+        val localVideoMediaId = manualOverride?.videoId?.takeIf { it.isNotBlank() } ?: normalizedItem.id
+        val localAudioMediaId = manualOverride?.audioId?.takeIf { it.isNotBlank() } ?: normalizedItem.id
+        val downloadedVideo = database.getDownloadedMediaSync(localVideoMediaId)
+        val downloadedAudio = if (localAudioMediaId == localVideoMediaId) {
+            downloadedVideo
+        } else {
+            database.getDownloadedMediaSync(localAudioMediaId)
+        }
+        val hasLocalVideo = downloadedVideo?.hasVideo == true && storageManager.exists(downloadedVideo.videoUri)
+        val hasLocalAudio = downloadedAudio?.hasAudio == true && storageManager.exists(downloadedAudio.audioUri)
 
         val resolvedInitialMode = preferredMode ?: when {
             normalizedItem.mediaKind == MediaKind.SONG && !hasLocalVideo -> PlaybackMode.AUDIO
@@ -860,6 +877,11 @@ class PlayerController(
                 lastSkippedSponsor = null,
                 displayThumbnailUrl = initialThumb,
                 isResolvingCounterpart = !normalizedItem.isPlaylist,
+                counterpartCandidates = emptyList(),
+                isLoadingCounterpartCandidates = false,
+                counterpartSearchTargetMode = resolvedInitialMode,
+                hasManualVideoCounterpart = manualOverride?.hasVideoOverride == true,
+                hasManualAudioCounterpart = manualOverride?.hasAudioOverride == true,
                 suggestions = emptyList(),
                 isLoadingSuggestions = !normalizedItem.isPlaylist,
                 isLoadingAutoplay = false,
@@ -909,21 +931,14 @@ class PlayerController(
                 val match = runCatching {
                     innertubeClient.resolveCounterparts(normalizedItem, settings.language, effectiveCookie)
                 }.getOrNull()
+                val liveOverride = database.getCounterpartOverrideSync(normalizedItem.id)
 
                 _uiState.update { cur ->
                     val active = cur.currentItem
                     if (active == null || active.id != normalizedItem.id) {
                         cur
-                    } else if (match == null) {
-                        cur.copy(isResolvingCounterpart = false)
                     } else {
-                        val enriched = active.copy(
-                            album = CounterpartMatcher.sanitizeAlbumName(active.album) ?: CounterpartMatcher.sanitizeAlbumName(match.album),
-                            counterpartAudioId = active.counterpartAudioId ?: match.audioId,
-                            counterpartAudioThumbnailUrl = active.counterpartAudioThumbnailUrl ?: match.audioThumbnailUrl,
-                            counterpartVideoId = active.counterpartVideoId ?: match.videoId,
-                            counterpartVideoThumbnailUrl = active.counterpartVideoThumbnailUrl ?: match.videoThumbnailUrl
-                        )
+                        val enriched = CounterpartOverridePolicy.mergeAutomaticMatch(active, match, liveOverride)
                         val updatedQueue = if (cur.queueIndex in cur.queue.indices && cur.queue[cur.queueIndex].id == enriched.id) {
                             cur.queue.toMutableList().apply { this[cur.queueIndex] = enriched }
                         } else {
@@ -933,6 +948,8 @@ class PlayerController(
                             currentItem = enriched,
                             queue = updatedQueue,
                             displayThumbnailUrl = computeDisplayThumbnail(enriched, cur.playbackMode),
+                            hasManualVideoCounterpart = liveOverride?.hasVideoOverride == true,
+                            hasManualAudioCounterpart = liveOverride?.hasAudioOverride == true,
                             isResolvingCounterpart = false
                         )
                     }
@@ -941,11 +958,13 @@ class PlayerController(
                 val updatedCur = updatedState.currentItem
                 if (token == playGeneration.get() && updatedCur != null && updatedCur.id == normalizedItem.id) {
                     publishMediaMetadata(updatedCur, updatedState.displayThumbnailUrl, token)
-                    maybeUpgradePlayingAudioStream(
-                        activeItemId = normalizedItem.id,
-                        discoveredAudioId = match?.audioId,
-                        expectedToken = token
-                    )
+                    if (CounterpartOverridePolicy.shouldAllowAutoAudioUpgrade(liveOverride)) {
+                        maybeUpgradePlayingAudioStream(
+                            activeItemId = normalizedItem.id,
+                            discoveredAudioId = match?.audioId,
+                            expectedToken = token
+                        )
+                    }
                 }
             }
         }
@@ -956,8 +975,8 @@ class PlayerController(
                 startSponsorBlockFetch(normalizedItem.id)
 
                 val localUri = when (resolvedInitialMode) {
-                    PlaybackMode.VIDEO -> downloaded?.videoUri?.takeIf { hasLocalVideo }
-                    PlaybackMode.AUDIO -> downloaded?.audioUri?.takeIf { hasLocalAudio }
+                    PlaybackMode.VIDEO -> downloadedVideo?.videoUri?.takeIf { hasLocalVideo }
+                    PlaybackMode.AUDIO -> downloadedAudio?.audioUri?.takeIf { hasLocalAudio }
                 }
 
                 if (!localUri.isNullOrBlank()) {
@@ -1009,8 +1028,11 @@ class PlayerController(
 
     fun switchPlaybackMode(targetMode: PlaybackMode) {
         val state = _uiState.value
-        val item = state.currentItem ?: return
+        val rawItem = state.currentItem ?: return
         if (state.playbackMode == targetMode && !state.isLoadingStream) return
+
+        val liveOverride = database.getCounterpartOverrideSync(rawItem.id)
+        val item = CounterpartOverridePolicy.applyOverride(rawItem, liveOverride)
 
         val resumePos = exoPlayer.currentPosition.coerceAtLeast(0L)
         if (state.playbackMode == PlaybackMode.VIDEO) {
@@ -1018,13 +1040,20 @@ class PlayerController(
         }
         val shouldPlay = exoPlayer.playWhenReady || state.isPlaying
 
-        val downloaded = database.getDownloadedMediaSync(item.id)
-        val hasLocalVideo = downloaded?.hasVideo == true && storageManager.exists(downloaded.videoUri)
-        val hasLocalAudio = downloaded?.hasAudio == true && storageManager.exists(downloaded.audioUri)
+        val localVideoMediaId = liveOverride?.videoId?.takeIf { it.isNotBlank() } ?: item.id
+        val localAudioMediaId = liveOverride?.audioId?.takeIf { it.isNotBlank() } ?: item.id
+        val downloadedVideo = database.getDownloadedMediaSync(localVideoMediaId)
+        val downloadedAudio = if (localAudioMediaId == localVideoMediaId) {
+            downloadedVideo
+        } else {
+            database.getDownloadedMediaSync(localAudioMediaId)
+        }
+        val hasLocalVideo = downloadedVideo?.hasVideo == true && storageManager.exists(downloadedVideo.videoUri)
+        val hasLocalAudio = downloadedAudio?.hasAudio == true && storageManager.exists(downloadedAudio.audioUri)
 
         val localUri = when (targetMode) {
-            PlaybackMode.VIDEO -> downloaded?.videoUri?.takeIf { hasLocalVideo }
-            PlaybackMode.AUDIO -> downloaded?.audioUri?.takeIf { hasLocalAudio }
+            PlaybackMode.VIDEO -> downloadedVideo?.videoUri?.takeIf { hasLocalVideo }
+            PlaybackMode.AUDIO -> downloadedAudio?.audioUri?.takeIf { hasLocalAudio }
         }
 
         loadJob?.cancel()
@@ -1037,9 +1066,12 @@ class PlayerController(
         val previewThumb = computeDisplayThumbnail(item, targetMode)
         _uiState.update {
             it.copy(
+                currentItem = item,
                 playbackMode = targetMode,
                 hasLocalVideo = hasLocalVideo,
                 hasLocalAudio = hasLocalAudio,
+                hasManualVideoCounterpart = liveOverride?.hasVideoOverride == true,
+                hasManualAudioCounterpart = liveOverride?.hasAudioOverride == true,
                 displayThumbnailUrl = previewThumb,
                 errorMessage = null
             )
@@ -1075,7 +1107,11 @@ class PlayerController(
                 if (counterpartJob?.isActive == true) {
                     counterpartJob?.join()
                 }
-                var workingItem = _uiState.value.currentItem?.takeIf { it.id == item.id } ?: item
+                val latestOverride = database.getCounterpartOverrideSync(item.id)
+                var workingItem = CounterpartOverridePolicy.applyOverride(
+                    _uiState.value.currentItem?.takeIf { it.id == item.id } ?: item,
+                    latestOverride
+                )
                 val missingRequestedSide = (targetMode == PlaybackMode.VIDEO && workingItem.counterpartVideoId == null) ||
                     (targetMode == PlaybackMode.AUDIO && workingItem.counterpartAudioId == null)
                 if (missingRequestedSide && !workingItem.isPlaylist) {
@@ -1088,13 +1124,7 @@ class PlayerController(
                         innertubeClient.resolveCounterparts(workingItem, settings.language, effectiveCookie)
                     }.getOrNull()
                     if (match != null) {
-                        workingItem = workingItem.copy(
-                            album = CounterpartMatcher.sanitizeAlbumName(workingItem.album) ?: CounterpartMatcher.sanitizeAlbumName(match.album),
-                            counterpartAudioId = workingItem.counterpartAudioId ?: match.audioId,
-                            counterpartAudioThumbnailUrl = workingItem.counterpartAudioThumbnailUrl ?: match.audioThumbnailUrl,
-                            counterpartVideoId = workingItem.counterpartVideoId ?: match.videoId,
-                            counterpartVideoThumbnailUrl = workingItem.counterpartVideoThumbnailUrl ?: match.videoThumbnailUrl
-                        )
+                        workingItem = CounterpartOverridePolicy.mergeAutomaticMatch(workingItem, match, latestOverride)
                     }
                 }
 
@@ -1104,9 +1134,17 @@ class PlayerController(
                     if (switchToken != playGeneration.get() || cur.currentItem?.id != item.id) {
                         cur
                     } else {
+                        val updatedQueue = if (cur.queueIndex in cur.queue.indices && cur.queue[cur.queueIndex].id == workingItem.id) {
+                            cur.queue.toMutableList().apply { this[cur.queueIndex] = workingItem }
+                        } else {
+                            cur.queue
+                        }
                         cur.copy(
                             currentItem = workingItem,
+                            queue = updatedQueue,
                             displayThumbnailUrl = resolvedThumb,
+                            hasManualVideoCounterpart = latestOverride?.hasVideoOverride == true,
+                            hasManualAudioCounterpart = latestOverride?.hasAudioOverride == true,
                             isResolvingCounterpart = false
                         )
                     }
@@ -1419,6 +1457,349 @@ class PlayerController(
                 if (cur.currentItem?.id == item.id) {
                     cur.copy(lyrics = chosen, isLoadingLyrics = false)
                 } else cur
+            }
+        }
+    }
+
+    fun loadCounterpartCandidates(targetMode: PlaybackMode, customQuery: String? = null) {
+        val item = _uiState.value.currentItem ?: return
+        counterpartCandidatesJob?.cancel()
+        _uiState.update { cur ->
+            if (cur.currentItem?.id == item.id) {
+                cur.copy(
+                    counterpartSearchTargetMode = targetMode,
+                    isLoadingCounterpartCandidates = true,
+                    counterpartCandidates = emptyList()
+                )
+            } else {
+                cur
+            }
+        }
+        counterpartCandidatesJob = scope.launch {
+            val settings = settingsRepository.current()
+            val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(
+                settings.googleCookieHeader,
+                settings.privateBrowsingEnabled
+            )
+            val query = customQuery?.trim()?.takeIf { it.isNotEmpty() }
+                ?: CounterpartOverridePolicy.buildManualSearchQuery(item, targetMode)
+            val candidates = runCatching {
+                innertubeClient.searchCounterpartCandidates(
+                    query = query,
+                    targetMode = targetMode,
+                    language = settings.language,
+                    cookieHeader = effectiveCookie
+                )
+            }.getOrDefault(emptyList())
+            _uiState.update { cur ->
+                if (cur.currentItem?.id == item.id && cur.counterpartSearchTargetMode == targetMode) {
+                    cur.copy(
+                        counterpartCandidates = candidates,
+                        isLoadingCounterpartCandidates = false
+                    )
+                } else {
+                    cur
+                }
+            }
+        }
+    }
+
+    fun selectManualCounterpart(targetMode: PlaybackMode, candidate: MediaItem) {
+        if (candidate.id.isBlank() || candidate.isPlaylist) return
+        val state = _uiState.value
+        val item = state.currentItem ?: return
+        val token = playGeneration.get()
+        val resumePos = activeDeck.currentPosition.coerceAtLeast(0L)
+        if (state.playbackMode == PlaybackMode.VIDEO) {
+            saveCurrentVideoWatchProgress(positionOverrideMs = resumePos)
+        }
+        val shouldPlay = activeDeck.playWhenReady || state.isPlaying
+
+        loadJob?.cancel()
+        counterpartJob?.cancel()
+        finishOutgoingFadeImmediately()
+        clearPreload(stopStandbyDeck = true)
+        failedPreloadKey = null
+        pendingShuffleNextIndex = null
+        streamRetryCount = 0
+
+        loadJob = scope.launch {
+            try {
+                val existingOverride = withContext(Dispatchers.IO) {
+                    database.getCounterpartOverrideSync(item.id)
+                }
+                val updatedOverride = CounterpartOverridePolicy.buildUpdatedOverride(
+                    existing = existingOverride,
+                    mediaId = item.id,
+                    targetMode = targetMode,
+                    candidate = candidate
+                )
+                withContext(Dispatchers.IO) {
+                    database.upsertCounterpartOverride(updatedOverride)
+                    val existingOnCandidate = database.getCounterpartOverrideSync(candidate.id)
+                    CounterpartOverridePolicy.buildReciprocalOverrideIfEligible(
+                        sourceItem = item,
+                        targetMode = targetMode,
+                        candidate = candidate,
+                        existingOnCandidate = existingOnCandidate
+                    )?.let { reciprocal ->
+                        database.upsertCounterpartOverride(reciprocal)
+                    }
+                }
+                if (token != playGeneration.get()) return@launch
+
+                val updatedItem = CounterpartOverridePolicy.applyOverride(item, updatedOverride)
+                if (targetMode == PlaybackMode.AUDIO) {
+                    cachedAudioInfo = null
+                } else {
+                    cachedVideoInfo = null
+                }
+
+                val localVideoId = updatedOverride.videoId?.takeIf { it.isNotBlank() } ?: updatedItem.id
+                val localAudioId = updatedOverride.audioId?.takeIf { it.isNotBlank() } ?: updatedItem.id
+                val downloadedVideo = withContext(Dispatchers.IO) { database.getDownloadedMediaSync(localVideoId) }
+                val downloadedAudio = if (localAudioId == localVideoId) {
+                    downloadedVideo
+                } else {
+                    withContext(Dispatchers.IO) { database.getDownloadedMediaSync(localAudioId) }
+                }
+                val hasLocalVideo = downloadedVideo?.hasVideo == true && withContext(Dispatchers.IO) {
+                    storageManager.exists(downloadedVideo.videoUri)
+                }
+                val hasLocalAudio = downloadedAudio?.hasAudio == true && withContext(Dispatchers.IO) {
+                    storageManager.exists(downloadedAudio.audioUri)
+                }
+                val localUri = when (targetMode) {
+                    PlaybackMode.VIDEO -> downloadedVideo?.videoUri?.takeIf { hasLocalVideo }
+                    PlaybackMode.AUDIO -> downloadedAudio?.audioUri?.takeIf { hasLocalAudio }
+                }
+
+                val nextThumb = computeDisplayThumbnail(updatedItem, targetMode)
+                _uiState.update { cur ->
+                    if (token != playGeneration.get() || cur.currentItem?.id != item.id) {
+                        cur
+                    } else {
+                        val updatedQueue = if (cur.queueIndex in cur.queue.indices && cur.queue[cur.queueIndex].id == updatedItem.id) {
+                            cur.queue.toMutableList().apply { this[cur.queueIndex] = updatedItem }
+                        } else {
+                            cur.queue
+                        }
+                        cur.copy(
+                            currentItem = updatedItem,
+                            queue = updatedQueue,
+                            playbackMode = targetMode,
+                            hasLocalVideo = hasLocalVideo,
+                            hasLocalAudio = hasLocalAudio,
+                            hasManualVideoCounterpart = updatedOverride.hasVideoOverride,
+                            hasManualAudioCounterpart = updatedOverride.hasAudioOverride,
+                            displayThumbnailUrl = nextThumb,
+                            isResolvingCounterpart = false,
+                            isOffline = !localUri.isNullOrBlank(),
+                            isLoadingStream = localUri.isNullOrBlank(),
+                            errorMessage = null
+                        )
+                    }
+                }
+                if (token != playGeneration.get()) return@launch
+
+                publishMediaMetadata(updatedItem, nextThumb, token)
+                if (!localUri.isNullOrBlank()) {
+                    prepareLocalUri(
+                        item = updatedItem,
+                        uri = Uri.parse(localUri),
+                        startPositionMs = resumePos,
+                        autoPlay = shouldPlay,
+                        displayThumb = nextThumb
+                    )
+                    _uiState.update { cur ->
+                        if (token != playGeneration.get() || cur.currentItem?.id != item.id) cur
+                        else cur.copy(isOffline = true, isLoadingStream = false)
+                    }
+                } else {
+                    loadOnlineAndPlay(
+                        item = updatedItem,
+                        mode = targetMode,
+                        startPositionMs = resumePos,
+                        autoPlay = shouldPlay,
+                        requestedHeight = state.selectedVideoHeight,
+                        requestedAudioLang = state.selectedAudioLanguage,
+                        expectedPlayToken = token
+                    )
+                }
+                persistCurrentSessionNow(positionOverrideMs = resumePos)
+                logger.info("PlayerController", "Manual $targetMode counterpart linked for ${item.id} -> ${candidate.id}")
+            } catch (_: CancellationException) {
+            } catch (t: Throwable) {
+                logger.error("PlayerController", "Manual counterpart selection failed for ${item.id}", t)
+                _uiState.update { cur ->
+                    if (token != playGeneration.get() || cur.currentItem?.id != item.id) cur
+                    else cur.copy(
+                        isLoadingStream = false,
+                        isResolvingCounterpart = false,
+                        errorMessage = t.message ?: "Failed to switch counterpart"
+                    )
+                }
+            }
+        }
+    }
+
+    fun resetManualCounterpart(targetMode: PlaybackMode) {
+        val state = _uiState.value
+        val item = state.currentItem ?: return
+        val token = playGeneration.get()
+        val resumePos = activeDeck.currentPosition.coerceAtLeast(0L)
+        if (state.playbackMode == PlaybackMode.VIDEO) {
+            saveCurrentVideoWatchProgress(positionOverrideMs = resumePos)
+        }
+        val shouldPlay = activeDeck.playWhenReady || state.isPlaying
+        val reloadActiveStream = state.playbackMode == targetMode
+
+        loadJob?.cancel()
+        counterpartJob?.cancel()
+        if (reloadActiveStream) {
+            finishOutgoingFadeImmediately()
+            clearPreload(stopStandbyDeck = true)
+            failedPreloadKey = null
+            pendingShuffleNextIndex = null
+            streamRetryCount = 0
+        }
+
+        _uiState.update { cur ->
+            if (cur.currentItem?.id != item.id) cur
+            else cur.copy(
+                isResolvingCounterpart = true,
+                isLoadingStream = reloadActiveStream || cur.isLoadingStream,
+                errorMessage = null
+            )
+        }
+
+        loadJob = scope.launch {
+            try {
+                val settings = settingsRepository.current()
+                val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(
+                    settings.googleCookieHeader,
+                    settings.privateBrowsingEnabled
+                )
+                withContext(Dispatchers.IO) {
+                    val oldOverride = database.getCounterpartOverrideSync(item.id)
+                    database.clearCounterpartOverride(item.id, targetMode)
+                    val oldPairedId = if (targetMode == PlaybackMode.AUDIO) oldOverride?.audioId else oldOverride?.videoId
+                    if (!oldPairedId.isNullOrBlank()) {
+                        val reciprocalExisting = database.getCounterpartOverrideSync(oldPairedId)
+                        val oppositeSide = if (targetMode == PlaybackMode.AUDIO) PlaybackMode.VIDEO else PlaybackMode.AUDIO
+                        val reciprocalMatchesSource = if (oppositeSide == PlaybackMode.VIDEO) {
+                            reciprocalExisting?.videoId == item.id
+                        } else {
+                            reciprocalExisting?.audioId == item.id
+                        }
+                        if (reciprocalMatchesSource) {
+                            database.clearCounterpartOverride(oldPairedId, oppositeSide)
+                        }
+                    }
+                    innertubeClient.clearCounterpartCache(item.id)
+                    if (!oldPairedId.isNullOrBlank()) {
+                        innertubeClient.clearCounterpartCache(oldPairedId)
+                    }
+                }
+                if (token != playGeneration.get()) return@launch
+
+                if (targetMode == PlaybackMode.AUDIO) {
+                    cachedAudioInfo = null
+                } else {
+                    cachedVideoInfo = null
+                }
+
+                val clearedItem = CounterpartOverridePolicy.clearItemSideForReset(item, targetMode)
+                val match = runCatching {
+                    innertubeClient.resolveCounterparts(clearedItem, settings.language, effectiveCookie)
+                }.getOrNull()
+                val remainingOverride = withContext(Dispatchers.IO) {
+                    database.getCounterpartOverrideSync(item.id)
+                }
+                val resolvedItem = CounterpartOverridePolicy.mergeAutomaticMatch(clearedItem, match, remainingOverride)
+                if (token != playGeneration.get()) return@launch
+
+                val localVideoId = remainingOverride?.videoId?.takeIf { it.isNotBlank() } ?: resolvedItem.id
+                val localAudioId = remainingOverride?.audioId?.takeIf { it.isNotBlank() } ?: resolvedItem.id
+                val downloadedVideo = withContext(Dispatchers.IO) { database.getDownloadedMediaSync(localVideoId) }
+                val downloadedAudio = if (localAudioId == localVideoId) {
+                    downloadedVideo
+                } else {
+                    withContext(Dispatchers.IO) { database.getDownloadedMediaSync(localAudioId) }
+                }
+                val hasLocalVideo = downloadedVideo?.hasVideo == true && withContext(Dispatchers.IO) {
+                    storageManager.exists(downloadedVideo.videoUri)
+                }
+                val hasLocalAudio = downloadedAudio?.hasAudio == true && withContext(Dispatchers.IO) {
+                    storageManager.exists(downloadedAudio.audioUri)
+                }
+                val activeThumb = computeDisplayThumbnail(resolvedItem, state.playbackMode)
+
+                _uiState.update { cur ->
+                    if (token != playGeneration.get() || cur.currentItem?.id != item.id) {
+                        cur
+                    } else {
+                        val updatedQueue = if (cur.queueIndex in cur.queue.indices && cur.queue[cur.queueIndex].id == resolvedItem.id) {
+                            cur.queue.toMutableList().apply { this[cur.queueIndex] = resolvedItem }
+                        } else {
+                            cur.queue
+                        }
+                        cur.copy(
+                            currentItem = resolvedItem,
+                            queue = updatedQueue,
+                            hasLocalVideo = hasLocalVideo,
+                            hasLocalAudio = hasLocalAudio,
+                            hasManualVideoCounterpart = remainingOverride?.hasVideoOverride == true,
+                            hasManualAudioCounterpart = remainingOverride?.hasAudioOverride == true,
+                            displayThumbnailUrl = activeThumb,
+                            isResolvingCounterpart = false
+                        )
+                    }
+                }
+                publishMediaMetadata(resolvedItem, activeThumb, token)
+
+                if (reloadActiveStream) {
+                    val localUri = when (targetMode) {
+                        PlaybackMode.VIDEO -> downloadedVideo?.videoUri?.takeIf { hasLocalVideo }
+                        PlaybackMode.AUDIO -> downloadedAudio?.audioUri?.takeIf { hasLocalAudio }
+                    }
+                    if (!localUri.isNullOrBlank()) {
+                        prepareLocalUri(
+                            item = resolvedItem,
+                            uri = Uri.parse(localUri),
+                            startPositionMs = resumePos,
+                            autoPlay = shouldPlay,
+                            displayThumb = activeThumb
+                        )
+                        _uiState.update { cur ->
+                            if (token != playGeneration.get() || cur.currentItem?.id != item.id) cur
+                            else cur.copy(isOffline = true, isLoadingStream = false)
+                        }
+                    } else {
+                        loadOnlineAndPlay(
+                            item = resolvedItem,
+                            mode = targetMode,
+                            startPositionMs = resumePos,
+                            autoPlay = shouldPlay,
+                            requestedHeight = state.selectedVideoHeight,
+                            requestedAudioLang = state.selectedAudioLanguage,
+                            expectedPlayToken = token
+                        )
+                    }
+                    persistCurrentSessionNow(positionOverrideMs = resumePos)
+                }
+                logger.info("PlayerController", "Reset manual $targetMode counterpart for ${item.id}")
+            } catch (_: CancellationException) {
+            } catch (t: Throwable) {
+                logger.error("PlayerController", "Reset manual counterpart failed for ${item.id}", t)
+                _uiState.update { cur ->
+                    if (token != playGeneration.get() || cur.currentItem?.id != item.id) cur
+                    else cur.copy(
+                        isLoadingStream = false,
+                        isResolvingCounterpart = false,
+                        errorMessage = t.message ?: "Failed to reset counterpart"
+                    )
+                }
             }
         }
     }
@@ -2835,7 +3216,7 @@ class PlayerController(
         preloadingKey = key
         val targetDeck = standbyDeck
 
-        val normalizedNext = rawNextItem.copy(
+        val normalizedBaseNext = rawNextItem.copy(
             thumbnailUrl = CounterpartMatcher.normalizeHighResThumbnail(rawNextItem.thumbnailUrl, rawNextItem.id),
             counterpartAudioThumbnailUrl = rawNextItem.counterpartAudioThumbnailUrl?.let {
                 CounterpartMatcher.normalizeHighResThumbnail(it, rawNextItem.counterpartAudioId ?: rawNextItem.id)
@@ -2844,22 +3225,31 @@ class PlayerController(
                 CounterpartMatcher.normalizeHighResThumbnail(it, rawNextItem.counterpartVideoId ?: rawNextItem.id)
             }
         )
+        val preloadOverride = database.getCounterpartOverrideSync(normalizedBaseNext.id)
+        val normalizedNext = CounterpartOverridePolicy.applyOverride(normalizedBaseNext, preloadOverride)
 
         preloadJob = scope.launch {
             try {
                 if (key.sourcePlayToken != playGeneration.get()) return@launch
-                val downloaded = withContext(Dispatchers.IO) {
-                    database.getDownloadedMediaSync(normalizedNext.id)
+                val localVideoId = preloadOverride?.videoId?.takeIf { it.isNotBlank() } ?: normalizedNext.id
+                val localAudioId = preloadOverride?.audioId?.takeIf { it.isNotBlank() } ?: normalizedNext.id
+                val downloadedVideo = withContext(Dispatchers.IO) {
+                    database.getDownloadedMediaSync(localVideoId)
                 }
-                val hasLocalVideo = downloaded?.hasVideo == true && withContext(Dispatchers.IO) {
-                    storageManager.exists(downloaded.videoUri)
+                val downloadedAudio = if (localAudioId == localVideoId) {
+                    downloadedVideo
+                } else {
+                    withContext(Dispatchers.IO) { database.getDownloadedMediaSync(localAudioId) }
                 }
-                val hasLocalAudio = downloaded?.hasAudio == true && withContext(Dispatchers.IO) {
-                    storageManager.exists(downloaded.audioUri)
+                val hasLocalVideo = downloadedVideo?.hasVideo == true && withContext(Dispatchers.IO) {
+                    storageManager.exists(downloadedVideo.videoUri)
+                }
+                val hasLocalAudio = downloadedAudio?.hasAudio == true && withContext(Dispatchers.IO) {
+                    storageManager.exists(downloadedAudio.audioUri)
                 }
                 val localUri = when (key.playbackMode) {
-                    PlaybackMode.VIDEO -> downloaded?.videoUri?.takeIf { hasLocalVideo }
-                    PlaybackMode.AUDIO -> downloaded?.audioUri?.takeIf { hasLocalAudio }
+                    PlaybackMode.VIDEO -> downloadedVideo?.videoUri?.takeIf { hasLocalVideo }
+                    PlaybackMode.AUDIO -> downloadedAudio?.audioUri?.takeIf { hasLocalAudio }
                 }
 
                 if (!localUri.isNullOrBlank()) {
@@ -2945,13 +3335,10 @@ class PlayerController(
                         innertubeClient.resolveCounterparts(normalizedNext, settings.language, effectiveCookie)
                     }.getOrNull()
                     if (match != null) {
-                        val enriched = normalizedNext.copy(
-                            album = CounterpartMatcher.sanitizeAlbumName(normalizedNext.album)
-                                ?: CounterpartMatcher.sanitizeAlbumName(match.album),
-                            counterpartAudioId = normalizedNext.counterpartAudioId ?: match.audioId,
-                            counterpartAudioThumbnailUrl = normalizedNext.counterpartAudioThumbnailUrl ?: match.audioThumbnailUrl,
-                            counterpartVideoId = normalizedNext.counterpartVideoId ?: match.videoId,
-                            counterpartVideoThumbnailUrl = normalizedNext.counterpartVideoThumbnailUrl ?: match.videoThumbnailUrl
+                        val enriched = CounterpartOverridePolicy.mergeAutomaticMatch(
+                            normalizedNext,
+                            match,
+                            preloadOverride
                         )
                         if (enriched != normalizedNext && key.sourcePlayToken == playGeneration.get()) {
                             _uiState.update { cur ->
@@ -3220,6 +3607,7 @@ class PlayerController(
         loadJob?.cancel()
         sponsorJob?.cancel()
         counterpartJob?.cancel()
+        counterpartCandidatesJob?.cancel()
         lyricsJob?.cancel()
         lyricsCandidatesJob?.cancel()
         likeStatusJob?.cancel()
@@ -3244,7 +3632,8 @@ class PlayerController(
             cachedVideoInfo = null
         }
 
-        val item = preloaded.targetItem
+        val manualOverride = database.getCounterpartOverrideSync(preloaded.targetItem.id)
+        val item = CounterpartOverridePolicy.applyOverride(preloaded.targetItem, manualOverride)
         val durMs = activeDeck.duration.takeIf { it > 0 && it != C.TIME_UNSET }
             ?: ((preloaded.resolvedInfo?.durationSeconds ?: item.durationSeconds ?: 0L) * 1000L)
 
@@ -3280,6 +3669,11 @@ class PlayerController(
                 lastSkippedSponsor = null,
                 displayThumbnailUrl = preloaded.displayThumbnailUrl,
                 isResolvingCounterpart = !item.isPlaylist,
+                counterpartCandidates = emptyList(),
+                isLoadingCounterpartCandidates = false,
+                counterpartSearchTargetMode = cur.playbackMode,
+                hasManualVideoCounterpart = manualOverride?.hasVideoOverride == true,
+                hasManualAudioCounterpart = manualOverride?.hasAudioOverride == true,
                 suggestions = emptyList(),
                 isLoadingSuggestions = !item.isPlaylist,
                 isLoadingAutoplay = false,
@@ -3334,21 +3728,14 @@ class PlayerController(
                 val match = runCatching {
                     innertubeClient.resolveCounterparts(item, settings.language, effectiveCookie)
                 }.getOrNull()
+                val liveOverride = database.getCounterpartOverrideSync(item.id)
 
                 _uiState.update { cur ->
                     val active = cur.currentItem
                     if (newToken != playGeneration.get() || active == null || active.id != item.id) {
                         cur
-                    } else if (match == null) {
-                        cur.copy(isResolvingCounterpart = false)
                     } else {
-                        val enriched = active.copy(
-                            album = CounterpartMatcher.sanitizeAlbumName(active.album) ?: CounterpartMatcher.sanitizeAlbumName(match.album),
-                            counterpartAudioId = active.counterpartAudioId ?: match.audioId,
-                            counterpartAudioThumbnailUrl = active.counterpartAudioThumbnailUrl ?: match.audioThumbnailUrl,
-                            counterpartVideoId = active.counterpartVideoId ?: match.videoId,
-                            counterpartVideoThumbnailUrl = active.counterpartVideoThumbnailUrl ?: match.videoThumbnailUrl
-                        )
+                        val enriched = CounterpartOverridePolicy.mergeAutomaticMatch(active, match, liveOverride)
                         val updatedQueue = if (cur.queueIndex in cur.queue.indices && cur.queue[cur.queueIndex].id == enriched.id) {
                             cur.queue.toMutableList().apply { this[cur.queueIndex] = enriched }
                         } else {
@@ -3358,6 +3745,8 @@ class PlayerController(
                             currentItem = enriched,
                             queue = updatedQueue,
                             displayThumbnailUrl = computeDisplayThumbnail(enriched, cur.playbackMode),
+                            hasManualVideoCounterpart = liveOverride?.hasVideoOverride == true,
+                            hasManualAudioCounterpart = liveOverride?.hasAudioOverride == true,
                             isResolvingCounterpart = false
                         )
                     }
@@ -3366,11 +3755,13 @@ class PlayerController(
                 val updatedCur = updatedState.currentItem
                 if (newToken == playGeneration.get() && updatedCur != null && updatedCur.id == item.id) {
                     publishMediaMetadata(updatedCur, updatedState.displayThumbnailUrl, newToken)
-                    maybeUpgradePlayingAudioStream(
-                        activeItemId = item.id,
-                        discoveredAudioId = match?.audioId,
-                        expectedToken = newToken
-                    )
+                    if (CounterpartOverridePolicy.shouldAllowAutoAudioUpgrade(liveOverride)) {
+                        maybeUpgradePlayingAudioStream(
+                            activeItemId = item.id,
+                            discoveredAudioId = match?.audioId,
+                            expectedToken = newToken
+                        )
+                    }
                 }
             }
         }
@@ -3448,6 +3839,7 @@ class PlayerController(
         loadJob?.cancel()
         sponsorJob?.cancel()
         counterpartJob?.cancel()
+        counterpartCandidatesJob?.cancel()
         lyricsJob?.cancel()
         lyricsCandidatesJob?.cancel()
         likeStatusJob?.cancel()

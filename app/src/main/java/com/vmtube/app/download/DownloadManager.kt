@@ -15,6 +15,7 @@ import com.vmtube.app.core.model.DownloadStatus
 import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.storage.StorageManager
 import com.vmtube.app.core.util.CounterpartMatcher
+import com.vmtube.app.core.util.CounterpartOverridePolicy
 import com.vmtube.app.core.util.DownloadDuplicateFilter
 import com.vmtube.app.core.util.NetworkDownloadPolicy
 import com.vmtube.app.core.util.NetworkTransportKind
@@ -549,30 +550,36 @@ class DownloadManager(
             val cookieFile = settingsRepository.getActiveCookieFileOrNull(effectiveCookie)
 
             var targetId = item.id
-            val resolvedModeForUrl = if (!job.isVideo && item.contentMode == ContentMode.YOUTUBE_MUSIC) {
+            val manualOverride = database.getCounterpartOverrideSync(item.id)
+            val effectiveItem = CounterpartOverridePolicy.applyOverride(item, manualOverride)
+            val resolvedModeForUrl = if (!job.isVideo && effectiveItem.contentMode == ContentMode.YOUTUBE_MUSIC) {
                 ContentMode.YOUTUBE_MUSIC
             } else {
-                item.contentMode
+                effectiveItem.contentMode
             }
-            if (!item.isPlaylist) {
-                val presetId = if (job.isVideo) item.counterpartVideoId else item.counterpartAudioId
+            if (!effectiveItem.isPlaylist) {
+                val presetId = if (job.isVideo) {
+                    effectiveItem.counterpartVideoId
+                } else {
+                    effectiveItem.counterpartAudioId
+                }
                 if (!presetId.isNullOrBlank()) {
                     targetId = presetId
                 } else {
                     val match = innertubeClient.resolveCounterparts(
-                        item = item,
+                        item = effectiveItem,
                         language = settings.language,
                         cookieHeader = settings.googleCookieHeader
                     )
                     targetId = if (job.isVideo) {
-                        match.videoId ?: item.id
+                        match.videoId ?: effectiveItem.id
                     } else {
-                        match.audioId ?: item.id
+                        match.audioId ?: effectiveItem.id
                     }
                 }
             }
 
-            val targetContentMode = if (!job.isVideo && targetId != item.id) {
+            val targetContentMode = if (!job.isVideo && targetId != effectiveItem.id) {
                 ContentMode.YOUTUBE_MUSIC
             } else {
                 resolvedModeForUrl
