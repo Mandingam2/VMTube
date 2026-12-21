@@ -66,6 +66,8 @@ class VMTubeApplication : Application(), SingletonImageLoader.Factory {
         private set
     lateinit var discordRpcManager: DiscordRpcManager
         private set
+    lateinit var castManager: com.vmtube.app.cast.CastManager
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -92,6 +94,7 @@ class VMTubeApplication : Application(), SingletonImageLoader.Factory {
         lyricsRepository = LyricsRepository(okHttpClient, innertubeClient, database, appLogger)
         sponsorBlockClient = SponsorBlockClient(okHttpClient, appLogger)
         ytDlpEngine = YtDlpEngine(this, appLogger)
+        castManager = com.vmtube.app.cast.CastManager(this, appLogger)
         playerController = PlayerController(
             context = this,
             okHttpClient = okHttpClient,
@@ -102,6 +105,7 @@ class VMTubeApplication : Application(), SingletonImageLoader.Factory {
             innertubeClient = innertubeClient,
             lyricsRepository = lyricsRepository,
             sponsorBlockClient = sponsorBlockClient,
+            castManager = castManager,
             logger = appLogger
         )
         downloadManager = DownloadManager(

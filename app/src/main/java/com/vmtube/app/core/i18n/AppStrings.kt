@@ -455,6 +455,21 @@ interface AppStrings {
     val counterpartAudioUpdatedToast: String
     val counterpartResetToast: String
 
+    val castBtnDesc: String
+    val castSheetTitle: String
+    val castSearchingDevices: String
+    val castNoDevicesFound: String
+    val castManualIpHint: String
+    val castConnectBtn: String
+    val castDisconnectBtn: String
+    val castConnectingLabel: String
+    fun castActiveOnDevice(deviceName: String): String
+    val castVolumeLabel: String
+    val castShowLyricsOnTvLabel: String
+    val castRescanBtn: String
+    val castManageBtn: String
+    val castSyncSubtitleHint: String
+
     fun sponsorCategoryLabel(category: SponsorBlockCategory): String
 }
 
@@ -937,6 +952,21 @@ object FrStrings : AppStrings {
     override val counterpartVideoUpdatedToast = "Vidéo associée mise à jour"
     override val counterpartAudioUpdatedToast = "Audio associé mis à jour"
     override val counterpartResetToast = "Association réinitialisée en mode automatique"
+
+    override val castBtnDesc = "Diffuser sur la TV"
+    override val castSheetTitle = "Diffuser sur Android TV"
+    override val castSearchingDevices = "Recherche de récepteurs VMTube TV sur le Wi-Fi…"
+    override val castNoDevicesFound = "Aucun téléviseur détecté automatiquement sur ce réseau."
+    override val castManualIpHint = "Adresse IP de la TV (ex: 192.168.1.42)"
+    override val castConnectBtn = "Connecter"
+    override val castDisconnectBtn = "Déconnecter"
+    override val castConnectingLabel = "Connexion…"
+    override fun castActiveOnDevice(deviceName: String) = "Cast en cours sur $deviceName"
+    override val castVolumeLabel = "Volume TV"
+    override val castShowLyricsOnTvLabel = "Paroles sur la TV"
+    override val castRescanBtn = "Actualiser"
+    override val castManageBtn = "Gérer"
+    override val castSyncSubtitleHint = "Audio, vidéo, sous-titres et fondu synchronisés avec le téléphone."
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
@@ -1427,6 +1457,21 @@ object EnStrings : AppStrings {
     override val counterpartVideoUpdatedToast = "Linked video updated"
     override val counterpartAudioUpdatedToast = "Linked audio updated"
     override val counterpartResetToast = "Link reset to automatic"
+
+    override val castBtnDesc = "Cast to TV"
+    override val castSheetTitle = "Cast to Android TV"
+    override val castSearchingDevices = "Scanning Wi-Fi for VMTube TV receivers…"
+    override val castNoDevicesFound = "No TV receivers found automatically on this network."
+    override val castManualIpHint = "TV IP address (e.g. 192.168.1.42)"
+    override val castConnectBtn = "Connect"
+    override val castDisconnectBtn = "Disconnect"
+    override val castConnectingLabel = "Connecting…"
+    override fun castActiveOnDevice(deviceName: String) = "Casting to $deviceName"
+    override val castVolumeLabel = "TV Volume"
+    override val castShowLyricsOnTvLabel = "Lyrics on TV"
+    override val castRescanBtn = "Rescan"
+    override val castManageBtn = "Manage"
+    override val castSyncSubtitleHint = "Audio, video, subtitles, and crossfade synced with phone."
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"

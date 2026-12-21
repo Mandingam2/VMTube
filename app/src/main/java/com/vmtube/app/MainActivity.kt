@@ -27,7 +27,10 @@ import androidx.lifecycle.lifecycleScope
 import com.vmtube.app.core.model.PlaybackMode
 import com.vmtube.app.player.PlayerUiState
 import com.vmtube.app.ui.VMTubeApp
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -63,13 +66,21 @@ class MainActivity : ComponentActivity() {
         }
         ContextCompat.registerReceiver(this, pipActionReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
 
-        // Keep Android 12+ seamless auto-PiP params synced with video playback state
-        val playerController = VMTubeApplication.from(this).playerController
+        // Keep Android 12+ seamless auto-PiP params synced with video playback & Cast state
+        val app = VMTubeApplication.from(this)
+        val playerController = app.playerController
         lifecycleScope.launch {
-            playerController.uiState
-                .distinctUntilChangedBy { Triple(it.hasActiveSession, it.playbackMode, it.isPlaying) }
-                .collect { state ->
-                    updatePipParams(state)
+            combine(
+                playerController.uiState,
+                app.castManager.state.map { it.connectedDevice != null }.distinctUntilChanged()
+            ) { state, isCasting ->
+                state to isCasting
+            }
+                .distinctUntilChangedBy { (state, isCasting) ->
+                    listOf(state.hasActiveSession, state.playbackMode, state.isPlaying, isCasting)
+                }
+                .collect { (state, isCasting) ->
+                    updatePipParams(state, isCasting)
                 }
         }
 
@@ -91,7 +102,9 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         runCatching {
-            VMTubeApplication.from(this).discordRpcManager.setAppInForeground(true)
+            val app = VMTubeApplication.from(this)
+            app.discordRpcManager.setAppInForeground(true)
+            app.castManager.onAppForegrounded()
         }
     }
 
@@ -105,8 +118,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        val state = VMTubeApplication.from(this).playerController.uiState.value
-        if (!isInPictureInPictureMode &&
+        val app = VMTubeApplication.from(this)
+        val state = app.playerController.uiState.value
+        if (!app.castManager.isConnected &&
+            !isInPictureInPictureMode &&
             state.hasActiveSession &&
             state.playbackMode == PlaybackMode.VIDEO &&
             state.isPlaying
@@ -125,22 +140,25 @@ class MainActivity : ComponentActivity() {
 
     fun enterVideoPipMode() {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
-        val state = VMTubeApplication.from(this).playerController.uiState.value
+        val app = VMTubeApplication.from(this)
+        if (app.castManager.isConnected) return
+        val state = app.playerController.uiState.value
         if (!state.hasActiveSession || state.playbackMode != PlaybackMode.VIDEO) return
         runCatching {
-            enterPictureInPictureMode(buildPipParams(state))
+            enterPictureInPictureMode(buildPipParams(state, isCastConnected = false))
         }
     }
 
-    private fun updatePipParams(state: PlayerUiState) {
+    private fun updatePipParams(state: PlayerUiState, isCastConnected: Boolean) {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return
         runCatching {
-            setPictureInPictureParams(buildPipParams(state))
+            setPictureInPictureParams(buildPipParams(state, isCastConnected))
         }
     }
 
-    private fun buildPipParams(state: PlayerUiState): PictureInPictureParams {
-        val canAutoEnter = state.hasActiveSession &&
+    private fun buildPipParams(state: PlayerUiState, isCastConnected: Boolean): PictureInPictureParams {
+        val canAutoEnter = !isCastConnected &&
+            state.hasActiveSession &&
             state.playbackMode == PlaybackMode.VIDEO &&
             state.isPlaying
 

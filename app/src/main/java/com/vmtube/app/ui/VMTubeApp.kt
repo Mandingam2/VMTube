@@ -63,6 +63,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vmtube.app.VMTubeApplication
+import com.vmtube.app.ui.components.CastDeviceSheet
 import com.vmtube.app.core.i18n.LocalAppStrings
 import com.vmtube.app.core.i18n.stringsForLanguage
 import com.vmtube.app.core.model.AppSettings
@@ -205,6 +206,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
     val ytDlpEngine = app.ytDlpEngine
     val appUpdateManager = app.appUpdateManager
     val discordRpcManager = app.discordRpcManager
+    val castManager = app.castManager
     val logger = app.appLogger
 
     val settings: StateFlow<AppSettings> = settingsRepo.settingsFlow
@@ -222,6 +224,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
     val engineState = ytDlpEngine.state
     val updateState = appUpdateManager.state
     val discordState = discordRpcManager.state
+    val castState = castManager.state
 
     private val _contentMode = MutableStateFlow(ContentMode.YOUTUBE)
     val contentMode: StateFlow<ContentMode> = _contentMode.asStateFlow()
@@ -1856,6 +1859,7 @@ fun VMTubeApp(
     val engineState by vm.engineState.collectAsStateWithLifecycle()
     val updateState by vm.updateState.collectAsStateWithLifecycle()
     val discordState by vm.discordState.collectAsStateWithLifecycle()
+    val castState by vm.castState.collectAsStateWithLifecycle()
 
     val downloadedMap = remember(downloads) { downloads.associateBy { it.mediaId } }
     val strings = stringsForLanguage(settings.language)
@@ -1893,6 +1897,7 @@ fun VMTubeApp(
 
     var showGoogleLogin by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
+    var showCastSheet by remember { mutableStateOf(false) }
     var pendingDownloadSheet by remember { mutableStateOf<PendingDownloadSheet?>(null) }
     var pendingPlaylistPickerTarget by remember { mutableStateOf<PlaylistPickerTarget?>(null) }
     var pendingActionItem by remember { mutableStateOf<MediaItem?>(null) }
@@ -2320,6 +2325,7 @@ fun VMTubeApp(
                                     isPrivateBrowsing = settings.privateBrowsingEnabled,
                                     isLoadingMore = homeState.isLoadingMore,
                                     canLoadMore = homeState.canLoadMore,
+                                    isCastConnected = castState.connectedDevice != null,
                                     downloadedMap = downloadedMap,
                                     bottomPadding = bottomPad,
                                     onContentModeChange = { vm.setContentMode(it) },
@@ -2328,6 +2334,10 @@ fun VMTubeApp(
                                     onRefresh = { vm.loadHomeFeed(force = true, userInitiated = true) },
                                     onLoadMore = { vm.loadMoreHomeFeed() },
                                     onOpenSearch = { activeTab = 1 },
+                                    onOpenCastSheet = {
+                                        vm.castManager.startDiscovery()
+                                        showCastSheet = true
+                                    },
                                     onOpenGoogleSignIn = { showGoogleLogin = true },
                                     onPlayItem = { item, mode, queue ->
                                         vm.openOrPlayItem(item, preferredMode = mode, queue = queue)
@@ -2767,6 +2777,15 @@ fun VMTubeApp(
                             onResetManualCounterpart = { mode ->
                                 vm.playerController.resetManualCounterpart(mode)
                                 showFeedback(strings.counterpartResetToast)
+                            },
+                            castConnectedDeviceName = castState.connectedDevice?.name,
+                            castShowLyricsOnTv = castState.showLyricsOnTv,
+                            onOpenCastSheet = {
+                                vm.castManager.startDiscovery()
+                                showCastSheet = true
+                            },
+                            onToggleCastShowLyricsOnTv = {
+                                vm.playerController.setCastShowLyricsOnTv(it)
                             }
                         )
                     }
@@ -2991,6 +3010,30 @@ fun VMTubeApp(
                         },
                         onSignInGoogle = { showGoogleLogin = true },
                         onDismiss = { pendingPlaylistPickerTarget = null }
+                    )
+                }
+
+                if (showCastSheet) {
+                    CastDeviceSheet(
+                        castState = castState,
+                        onDismiss = {
+                            vm.castManager.stopDiscovery()
+                            showCastSheet = false
+                        },
+                        onRescan = { vm.castManager.startDiscovery() },
+                        onConnectDevice = { device ->
+                            vm.castManager.clearError()
+                            vm.castManager.connect(device)
+                        },
+                        onConnectManualIp = { hostInput ->
+                            vm.castManager.clearError()
+                            vm.castManager.connectManual(hostInput)
+                        },
+                        onDisconnect = { vm.castManager.disconnect(sendStop = true) },
+                        onVolumeChange = { vol -> vm.castManager.setTvVolume(vol) },
+                        onToggleShowLyricsOnTv = { enabled ->
+                            vm.playerController.setCastShowLyricsOnTv(enabled)
+                        }
                     )
                 }
             }

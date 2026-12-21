@@ -6,6 +6,7 @@ import com.vmtube.app.core.util.ReleaseApkAsset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -22,12 +23,12 @@ class AppUpdateParserTest {
         val gh = AppUpdateParser.resolveEndpoint("https://github.com/alice/VMTube")
         assertNotNull(gh)
         assertEquals(UpdateProviderKind.GITHUB, gh?.providerKind)
-        assertEquals("https://api.github.com/repos/alice/VMTube/releases/latest", gh?.apiUrl)
+        assertEquals("https://api.github.com/repos/alice/VMTube/releases?per_page=50", gh?.apiUrl)
 
         val cb = AppUpdateParser.resolveEndpoint("https://codeberg.org/alice/VMTube")
         assertNotNull(cb)
         assertEquals(UpdateProviderKind.CODEBERG, cb?.providerKind)
-        assertEquals("https://codeberg.org/api/v1/repos/alice/VMTube/releases/latest", cb?.apiUrl)
+        assertEquals("https://codeberg.org/api/v1/repos/alice/VMTube/releases?limit=50", cb?.apiUrl)
 
         val custom = AppUpdateParser.resolveEndpoint("https://example.org/vmtube/version.json")
         assertNotNull(custom)
@@ -148,5 +149,119 @@ class AppUpdateParserTest {
         )
         val picked = AppUpdateParser.selectBestApkAsset(assets, listOf("arm64-v8a"))
         assertEquals("VMTube-1.1.0-universal.apk", picked?.name)
+    }
+
+    @Test
+    fun filtersMobileReleasesFromMultiPlatformGitHubListAndSkipsTvAssets() {
+        val ghReleasesList = """
+            [
+              {
+                "tag_name": "tv-v2.0.0",
+                "draft": false,
+                "prerelease": false,
+                "html_url": "https://github.com/alice/VMTube/releases/tag/tv-v2.0.0",
+                "assets": [
+                  {
+                    "name": "VMTube-Cast-2.0.0.apk",
+                    "size": 22000000,
+                    "browser_download_url": "https://github.com/alice/VMTube/releases/download/tv-v2.0.0/VMTube-Cast-2.0.0.apk"
+                  }
+                ]
+              },
+              {
+                "tag_name": "pc-v5.0.0",
+                "draft": false,
+                "prerelease": false,
+                "html_url": "https://github.com/alice/VMTube/releases/tag/pc-v5.0.0",
+                "assets": [
+                  {
+                    "name": "VMTube-PC-5.0.0.exe",
+                    "size": 85000000,
+                    "browser_download_url": "https://github.com/alice/VMTube/releases/download/pc-v5.0.0/VMTube-PC-5.0.0.exe"
+                  }
+                ]
+              },
+              {
+                "tag_name": "v9.0.0",
+                "draft": true,
+                "prerelease": false,
+                "html_url": "https://github.com/alice/VMTube/releases/tag/v9.0.0",
+                "assets": [
+                  {
+                    "name": "VMTube-9.0.0-arm64-v8a.apk",
+                    "size": 44000000,
+                    "browser_download_url": "https://github.com/alice/VMTube/releases/download/v9.0.0/VMTube-9.0.0-arm64-v8a.apk"
+                  }
+                ]
+              },
+              {
+                "tag_name": "v2.1.0-rc1",
+                "draft": false,
+                "prerelease": true,
+                "html_url": "https://github.com/alice/VMTube/releases/tag/v2.1.0-rc1",
+                "assets": [
+                  {
+                    "name": "VMTube-2.1.0-rc1-arm64-v8a.apk",
+                    "size": 44000000,
+                    "browser_download_url": "https://github.com/alice/VMTube/releases/download/v2.1.0-rc1/VMTube-2.1.0-rc1-arm64-v8a.apk"
+                  }
+                ]
+              },
+              {
+                "tag_name": "v1.2.4",
+                "draft": false,
+                "prerelease": false,
+                "html_url": "https://github.com/alice/VMTube/releases/tag/v1.2.4",
+                "body": "Mobile release",
+                "assets": [
+                  {
+                    "name": "VMTube-Cast-1.0.1.apk",
+                    "size": 21000000,
+                    "browser_download_url": "https://github.com/alice/VMTube/releases/download/v1.2.4/VMTube-Cast-1.0.1.apk"
+                  },
+                  {
+                    "name": "VMTube-1.2.4-arm64-v8a.apk",
+                    "size": 44000000,
+                    "browser_download_url": "https://github.com/alice/VMTube/releases/download/v1.2.4/VMTube-1.2.4-arm64-v8a.apk"
+                  }
+                ]
+              },
+              {
+                "tag_name": "v1.2.3",
+                "draft": false,
+                "prerelease": false,
+                "html_url": "https://github.com/alice/VMTube/releases/tag/v1.2.3",
+                "assets": [
+                  {
+                    "name": "VMTube-1.2.3-arm64-v8a.apk",
+                    "size": 43000000,
+                    "browser_download_url": "https://github.com/alice/VMTube/releases/download/v1.2.3/VMTube-1.2.3-arm64-v8a.apk"
+                  }
+                ]
+              }
+            ]
+        """.trimIndent()
+
+        val endpoint = AppUpdateParser.resolveEndpoint("https://github.com/alice/VMTube")!!
+        val parsed = AppUpdateParser.parseUpdatePayload(
+            rawBody = ghReleasesList,
+            endpoint = endpoint,
+            packageName = "com.vmtube.app",
+            preferredLanguage = "fr",
+            supportedAbis = listOf("arm64-v8a", "armeabi-v7a")
+        )
+        assertNotNull(parsed)
+        assertEquals("1.2.4", parsed?.versionName)
+        assertTrue(parsed!!.apkDownloadUrl.endsWith("VMTube-1.2.4-arm64-v8a.apk"))
+
+        assertNull(
+            AppUpdateParser.selectBestApkAsset(
+                assets = listOf(
+                    ReleaseApkAsset("VMTube-Cast-1.0.0.apk", "https://example.org/cast.apk"),
+                    ReleaseApkAsset("tv-receiver-release.apk", "https://example.org/tv.apk")
+                ),
+                supportedAbis = listOf("arm64-v8a")
+            )
+        )
     }
 }

@@ -36,6 +36,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Refresh
@@ -91,6 +93,7 @@ fun HomeScreen(
     isPrivateBrowsing: Boolean = false,
     isLoadingMore: Boolean = false,
     canLoadMore: Boolean = false,
+    isCastConnected: Boolean = false,
     downloadedMap: Map<String, DownloadedMedia>,
     bottomPadding: androidx.compose.ui.unit.Dp,
     onContentModeChange: (ContentMode) -> Unit,
@@ -99,6 +102,7 @@ fun HomeScreen(
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit = {},
     onOpenSearch: () -> Unit,
+    onOpenCastSheet: () -> Unit = {},
     onOpenGoogleSignIn: () -> Unit,
     onPlayItem: (MediaItem, PlaybackMode?, List<MediaItem>) -> Unit,
     onOpenPlaylist: (MediaItem) -> Unit,
@@ -140,7 +144,7 @@ fun HomeScreen(
                 Spacer(Modifier.width(2.dp))
                 IconButton(
                     onClick = onTogglePrivateBrowsing,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.VisibilityOff,
@@ -150,20 +154,39 @@ fun HomeScreen(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onOpenCastSheet,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isCastConnected) {
+                            Icons.Rounded.CastConnected
+                        } else {
+                            Icons.Rounded.Cast
+                        },
+                        contentDescription = strings.castBtnDesc,
+                        tint = if (isCastConnected) {
+                            SuccessGreen
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(19.dp)
                     )
                 }
                 IconButton(
                     onClick = onOpenSearch,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         Icons.Rounded.Search,
                         contentDescription = strings.navSearch,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(2.dp))
             }
         )
 

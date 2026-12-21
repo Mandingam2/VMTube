@@ -6,10 +6,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
@@ -42,6 +41,8 @@ object AppUpdateParser {
     private val CODEBERG_REPO_REGEX = Regex("""^https?://(?:www\.)?codeberg\.org/([^/\s]+)/([^/\s#?]+).*$""", RegexOption.IGNORE_CASE)
     private val CODEBERG_API_REGEX = Regex("""^https?://codeberg\.org/api/v1/repos/([^/\s]+)/([^/\s/]+)/releases.*$""", RegexOption.IGNORE_CASE)
     private val SHA256_REGEX = Regex("""(?:sha256[:=]\s*)?([a-fA-F0-9]{64})""")
+    private val MOBILE_TAG_REGEX = Regex("""^v?(\d+(?:\.\d+)*(?:-[0-9A-Za-z.-]+)?)$""", RegexOption.IGNORE_CASE)
+    private val NON_MOBILE_APK_REGEX = Regex("""(^|[-_.\s])(tv|tvreceiver|cast|androidtv)([-_.\s]|$)""", RegexOption.IGNORE_CASE)
 
     fun resolveEndpoint(rawSource: String): ResolvedUpdateEndpoint? {
         val trimmed = rawSource.trim().removeSuffix("/")
@@ -65,7 +66,7 @@ object AppUpdateParser {
             val owner = m.groupValues[1]
             val repo = m.groupValues[2].removeSuffix(".git")
             return ResolvedUpdateEndpoint(
-                apiUrl = "https://api.github.com/repos/$owner/$repo/releases/latest",
+                apiUrl = "https://api.github.com/repos/$owner/$repo/releases?per_page=50",
                 baseRepoUrl = "https://github.com/$owner/$repo/releases",
                 providerKind = UpdateProviderKind.GITHUB,
                 providerLabel = "GitHub"
@@ -77,7 +78,7 @@ object AppUpdateParser {
             val owner = m.groupValues[1]
             val repo = m.groupValues[2].removeSuffix(".git")
             return ResolvedUpdateEndpoint(
-                apiUrl = "https://api.github.com/repos/$owner/$repo/releases/latest",
+                apiUrl = "https://api.github.com/repos/$owner/$repo/releases?per_page=50",
                 baseRepoUrl = "https://github.com/$owner/$repo/releases",
                 providerKind = UpdateProviderKind.GITHUB,
                 providerLabel = "GitHub"
@@ -89,7 +90,7 @@ object AppUpdateParser {
             val owner = m.groupValues[1]
             val repo = m.groupValues[2].removeSuffix(".git")
             return ResolvedUpdateEndpoint(
-                apiUrl = "https://codeberg.org/api/v1/repos/$owner/$repo/releases/latest",
+                apiUrl = "https://codeberg.org/api/v1/repos/$owner/$repo/releases?limit=50",
                 baseRepoUrl = "https://codeberg.org/$owner/$repo/releases",
                 providerKind = UpdateProviderKind.CODEBERG,
                 providerLabel = "Codeberg"
@@ -101,7 +102,7 @@ object AppUpdateParser {
             val owner = m.groupValues[1]
             val repo = m.groupValues[2].removeSuffix(".git")
             return ResolvedUpdateEndpoint(
-                apiUrl = "https://codeberg.org/api/v1/repos/$owner/$repo/releases/latest",
+                apiUrl = "https://codeberg.org/api/v1/repos/$owner/$repo/releases?limit=50",
                 baseRepoUrl = "https://codeberg.org/$owner/$repo/releases",
                 providerKind = UpdateProviderKind.CODEBERG,
                 providerLabel = "Codeberg"
@@ -143,21 +144,35 @@ object AppUpdateParser {
         preferredLanguage: String,
         supportedAbis: List<String>
     ): AppUpdateInfo? {
-        val root = runCatching { json.parseToJsonElement(rawBody).jsonObject }.getOrNull() ?: return null
+        val rootElement = runCatching { json.parseToJsonElement(rawBody) }.getOrNull() ?: return null
         return when (endpoint.providerKind) {
-            UpdateProviderKind.IZZY_ON_DROID -> parseFdroidIndexV2(
-                root = root,
-                endpoint = endpoint,
-                packageName = packageName,
-                preferredLanguage = preferredLanguage,
-                supportedAbis = supportedAbis
-            )
-            UpdateProviderKind.GITHUB, UpdateProviderKind.CODEBERG -> parseForgeRelease(
-                root = root,
-                endpoint = endpoint,
-                supportedAbis = supportedAbis
-            )
-            UpdateProviderKind.CUSTOM_JSON -> parseCustomJson(root, endpoint)
+            UpdateProviderKind.IZZY_ON_DROID -> {
+                val root = rootElement as? JsonObject ?: return null
+                parseFdroidIndexV2(
+                    root = root,
+                    endpoint = endpoint,
+                    packageName = packageName,
+                    preferredLanguage = preferredLanguage,
+                    supportedAbis = supportedAbis
+                )
+            }
+            UpdateProviderKind.GITHUB, UpdateProviderKind.CODEBERG -> when (rootElement) {
+                is JsonArray -> parseForgeReleaseList(
+                    releases = rootElement,
+                    endpoint = endpoint,
+                    supportedAbis = supportedAbis
+                )
+                is JsonObject -> parseForgeRelease(
+                    root = rootElement,
+                    endpoint = endpoint,
+                    supportedAbis = supportedAbis
+                )
+                else -> null
+            }
+            UpdateProviderKind.CUSTOM_JSON -> {
+                val root = rootElement as? JsonObject ?: return null
+                parseCustomJson(root, endpoint)
+            }
         }
     }
 
@@ -241,18 +256,39 @@ object AppUpdateParser {
         )
     }
 
+    fun extractMobileVersionFromTag(raw: String): String? {
+        return MOBILE_TAG_REGEX.matchEntire(raw.trim())
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    fun parseForgeReleaseList(
+        releases: JsonArray,
+        endpoint: ResolvedUpdateEndpoint,
+        supportedAbis: List<String>
+    ): AppUpdateInfo? {
+        return releases.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            if (obj["draft"]?.jsonPrimitive?.booleanOrNull == true) return@mapNotNull null
+            if (obj["prerelease"]?.jsonPrimitive?.booleanOrNull == true) return@mapNotNull null
+            parseForgeRelease(obj, endpoint, supportedAbis)
+        }.maxWithOrNull { a, b -> compareSemVer(a.versionName, b.versionName) }
+    }
+
     /**
-     * Parses GitHub or Codeberg/Gitea `/releases/latest` JSON responses.
+     * Parses GitHub or Codeberg/Gitea single release JSON responses, filtering to mobile `v*` tags.
      */
     fun parseForgeRelease(
         root: JsonObject,
         endpoint: ResolvedUpdateEndpoint,
         supportedAbis: List<String>
     ): AppUpdateInfo? {
+        if (root["draft"]?.jsonPrimitive?.booleanOrNull == true) return null
         val tagName = root["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val releaseName = root["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        val versionName = normalizeVersionString(tagName.ifBlank { releaseName })
-        if (versionName.isBlank()) return null
+        val versionName = extractMobileVersionFromTag(tagName.ifBlank { releaseName }) ?: return null
 
         val body = root["body"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val htmlUrl = root["html_url"]?.jsonPrimitive?.contentOrNull?.trim() ?: endpoint.baseRepoUrl
@@ -319,8 +355,10 @@ object AppUpdateParser {
 
     fun selectBestApkAsset(assets: List<ReleaseApkAsset>, supportedAbis: List<String>): ReleaseApkAsset? {
         if (assets.isEmpty()) return null
-        val nonDebug = assets.filterNot { it.name.contains("debug", ignoreCase = true) }
-        val pool = nonDebug.ifEmpty { assets }
+        val mobileOnly = assets.filterNot { NON_MOBILE_APK_REGEX.containsMatchIn(it.name) }
+        if (mobileOnly.isEmpty()) return null
+        val nonDebug = mobileOnly.filterNot { it.name.contains("debug", ignoreCase = true) }
+        val pool = nonDebug.ifEmpty { mobileOnly }
 
         // 1. Prefer exact ABI match in priority order (e.g. arm64-v8a first on modern Android)
         for (abi in supportedAbis) {

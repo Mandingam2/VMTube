@@ -55,6 +55,8 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Cast
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
@@ -77,6 +79,7 @@ import androidx.compose.material.icons.rounded.ThumbDownOffAlt
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.ThumbUpOffAlt
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
@@ -191,7 +194,11 @@ fun FullPlayerSheet(
     onShareExternal: (MediaItem, String) -> Unit = { _, _ -> },
     onLoadCounterpartCandidates: (PlaybackMode, String?) -> Unit = { _, _ -> },
     onSelectManualCounterpart: (PlaybackMode, MediaItem) -> Unit = { _, _ -> },
-    onResetManualCounterpart: (PlaybackMode) -> Unit = {}
+    onResetManualCounterpart: (PlaybackMode) -> Unit = {},
+    castConnectedDeviceName: String? = null,
+    castShowLyricsOnTv: Boolean = true,
+    onOpenCastSheet: () -> Unit = {},
+    onToggleCastShowLyricsOnTv: (Boolean) -> Unit = {}
 ) {
     val item = state.currentItem ?: return
     val strings = LocalAppStrings.current
@@ -515,22 +522,124 @@ fun FullPlayerSheet(
                         }
                     }
 
-                    Surface(
-                        color = if (state.isOffline) {
-                            SuccessGreen.copy(alpha = 0.2f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        shape = RoundedCornerShape(50)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Text(
-                            text = if (state.isOffline) strings.playerOfflineBadge else strings.playerOnlineBadge,
-                            color = if (state.isOffline) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
+                        IconButton(
+                            onClick = onOpenCastSheet,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (castConnectedDeviceName != null) {
+                                    Icons.Rounded.CastConnected
+                                } else {
+                                    Icons.Rounded.Cast
+                                },
+                                contentDescription = strings.castBtnDesc,
+                                tint = if (castConnectedDeviceName != null) {
+                                    SuccessGreen
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Surface(
+                            color = if (state.isOffline) {
+                                SuccessGreen.copy(alpha = 0.2f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = if (state.isOffline) strings.playerOfflineBadge else strings.playerOnlineBadge,
+                                color = if (state.isOffline) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
+                    }
+                }
+
+                if (castConnectedDeviceName != null) {
+                    Surface(
+                        color = SuccessGreen.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .clickable(onClick = onOpenCastSheet)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tv,
+                                    contentDescription = null,
+                                    tint = SuccessGreen,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = strings.castActiveOnDevice(castConnectedDeviceName),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = SuccessGreen,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                color = if (castShowLyricsOnTv) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.clickable {
+                                    onToggleCastShowLyricsOnTv(!castShowLyricsOnTv)
+                                }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lyrics,
+                                        contentDescription = strings.castShowLyricsOnTvLabel,
+                                        tint = if (castShowLyricsOnTv) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "TV",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (castShowLyricsOnTv) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -562,7 +671,7 @@ fun FullPlayerSheet(
                                 .fillMaxSize()
                                 .padding(vertical = 4.dp)
                         )
-                    } else if (state.playbackMode == PlaybackMode.VIDEO) {
+                    } else if (state.playbackMode == PlaybackMode.VIDEO && castConnectedDeviceName == null) {
                         CustomVideoPlayer(
                             state = state,
                             exoPlayer = exoPlayer,

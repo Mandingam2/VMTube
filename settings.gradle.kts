@@ -23,4 +23,6 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "VMTube"
+include(":cast-protocol")
 include(":app")
+include(":tv-receiver")
