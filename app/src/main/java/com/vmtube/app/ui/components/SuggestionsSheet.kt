@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -74,7 +75,8 @@ fun SuggestionsBottomSheet(
     onAddToPlaylist: (MediaItem) -> Unit,
     onRateVideo: (LikeRating) -> Unit,
     onMoreActions: (MediaItem) -> Unit,
-    onRefreshSuggestions: () -> Unit
+    onRefreshSuggestions: () -> Unit,
+    onLoadMoreSuggestions: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -203,7 +205,19 @@ fun SuggestionsBottomSheet(
                 }
             }
 
+            val listState = rememberLazyListState()
+            LazyListInfiniteScrollHandler(
+                listState = listState,
+                canLoadMore = state.canLoadMoreSuggestions &&
+                    !state.isLoadingSuggestions &&
+                    state.suggestions.isNotEmpty(),
+                isLoadingMore = state.isLoadingMoreSuggestions,
+                bufferItems = 4,
+                onLoadMore = onLoadMoreSuggestions
+            )
+
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(450.dp),
@@ -459,6 +473,11 @@ fun SuggestionsBottomSheet(
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
+                        }
+                    }
+                    if (state.isLoadingMoreSuggestions) {
+                        item(key = "suggestions_load_more") {
+                            LoadMoreFooterRow(isLoadingMore = true)
                         }
                     }
                 }

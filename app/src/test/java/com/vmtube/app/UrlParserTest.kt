@@ -141,4 +141,44 @@ class UrlParserTest {
             UrlParser.buildShareUrl(playlist, PlaybackMode.AUDIO)
         )
     }
+
+    @Test
+    fun playlistDetection_recognizesPlaylistsMixesAndPreservesVideoIds() {
+        assertTrue(UrlParser.isProbablePlaylistId("PLEVgQsTBmqy91U5wXbxgYkEa4KysOJmLU"))
+        assertTrue(UrlParser.isProbablePlaylistId("PLHD44KRu8Ods"))
+        assertTrue(UrlParser.isProbablePlaylistId("VLPL_abc1234567"))
+        assertTrue(UrlParser.isProbablePlaylistId("RDCLAK5uy_n0123456"))
+        assertTrue(UrlParser.isProbablePlaylistId("LM"))
+
+        assertFalse(UrlParser.isProbablePlaylistId("dQw4w9WgXcQ"))
+        assertFalse(UrlParser.isProbablePlaylistId("PL123456789"))
+
+        val mislabeledPlaylist = MediaItem(
+            id = "PLEVgQsTBmqy91U5wXbxgYkEa4KysOJmLU",
+            title = "Anime OST",
+            author = "Uploader",
+            isPlaylist = false
+        )
+        assertTrue(UrlParser.isPlaylistMediaItem(mislabeledPlaylist))
+
+        val normalVideo = MediaItem(
+            id = "dQw4w9WgXcQ",
+            title = "Normal Video",
+            author = "Channel",
+            isPlaylist = false
+        )
+        assertFalse(UrlParser.isPlaylistMediaItem(normalVideo))
+
+        val mixWithSeed = MediaItem(
+            id = "VLPLabc1234567890",
+            title = "Mix",
+            author = "YouTube",
+            url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabc1234567890",
+            isPlaylist = true,
+            playlistId = "VLPLabc1234567890"
+        )
+        val (plId, seedVid) = UrlParser.resolvePlaylistOpenTarget(mixWithSeed)
+        assertEquals("PLabc1234567890", plId)
+        assertEquals("dQw4w9WgXcQ", seedVid)
+    }
 }

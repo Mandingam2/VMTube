@@ -22,7 +22,8 @@ enum class MediaKind {
 enum class MusicSearchFilter {
     ALL,
     SONGS,
-    VIDEOS
+    VIDEOS,
+    PLAYLISTS
 }
 
 enum class LikeRating {
@@ -167,6 +168,16 @@ data class FeedShelf(
     val isHorizontal: Boolean = true
 )
 
+data class HomeFeedPage(
+    val shelves: List<FeedShelf> = emptyList(),
+    val continuationToken: String? = null
+)
+
+data class MediaSearchPage(
+    val items: List<MediaItem> = emptyList(),
+    val continuationToken: String? = null
+)
+
 data class PlaylistDetails(
     val id: String,
     val title: String,
@@ -174,7 +185,8 @@ data class PlaylistDetails(
     val thumbnailUrl: String = "",
     val isMix: Boolean = false,
     val isLocal: Boolean = false,
-    val items: List<MediaItem> = emptyList()
+    val items: List<MediaItem> = emptyList(),
+    val continuationToken: String? = null
 )
 
 data class VideoStreamOption(

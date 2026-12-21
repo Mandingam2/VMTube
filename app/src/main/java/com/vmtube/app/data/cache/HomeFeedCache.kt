@@ -3,6 +3,7 @@ package com.vmtube.app.data.cache
 import com.vmtube.app.core.model.ContentMode
 import com.vmtube.app.core.model.FeedShelf
 import com.vmtube.app.core.model.RecommendationMode
+import com.vmtube.app.core.util.UrlParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -14,7 +15,8 @@ import java.util.concurrent.ConcurrentHashMap
 @Serializable
 data class CachedHomeFeed(
     val savedAtMs: Long,
-    val shelves: List<FeedShelf>
+    val shelves: List<FeedShelf>,
+    val continuationToken: String? = null
 )
 
 /**
@@ -62,8 +64,11 @@ class HomeFeedCache(
             }.getOrNull()
 
             if (parsed != null && parsed.shelves.isNotEmpty()) {
-                memoryCache[k] = parsed
-                parsed
+                val repaired = parsed.copy(
+                    shelves = normalizeShelves(parsed.shelves)
+                )
+                memoryCache[k] = repaired
+                repaired
             } else {
                 if (parsed != null && parsed.shelves.isEmpty()) {
                     runCatching { file.delete() }
@@ -77,13 +82,16 @@ class HomeFeedCache(
         mode: ContentMode,
         recoMode: RecommendationMode,
         isSignedIn: Boolean,
-        shelves: List<FeedShelf>
+        shelves: List<FeedShelf>,
+        continuationToken: String? = null
     ) {
         if (shelves.isEmpty()) return
         val k = key(mode, recoMode, isSignedIn)
+        val normalized = normalizeShelves(shelves)
         val entry = CachedHomeFeed(
             savedAtMs = System.currentTimeMillis(),
-            shelves = shelves
+            shelves = normalized,
+            continuationToken = continuationToken
         )
         memoryCache[k] = entry
 
@@ -120,6 +128,25 @@ class HomeFeedCache(
                     cacheDir.listFiles()?.forEach { it.delete() }
                 }
             }
+        }
+    }
+
+    private fun normalizeShelves(shelves: List<FeedShelf>): List<FeedShelf> {
+        return shelves.map { shelf ->
+            shelf.copy(
+                items = shelf.items.map { item ->
+                    if (!item.isPlaylist && UrlParser.isPlaylistMediaItem(item)) {
+                        val (plId, _) = UrlParser.resolvePlaylistOpenTarget(item)
+                        item.copy(
+                            isPlaylist = true,
+                            playlistId = plId.ifBlank { item.playlistId ?: item.id },
+                            watchedPercentHint = null
+                        )
+                    } else {
+                        item
+                    }
+                }
+            )
         }
     }
 

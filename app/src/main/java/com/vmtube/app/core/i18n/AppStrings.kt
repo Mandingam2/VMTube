@@ -58,6 +58,9 @@ interface AppStrings {
     val searchFilterAll: String
     val searchFilterSongs: String
     val searchFilterVideos: String
+    val searchFilterPlaylists: String
+    val searchFillSuggestionDesc: String
+    val loadingMoreLabel: String
     val badgeMusicSong: String
     val badgeMusicVideo: String
 
@@ -509,6 +512,9 @@ object FrStrings : AppStrings {
     override val searchFilterAll = "Tous"
     override val searchFilterSongs = "Musiques"
     override val searchFilterVideos = "Vidéos"
+    override val searchFilterPlaylists = "Playlists"
+    override val searchFillSuggestionDesc = "Compléter la recherche"
+    override val loadingMoreLabel = "Chargement de plus de contenus…"
     override val badgeMusicSong = "Musique"
     override val badgeMusicVideo = "Vidéo"
 
@@ -996,6 +1002,9 @@ object EnStrings : AppStrings {
     override val searchFilterAll = "All"
     override val searchFilterSongs = "Songs"
     override val searchFilterVideos = "Videos"
+    override val searchFilterPlaylists = "Playlists"
+    override val searchFillSuggestionDesc = "Fill search query"
+    override val loadingMoreLabel = "Loading more content…"
     override val badgeMusicSong = "Song"
     override val badgeMusicVideo = "Video"
 

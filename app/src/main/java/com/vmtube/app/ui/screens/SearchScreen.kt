@@ -2,6 +2,8 @@
 
 package com.vmtube.app.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,16 +19,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Videocam
@@ -36,6 +43,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,9 +59,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.vmtube.app.core.i18n.LocalAppStrings
@@ -66,6 +78,8 @@ import com.vmtube.app.core.model.PlaybackMode
 import com.vmtube.app.core.util.ParsedInput
 import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.ui.components.ContentModeToggle
+import com.vmtube.app.ui.components.LazyListInfiniteScrollHandler
+import com.vmtube.app.ui.components.LoadMoreFooterRow
 import com.vmtube.app.ui.components.MediaCompactRow
 import com.vmtube.app.ui.components.MediaVideoCard
 
@@ -76,7 +90,12 @@ fun SearchScreen(
     musicSearchFilter: MusicSearchFilter,
     results: List<MediaItem>,
     recentSearches: List<String>,
+    suggestions: List<String> = emptyList(),
+    isLoadingSuggestions: Boolean = false,
+    showSuggestions: Boolean = false,
     isLoading: Boolean,
+    isLoadingMore: Boolean = false,
+    canLoadMore: Boolean = false,
     errorMessage: String?,
     hasSearched: Boolean,
     isPrivateBrowsing: Boolean = false,
@@ -87,10 +106,16 @@ fun SearchScreen(
     onTogglePrivateBrowsing: () -> Unit = {},
     onMusicSearchFilterChange: (MusicSearchFilter) -> Unit,
     onSubmit: (String) -> Unit,
+    onClearQuery: () -> Unit = { onQueryChange("") },
+    onSelectSuggestion: (String) -> Unit = { onQueryChange(it); onSubmit(it) },
+    onFillSuggestion: (String) -> Unit = { onQueryChange(it) },
+    onDismissSuggestions: () -> Unit = {},
+    onLoadMore: () -> Unit = {},
     onOpenDirectLink: (ParsedInput) -> Unit,
     onDownloadDirectVideo: (ParsedInput.Video) -> Unit,
     onClearRecentSearches: () -> Unit,
     onPlayItem: (MediaItem, PlaybackMode?, List<MediaItem>) -> Unit,
+    onOpenPlaylist: (MediaItem) -> Unit = { onPlayItem(it, null, results) },
     onDownloadItem: (MediaItem) -> Unit,
     onAddToPlaylist: (MediaItem) -> Unit,
     onOpenActions: (MediaItem) -> Unit,
@@ -105,6 +130,19 @@ fun SearchScreen(
             is ParsedInput.Video, is ParsedInput.PlaylistOrMix -> parsed
             else -> null
         }
+    }
+    val matchingRecents = remember(recentSearches, query) {
+        val clean = query.trim()
+        if (clean.isEmpty()) emptyList()
+        else recentSearches.filter { it.contains(clean, ignoreCase = true) }.take(3)
+    }
+    val remoteSuggestions = remember(suggestions, matchingRecents) {
+        val seenRecents = matchingRecents.mapTo(HashSet()) { it.lowercase() }
+        suggestions.filter { it.lowercase() !in seenRecents }
+    }
+
+    BackHandler(enabled = showSuggestions && hasSearched) {
+        onDismissSuggestions()
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -202,7 +240,7 @@ fun SearchScreen(
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (query.isNotEmpty()) {
-                            IconButton(onClick = { onQueryChange("") }) {
+                            IconButton(onClick = onClearQuery) {
                                 Icon(Icons.Rounded.Clear, contentDescription = strings.clearBtn)
                             }
                         } else {
@@ -293,31 +331,52 @@ fun SearchScreen(
                 }
             }
 
-            if (contentMode == ContentMode.YOUTUBE_MUSIC) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val allSelected = if (contentMode == ContentMode.YOUTUBE) {
+                    musicSearchFilter != MusicSearchFilter.PLAYLISTS
+                } else {
+                    musicSearchFilter == MusicSearchFilter.ALL
+                }
+                item(key = "filter_all") {
                     FilterChip(
-                        selected = musicSearchFilter == MusicSearchFilter.ALL,
+                        selected = allSelected,
                         onClick = { onMusicSearchFilterChange(MusicSearchFilter.ALL) },
                         label = { Text(strings.searchFilterAll) }
                     )
+                }
+                if (contentMode == ContentMode.YOUTUBE_MUSIC) {
+                    item(key = "filter_songs") {
+                        FilterChip(
+                            selected = musicSearchFilter == MusicSearchFilter.SONGS,
+                            onClick = { onMusicSearchFilterChange(MusicSearchFilter.SONGS) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Audiotrack, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text(strings.searchFilterSongs) }
+                        )
+                    }
+                    item(key = "filter_videos") {
+                        FilterChip(
+                            selected = musicSearchFilter == MusicSearchFilter.VIDEOS,
+                            onClick = { onMusicSearchFilterChange(MusicSearchFilter.VIDEOS) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text(strings.searchFilterVideos) }
+                        )
+                    }
+                }
+                item(key = "filter_playlists") {
                     FilterChip(
-                        selected = musicSearchFilter == MusicSearchFilter.SONGS,
-                        onClick = { onMusicSearchFilterChange(MusicSearchFilter.SONGS) },
+                        selected = musicSearchFilter == MusicSearchFilter.PLAYLISTS,
+                        onClick = { onMusicSearchFilterChange(MusicSearchFilter.PLAYLISTS) },
                         leadingIcon = {
-                            Icon(Icons.Rounded.Audiotrack, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Rounded.PlaylistPlay, contentDescription = null, modifier = Modifier.size(16.dp))
                         },
-                        label = { Text(strings.searchFilterSongs) }
-                    )
-                    FilterChip(
-                        selected = musicSearchFilter == MusicSearchFilter.VIDEOS,
-                        onClick = { onMusicSearchFilterChange(MusicSearchFilter.VIDEOS) },
-                        leadingIcon = {
-                            Icon(Icons.Rounded.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        label = { Text(strings.searchFilterVideos) }
+                        label = { Text(strings.searchFilterPlaylists) }
                     )
                 }
             }
@@ -325,6 +384,20 @@ fun SearchScreen(
 
         Box(modifier = Modifier.fillMaxSize()) {
             when {
+                showSuggestions && query.isNotBlank() && detectedLink == null -> {
+                    SearchSuggestionsList(
+                        query = query.trim(),
+                        matchingRecents = matchingRecents,
+                        suggestions = remoteSuggestions,
+                        isLoading = isLoadingSuggestions,
+                        bottomPadding = bottomPadding,
+                        onSelect = { term ->
+                            keyboard?.hide()
+                            onSelectSuggestion(term)
+                        },
+                        onFill = { term -> onFillSuggestion(term) }
+                    )
+                }
                 isLoading -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
@@ -414,7 +487,19 @@ fun SearchScreen(
                     }
                 }
                 else -> {
+                    val listState = rememberLazyListState()
+                    LazyListInfiniteScrollHandler(
+                        listState = listState,
+                        canLoadMore = canLoadMore,
+                        isLoadingMore = isLoadingMore,
+                        bufferItems = 4,
+                        onLoadMore = onLoadMore
+                    )
+                    val trackQueue = remember(results) {
+                        results.filterNot { UrlParser.isPlaylistMediaItem(it) }
+                    }
                     LazyColumn(
+                        state = listState,
                         contentPadding = PaddingValues(
                             start = 14.dp,
                             end = 14.dp,
@@ -429,12 +514,16 @@ fun SearchScreen(
                                     item = item,
                                     downloaded = downloadedMap[item.id],
                                     onPlay = { clicked, mode ->
-                                        val defaultMode = if (clicked.mediaKind == MediaKind.VIDEO) {
-                                            PlaybackMode.VIDEO
+                                        if (UrlParser.isPlaylistMediaItem(clicked)) {
+                                            onOpenPlaylist(clicked)
                                         } else {
-                                            PlaybackMode.AUDIO
+                                            val defaultMode = if (clicked.mediaKind == MediaKind.VIDEO) {
+                                                PlaybackMode.VIDEO
+                                            } else {
+                                                PlaybackMode.AUDIO
+                                            }
+                                            onPlayItem(clicked, mode ?: defaultMode, trackQueue)
                                         }
-                                        onPlayItem(clicked, mode ?: defaultMode, results)
                                     },
                                     onDownload = onDownloadItem,
                                     onAddToPlaylist = onAddToPlaylist,
@@ -445,7 +534,13 @@ fun SearchScreen(
                                 MediaVideoCard(
                                     item = item,
                                     downloaded = downloadedMap[item.id],
-                                    onPlay = { clicked, mode -> onPlayItem(clicked, mode, results) },
+                                    onPlay = { clicked, mode ->
+                                        if (UrlParser.isPlaylistMediaItem(clicked)) {
+                                            onOpenPlaylist(clicked)
+                                        } else {
+                                            onPlayItem(clicked, mode, trackQueue)
+                                        }
+                                    },
                                     onDownload = onDownloadItem,
                                     onAddToPlaylist = onAddToPlaylist,
                                     onLongPress = onOpenActions,
@@ -453,9 +548,133 @@ fun SearchScreen(
                                 )
                             }
                         }
+                        if (isLoadingMore) {
+                            item(key = "search_load_more") {
+                                LoadMoreFooterRow(isLoadingMore = true)
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SearchSuggestionsList(
+    query: String,
+    matchingRecents: List<String>,
+    suggestions: List<String>,
+    isLoading: Boolean,
+    bottomPadding: Dp,
+    onSelect: (String) -> Unit,
+    onFill: (String) -> Unit
+) {
+    LazyColumn(
+        contentPadding = PaddingValues(
+            start = 8.dp,
+            end = 8.dp,
+            top = 4.dp,
+            bottom = bottomPadding + 16.dp
+        )
+    ) {
+        items(matchingRecents, key = { "rec_${it.lowercase()}" }) { term ->
+            SearchSuggestionRow(
+                term = term,
+                query = query,
+                isHistory = true,
+                onSelect = { onSelect(term) },
+                onFill = { onFill(term) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        }
+        items(suggestions, key = { "sug_${it.lowercase()}" }) { term ->
+            SearchSuggestionRow(
+                term = term,
+                query = query,
+                isHistory = false,
+                onSelect = { onSelect(term) },
+                onFill = { onFill(term) }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+        }
+        if (matchingRecents.isEmpty() && suggestions.isEmpty()) {
+            if (isLoading) {
+                item(key = "suggestions_loading") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                    }
+                }
+            } else {
+                item(key = "suggestion_fallback_query") {
+                    SearchSuggestionRow(
+                        term = query,
+                        query = query,
+                        isHistory = false,
+                        onSelect = { onSelect(query) },
+                        onFill = { onFill(query) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchSuggestionRow(
+    term: String,
+    query: String,
+    isHistory: Boolean,
+    onSelect: () -> Unit,
+    onFill: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onSelect)
+            .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = if (isHistory) Icons.Rounded.History else Icons.Rounded.Search,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.width(14.dp))
+        Text(
+            text = buildHighlightedSuggestion(term, query),
+            style = MaterialTheme.typography.bodyLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(onClick = onFill) {
+            Icon(
+                imageVector = Icons.Rounded.NorthWest,
+                contentDescription = strings.searchFillSuggestionDesc,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+private fun buildHighlightedSuggestion(term: String, query: String): AnnotatedString {
+    return buildAnnotatedString {
+        if (query.isNotEmpty() && term.startsWith(query, ignoreCase = true) && term.length > query.length) {
+            append(term.substring(0, query.length))
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                append(term.substring(query.length))
+            }
+        } else {
+            append(term)
         }
     }
 }

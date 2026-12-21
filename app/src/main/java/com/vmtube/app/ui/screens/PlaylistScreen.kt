@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -44,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +65,8 @@ import com.vmtube.app.core.i18n.LocalAppStrings
 import com.vmtube.app.core.model.DownloadedMedia
 import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.model.PlaylistDetails
+import com.vmtube.app.ui.components.LazyListInfiniteScrollHandler
+import com.vmtube.app.ui.components.LoadMoreFooterRow
 import com.vmtube.app.ui.components.OfflineStatusBadge
 import com.vmtube.app.ui.components.SwipeToQueueContainer
 import com.vmtube.app.ui.components.VideoWatchProgressBar
@@ -71,10 +75,13 @@ import com.vmtube.app.ui.components.VideoWatchProgressBar
 fun PlaylistScreen(
     playlist: PlaylistDetails?,
     isLoading: Boolean,
+    isLoadingMore: Boolean = false,
+    canLoadMore: Boolean = false,
     errorMessage: String?,
     downloadedMap: Map<String, DownloadedMedia>,
     bottomPadding: Dp,
     onBack: () -> Unit,
+    onLoadMore: () -> Unit = {},
     onPlayAll: (List<MediaItem>, Boolean) -> Unit,
     onPlayTrack: (MediaItem, List<MediaItem>) -> Unit,
     onBatchDownload: (List<MediaItem>) -> Unit,
@@ -89,8 +96,19 @@ fun PlaylistScreen(
     val haptic = LocalHapticFeedback.current
     BackHandler(onBack = onBack)
 
-    var selectedIds by remember(playlist?.id, playlist?.items?.size) {
+    var knownItemIds by remember(playlist?.id) {
         mutableStateOf(playlist?.items?.map { it.id }?.toSet() ?: emptySet())
+    }
+    var selectedIds by remember(playlist?.id) {
+        mutableStateOf(playlist?.items?.map { it.id }?.toSet() ?: emptySet())
+    }
+    LaunchedEffect(playlist?.id, playlist?.items) {
+        val currentIds = playlist?.items?.map { it.id }?.toSet() ?: emptySet()
+        val addedIds = currentIds - knownItemIds
+        if (addedIds.isNotEmpty()) {
+            selectedIds = selectedIds + addedIds
+            knownItemIds = knownItemIds + addedIds
+        }
     }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameDraft by remember(playlist?.title) { mutableStateOf(playlist?.title.orEmpty()) }
@@ -156,8 +174,17 @@ fun PlaylistScreen(
             else -> {
                 val items = playlist.items
                 val selectedItems = items.filter { it.id in selectedIds }
+                val listState = rememberLazyListState()
+                LazyListInfiniteScrollHandler(
+                    listState = listState,
+                    canLoadMore = canLoadMore,
+                    isLoadingMore = isLoadingMore,
+                    bufferItems = 6,
+                    onLoadMore = onLoadMore
+                )
 
                 LazyColumn(
+                    state = listState,
                     contentPadding = PaddingValues(
                         start = 14.dp,
                         end = 14.dp,
@@ -388,6 +415,11 @@ fun PlaylistScreen(
                                 }
                             }
                         }
+                        }
+                    }
+                    if (isLoadingMore) {
+                        item(key = "playlist_load_more") {
+                            LoadMoreFooterRow(isLoadingMore = true)
                         }
                     }
                 }

@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
@@ -67,7 +68,10 @@ import com.vmtube.app.core.model.FeedShelf
 import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.model.PlaybackMode
 import com.vmtube.app.core.model.RecommendationMode
+import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.ui.components.ContentModeToggle
+import com.vmtube.app.ui.components.LazyListInfiniteScrollHandler
+import com.vmtube.app.ui.components.LoadMoreFooterRow
 import com.vmtube.app.ui.components.MediaCompactRow
 import com.vmtube.app.ui.components.MediaMusicSquareCard
 import com.vmtube.app.ui.components.MediaVideoCard
@@ -85,12 +89,15 @@ fun HomeScreen(
     recommendationMode: RecommendationMode,
     isOfflineFallback: Boolean,
     isPrivateBrowsing: Boolean = false,
+    isLoadingMore: Boolean = false,
+    canLoadMore: Boolean = false,
     downloadedMap: Map<String, DownloadedMedia>,
     bottomPadding: androidx.compose.ui.unit.Dp,
     onContentModeChange: (ContentMode) -> Unit,
     onTogglePrivateBrowsing: () -> Unit = {},
     onRecommendationModeChange: (RecommendationMode) -> Unit,
     onRefresh: () -> Unit,
+    onLoadMore: () -> Unit = {},
     onOpenSearch: () -> Unit,
     onOpenGoogleSignIn: () -> Unit,
     onPlayItem: (MediaItem, PlaybackMode?, List<MediaItem>) -> Unit,
@@ -254,7 +261,16 @@ fun HomeScreen(
                         }
                     }
                     else -> {
+                        val listState = rememberLazyListState()
+                        LazyListInfiniteScrollHandler(
+                            listState = listState,
+                            canLoadMore = canLoadMore,
+                            isLoadingMore = isLoadingMore,
+                            bufferItems = 3,
+                            onLoadMore = onLoadMore
+                        )
                         LazyColumn(
+                            state = listState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(
                                 start = 14.dp,
@@ -362,29 +378,31 @@ fun HomeScreen(
                                 }
                             }
 
-                            shelves.forEach { shelf ->
-                                item(key = "title_${shelf.id}") {
-                                    Text(
-                                        text = shelf.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(top = 4.dp)
-                                    )
+                            shelves.forEachIndexed { shelfIndex, shelf ->
+                                if (shelf.title.isNotBlank()) {
+                                    item(key = "title_${shelfIndex}_${shelf.id}") {
+                                        Text(
+                                            text = shelf.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        )
+                                    }
                                 }
 
                                 if (shelf.isHorizontal) {
-                                    item(key = "row_${shelf.id}") {
+                                    item(key = "row_${shelfIndex}_${shelf.id}") {
                                         LazyRow(
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            items(shelf.items, key = { "${shelf.id}_${it.id}" }) { media ->
+                                            items(shelf.items, key = { "${shelfIndex}_${shelf.id}_${it.id}" }) { media ->
                                                 if (animatedMode == ContentMode.YOUTUBE_MUSIC) {
                                                     MediaMusicSquareCard(
                                                         item = media,
                                                         downloaded = downloadedMap[media.id],
                                                         onPlay = { clicked, mode ->
-                                                            if (clicked.isPlaylist) onOpenPlaylist(clicked)
-                                                            else onPlayItem(clicked, mode, shelf.items.filterNot { it.isPlaylist })
+                                                            if (UrlParser.isPlaylistMediaItem(clicked)) onOpenPlaylist(clicked)
+                                                            else onPlayItem(clicked, mode, shelf.items.filterNot { UrlParser.isPlaylistMediaItem(it) })
                                                         },
                                                         onDownload = onDownloadItem,
                                                         onLongPress = onOpenActions
@@ -395,8 +413,8 @@ fun HomeScreen(
                                                             item = media,
                                                             downloaded = downloadedMap[media.id],
                                                             onPlay = { clicked, mode ->
-                                                                if (clicked.isPlaylist) onOpenPlaylist(clicked)
-                                                                else onPlayItem(clicked, mode, shelf.items.filterNot { it.isPlaylist })
+                                                                if (UrlParser.isPlaylistMediaItem(clicked)) onOpenPlaylist(clicked)
+                                                                else onPlayItem(clicked, mode, shelf.items.filterNot { UrlParser.isPlaylistMediaItem(it) })
                                                             },
                                                             onDownload = onDownloadItem,
                                                             onAddToPlaylist = onAddToPlaylist,
@@ -410,15 +428,15 @@ fun HomeScreen(
                                 } else {
                                     items(
                                         items = shelf.items,
-                                        key = { "${shelf.id}_${it.id}" }
+                                        key = { "${shelfIndex}_${shelf.id}_${it.id}" }
                                     ) { media ->
                                         if (animatedMode == ContentMode.YOUTUBE_MUSIC) {
                                             MediaCompactRow(
                                                 item = media,
                                                 downloaded = downloadedMap[media.id],
                                                 onPlay = { clicked, mode ->
-                                                    if (clicked.isPlaylist) onOpenPlaylist(clicked)
-                                                    else onPlayItem(clicked, mode ?: PlaybackMode.AUDIO, shelf.items.filterNot { it.isPlaylist })
+                                                    if (UrlParser.isPlaylistMediaItem(clicked)) onOpenPlaylist(clicked)
+                                                    else onPlayItem(clicked, mode ?: PlaybackMode.AUDIO, shelf.items.filterNot { UrlParser.isPlaylistMediaItem(it) })
                                                 },
                                                 onDownload = onDownloadItem,
                                                 onAddToPlaylist = onAddToPlaylist,
@@ -430,8 +448,8 @@ fun HomeScreen(
                                                 item = media,
                                                 downloaded = downloadedMap[media.id],
                                                 onPlay = { clicked, mode ->
-                                                    if (clicked.isPlaylist) onOpenPlaylist(clicked)
-                                                    else onPlayItem(clicked, mode, shelf.items.filterNot { it.isPlaylist })
+                                                    if (UrlParser.isPlaylistMediaItem(clicked)) onOpenPlaylist(clicked)
+                                                    else onPlayItem(clicked, mode, shelf.items.filterNot { UrlParser.isPlaylistMediaItem(it) })
                                                 },
                                                 onDownload = onDownloadItem,
                                                 onAddToPlaylist = onAddToPlaylist,
@@ -440,6 +458,11 @@ fun HomeScreen(
                                             )
                                         }
                                     }
+                                }
+                            }
+                            if (isLoadingMore) {
+                                item(key = "home_load_more") {
+                                    LoadMoreFooterRow(isLoadingMore = true)
                                 }
                             }
                         }

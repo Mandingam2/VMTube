@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,6 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,8 +77,10 @@ import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.model.MediaKind
 import com.vmtube.app.core.model.PlaybackMode
 import com.vmtube.app.core.model.VideoWatchProgress
+import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.core.util.WatchProgressPolicy
 import com.vmtube.app.ui.theme.SuccessGreen
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -92,7 +98,7 @@ fun VideoWatchProgressBar(
     val fraction = WatchProgressPolicy.resolveProgressBarFraction(
         local = local,
         remoteWatchedPercentHint = item.watchedPercentHint,
-        isPlaylist = item.isPlaylist
+        isPlaylist = UrlParser.isPlaylistMediaItem(item)
     ) ?: return
 
     Box(
@@ -255,6 +261,7 @@ fun MediaVideoCard(
         enabled = onSwipeToQueue != null,
         modifier = modifier
     ) {
+        val isPlaylist = UrlParser.isPlaylistMediaItem(item)
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -282,32 +289,12 @@ fun MediaVideoCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
-                if (item.isPlaylist) {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.78f),
-                        shape = RoundedCornerShape(8.dp),
+                if (isPlaylist) {
+                    PlaylistOverlayBadge(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.PlaylistPlay,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = strings.playlistBadge,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
-                            )
-                        }
-                    }
+                    )
                 }
                 if (downloaded != null) {
                     OfflineStatusBadge(
@@ -369,7 +356,7 @@ fun MediaVideoCard(
                     }
                 }
 
-                if (!item.isPlaylist) {
+                if (!isPlaylist) {
                     IconButton(onClick = { onDownload(item) }) {
                         Icon(
                             imageVector = Icons.Rounded.Download,
@@ -418,6 +405,7 @@ fun MediaMusicSquareCard(
     onLongPress: ((MediaItem) -> Unit)? = null
 ) {
     val haptic = LocalHapticFeedback.current
+    val isPlaylist = UrlParser.isPlaylistMediaItem(item)
     Column(
         modifier = modifier
             .width(152.dp)
@@ -445,6 +433,13 @@ fun MediaMusicSquareCard(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+            if (isPlaylist) {
+                PlaylistOverlayBadge(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                )
+            }
             if (downloaded != null) {
                 OfflineStatusBadge(
                     downloaded = downloaded,
@@ -453,7 +448,7 @@ fun MediaMusicSquareCard(
                         .padding(6.dp)
                 )
             }
-            if (!item.isPlaylist) {
+            if (!isPlaylist) {
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = Color.Black.copy(alpha = 0.65f),
@@ -532,7 +527,8 @@ fun MediaCompactRow(
                 .padding(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val isSquareArt = item.mediaKind == MediaKind.SONG ||
+            val isPlaylist = UrlParser.isPlaylistMediaItem(item)
+            val isSquareArt = isPlaylist || item.mediaKind == MediaKind.SONG ||
                 ("googleusercontent.com" in item.thumbnailUrl.lowercase() || "ggpht.com" in item.thumbnailUrl.lowercase())
 
             Box(
@@ -566,7 +562,7 @@ fun MediaCompactRow(
                         )
                     }
                 }
-                if (!isSquareArt) {
+                if (!isSquareArt && !isPlaylist) {
                     VideoWatchProgressBar(
                         item = item,
                         modifier = Modifier.align(Alignment.BottomCenter),
@@ -597,13 +593,15 @@ fun MediaCompactRow(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (item.mediaKind != MediaKind.UNKNOWN || downloaded != null) {
+                if (isPlaylist || item.mediaKind != MediaKind.UNKNOWN || downloaded != null) {
                     Spacer(Modifier.height(4.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        if (item.mediaKind == MediaKind.SONG || item.mediaKind == MediaKind.VIDEO) {
+                        if (isPlaylist) {
+                            PlaylistPillBadge()
+                        } else if (item.mediaKind == MediaKind.SONG || item.mediaKind == MediaKind.VIDEO) {
                             MediaKindPillBadge(mediaKind = item.mediaKind)
                         }
                         if (downloaded != null) {
@@ -613,7 +611,7 @@ fun MediaCompactRow(
                 }
             }
 
-            if (!item.isPlaylist) {
+            if (!isPlaylist) {
                 IconButton(onClick = { onDownload(item) }) {
                     Icon(
                         imageVector = Icons.Rounded.Download,
@@ -743,7 +741,7 @@ private fun MediaItemDropdownMenu(
 ) {
     val strings = LocalAppStrings.current
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        if (!item.isPlaylist) {
+        if (!UrlParser.isPlaylistMediaItem(item)) {
             DropdownMenuItem(
                 text = { Text(strings.playVideoBtn) },
                 leadingIcon = { Icon(Icons.Rounded.Videocam, contentDescription = null) },
@@ -786,5 +784,118 @@ private fun MediaItemDropdownMenu(
                 }
             )
         }
+    }
+}
+
+@Composable
+private fun PlaylistOverlayBadge(modifier: Modifier = Modifier) {
+    val strings = LocalAppStrings.current
+    Surface(
+        color = Color.Black.copy(alpha = 0.78f),
+        shape = RoundedCornerShape(8.dp),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                Icons.AutoMirrored.Rounded.PlaylistPlay,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(15.dp)
+            )
+            Text(
+                text = strings.playlistBadge,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistPillBadge(modifier: Modifier = Modifier) {
+    val strings = LocalAppStrings.current
+    Surface(
+        modifier = modifier,
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        shape = RoundedCornerShape(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(12.dp)
+            )
+            Text(
+                text = strings.playlistBadge,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+fun LazyListInfiniteScrollHandler(
+    listState: LazyListState,
+    canLoadMore: Boolean,
+    isLoadingMore: Boolean,
+    bufferItems: Int = 4,
+    onLoadMore: () -> Unit
+) {
+    val currentCanLoadMore by rememberUpdatedState(canLoadMore)
+    val currentIsLoadingMore by rememberUpdatedState(isLoadingMore)
+    val currentOnLoadMore by rememberUpdatedState(onLoadMore)
+
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val layoutInfo = listState.layoutInfo
+            val totalCount = layoutInfo.totalItemsCount
+            val lastVisibleIndex = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val nearEnd = totalCount > 0 && lastVisibleIndex >= (totalCount - 1 - bufferItems)
+            nearEnd && currentCanLoadMore && !currentIsLoadingMore
+        }
+            .distinctUntilChanged()
+            .collect { shouldTrigger ->
+                if (shouldTrigger) {
+                    currentOnLoadMore()
+                }
+            }
+    }
+}
+
+@Composable
+fun LoadMoreFooterRow(
+    isLoadingMore: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (!isLoadingMore) return
+    val strings = LocalAppStrings.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 14.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(18.dp),
+            strokeWidth = 2.dp
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = strings.loadingMoreLabel,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }

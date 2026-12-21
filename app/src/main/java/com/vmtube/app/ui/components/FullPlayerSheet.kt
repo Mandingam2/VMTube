@@ -177,6 +177,7 @@ fun FullPlayerSheet(
     onAddToQueue: (MediaItem) -> Unit,
     onMoreActions: (MediaItem) -> Unit,
     onRefreshSuggestions: () -> Unit,
+    onLoadMoreSuggestions: () -> Unit = {},
     onToggleRomaji: () -> Unit,
     onSaveLyricsOffline: () -> Unit,
     onDeleteLyricsOffline: () -> Unit,
@@ -1430,7 +1431,8 @@ fun FullPlayerSheet(
             onAddToPlaylist = onAddToPlaylistClick,
             onRateVideo = onRateVideo,
             onMoreActions = onMoreActions,
-            onRefreshSuggestions = onRefreshSuggestions
+            onRefreshSuggestions = onRefreshSuggestions,
+            onLoadMoreSuggestions = onLoadMoreSuggestions
         )
     }
     if (showSubtitlesSheet) {

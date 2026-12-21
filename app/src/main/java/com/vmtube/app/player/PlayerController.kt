@@ -59,6 +59,7 @@ import com.vmtube.app.core.util.PlaybackTransitionEngine
 import com.vmtube.app.core.util.PrivacyPolicy
 import com.vmtube.app.core.util.QueueEditor
 import com.vmtube.app.core.util.SubtitleParser
+import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.core.util.WatchProgressPolicy
 import com.vmtube.app.data.db.VmTubeDatabase
 import com.vmtube.app.data.engine.YtDlpEngine
@@ -105,6 +106,8 @@ data class PlayerUiState(
     val autoplayEnabled: Boolean = true,
     val suggestions: List<MediaItem> = emptyList(),
     val isLoadingSuggestions: Boolean = false,
+    val isLoadingMoreSuggestions: Boolean = false,
+    val canLoadMoreSuggestions: Boolean = true,
     val isLoadingAutoplay: Boolean = false,
     val playbackMode: PlaybackMode = PlaybackMode.VIDEO,
     val isOffline: Boolean = false,
@@ -312,6 +315,8 @@ class PlayerController(
     private var subtitleJob: Job? = null
     private var watchHistorySyncJob: Job? = null
     private var suggestionsJob: Job? = null
+    private var suggestionsMoreJob: Job? = null
+    private val triedSuggestionSeeds = hashSetOf<String>()
     private var preloadingKey: PreloadKey? = null
     private var preloadedTrack: PreloadedTrack? = null
     private var failedPreloadKey: PreloadKey? = null
@@ -762,6 +767,10 @@ class PlayerController(
         transitionDirection: Int? = null,
         useSavedProgress: Boolean = true
     ) {
+        if (UrlParser.isPlaylistMediaItem(item)) {
+            logger.warn("PlayerController", "Ignored direct playItem for playlist/mix id=${item.id}")
+            return
+        }
         saveCurrentVideoWatchProgress()
         val token = playGeneration.incrementAndGet()
         ensureServiceConnected()
@@ -778,6 +787,8 @@ class PlayerController(
         likeStatusJob?.cancel()
         subtitleJob?.cancel()
         suggestionsJob?.cancel()
+        suggestionsMoreJob?.cancel()
+        triedSuggestionSeeds.clear()
         activeSubtitleCues = emptyList()
         skippedSegmentIds.clear()
         suppressedSegmentIds.clear()
@@ -884,6 +895,8 @@ class PlayerController(
                 hasManualAudioCounterpart = manualOverride?.hasAudioOverride == true,
                 suggestions = emptyList(),
                 isLoadingSuggestions = !normalizedItem.isPlaylist,
+                isLoadingMoreSuggestions = false,
+                canLoadMoreSuggestions = !normalizedItem.isPlaylist,
                 isLoadingAutoplay = false,
                 lyrics = null,
                 isLoadingLyrics = !normalizedItem.isPlaylist,
@@ -1998,6 +2011,8 @@ class PlayerController(
         playToken: Long
     ) {
         suggestionsJob?.cancel()
+        suggestionsMoreJob?.cancel()
+        triedSuggestionSeeds.clear()
         val snapshot = _uiState.value
         val needsAutoplayTopUp = snapshot.autoplayEnabled &&
             (snapshot.queue.lastIndex - snapshot.queueIndex) <= 3
@@ -2005,6 +2020,8 @@ class PlayerController(
             if (cur.currentItem?.id != item.id) cur
             else cur.copy(
                 isLoadingSuggestions = true,
+                isLoadingMoreSuggestions = false,
+                canLoadMoreSuggestions = true,
                 isLoadingAutoplay = needsAutoplayTopUp
             )
         }
@@ -2018,6 +2035,8 @@ class PlayerController(
                 } else {
                     item.counterpartVideoId ?: item.id
                 }
+                triedSuggestionSeeds.add(item.id)
+                triedSuggestionSeeds.add(seedId)
                 val cookieForMode = if (settings.privateBrowsingEnabled) {
                     null
                 } else when (settings.recommendationMode) {
@@ -2038,7 +2057,7 @@ class PlayerController(
                     )
                 }.getOrDefault(emptyList())
                 primary.forEach { rel ->
-                    if (!rel.isPlaylist && rel.id.isNotBlank() && seen.add(rel.id)) {
+                    if (!UrlParser.isPlaylistMediaItem(rel) && rel.id.isNotBlank() && seen.add(rel.id)) {
                         results.add(rel)
                     }
                 }
@@ -2054,7 +2073,7 @@ class PlayerController(
                         )
                     }.getOrDefault(emptyList())
                     fallbackYt.forEach { rel ->
-                        if (!rel.isPlaylist && rel.id.isNotBlank() && seen.add(rel.id)) {
+                        if (!UrlParser.isPlaylistMediaItem(rel) && rel.id.isNotBlank() && seen.add(rel.id)) {
                             results.add(rel)
                         }
                     }
@@ -2062,9 +2081,10 @@ class PlayerController(
 
                 if (settings.recommendationMode == RecommendationMode.BOTH && results.size < 10) {
                     val localSeed = database.history.value
-                        .firstOrNull { it.contentMode == targetContentMode && it.mediaId !in seen }
-                        ?: database.history.value.firstOrNull { it.mediaId !in seen }
+                        .firstOrNull { it.contentMode == targetContentMode && it.mediaId !in seen && !UrlParser.isProbablePlaylistId(it.mediaId) }
+                        ?: database.history.value.firstOrNull { it.mediaId !in seen && !UrlParser.isProbablePlaylistId(it.mediaId) }
                     if (localSeed != null) {
+                        triedSuggestionSeeds.add(localSeed.mediaId)
                         val historyRelated = runCatching {
                             innertubeClient.fetchRelatedItems(
                                 videoId = localSeed.mediaId,
@@ -2075,7 +2095,7 @@ class PlayerController(
                             )
                         }.getOrDefault(emptyList())
                         historyRelated.forEach { rel ->
-                            if (!rel.isPlaylist && rel.id.isNotBlank() && seen.add(rel.id)) {
+                            if (!UrlParser.isPlaylistMediaItem(rel) && rel.id.isNotBlank() && seen.add(rel.id)) {
                                 results.add(rel)
                             }
                         }
@@ -2098,7 +2118,7 @@ class PlayerController(
                         .filter { it.contentMode == targetContentMode }
                         .map { it.toMediaItem() }
                         .forEach { hist ->
-                            if (hist.id.isNotBlank() && seen.add(hist.id)) {
+                            if (!UrlParser.isPlaylistMediaItem(hist) && hist.id.isNotBlank() && seen.add(hist.id)) {
                                 results.add(hist)
                             }
                         }
@@ -2120,6 +2140,10 @@ class PlayerController(
                     val base = cur.copy(
                         suggestions = normalizedSuggestions,
                         isLoadingSuggestions = false,
+                        isLoadingMoreSuggestions = false,
+                        canLoadMoreSuggestions = normalizedSuggestions.isNotEmpty() || database.history.value.any {
+                            it.mediaId !in triedSuggestionSeeds && !UrlParser.isProbablePlaylistId(it.mediaId)
+                        },
                         isLoadingAutoplay = false
                     )
                     if (shouldAutoAppend) {
@@ -2153,7 +2177,145 @@ class PlayerController(
                 logger.warn("PlayerController", "Failed to load suggestions for ${item.id}", t)
                 _uiState.update { cur ->
                     if (cur.currentItem?.id == item.id) {
-                        cur.copy(isLoadingSuggestions = false, isLoadingAutoplay = false)
+                        cur.copy(isLoadingSuggestions = false, isLoadingMoreSuggestions = false, isLoadingAutoplay = false)
+                    } else {
+                        cur
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadMoreSuggestions() {
+        val snapshot = _uiState.value
+        val item = snapshot.currentItem ?: return
+        if (UrlParser.isPlaylistMediaItem(item) ||
+            snapshot.isLoadingSuggestions ||
+            snapshot.isLoadingMoreSuggestions ||
+            !snapshot.canLoadMoreSuggestions
+        ) {
+            return
+        }
+        val playToken = playGeneration.get()
+        val targetContentMode = resolveSuggestionContentMode(item, snapshot.playbackMode)
+
+        fun collectCandidateSeeds(suggestions: List<MediaItem>): List<String> {
+            val fromSuggestions = suggestions.asReversed().map { it.id }
+            val fromHistorySameMode = database.history.value
+                .filter { it.contentMode == targetContentMode }
+                .map { it.mediaId }
+            val fromHistoryOther = database.history.value.map { it.mediaId }
+            return (fromSuggestions + fromHistorySameMode + fromHistoryOther)
+                .distinct()
+                .filter { it.isNotBlank() && it !in triedSuggestionSeeds && !UrlParser.isProbablePlaylistId(it) }
+        }
+
+        val initialSeeds = collectCandidateSeeds(snapshot.suggestions)
+        if (initialSeeds.isEmpty()) {
+            _uiState.update { cur ->
+                if (cur.currentItem?.id == item.id) cur.copy(canLoadMoreSuggestions = false) else cur
+            }
+            return
+        }
+
+        _uiState.update { cur ->
+            if (cur.currentItem?.id != item.id) cur
+            else cur.copy(isLoadingMoreSuggestions = true)
+        }
+
+        suggestionsMoreJob?.cancel()
+        suggestionsMoreJob = scope.launch {
+            try {
+                val settings = settingsRepository.current()
+                val cookieForMode = if (settings.privateBrowsingEnabled) {
+                    null
+                } else when (settings.recommendationMode) {
+                    RecommendationMode.LOCAL_OFFLINE -> null
+                    RecommendationMode.ONLINE_GOOGLE, RecommendationMode.BOTH -> settings.googleCookieHeader
+                }
+
+                val existingIds = (_uiState.value.suggestions.map { it.id } + item.id).toHashSet()
+                val appended = mutableListOf<MediaItem>()
+                var attempts = 0
+                val seedsQueue = ArrayDeque(initialSeeds)
+                while (seedsQueue.isNotEmpty() && attempts < 3 && appended.size < 18) {
+                    val seed = seedsQueue.removeFirst()
+                    if (!triedSuggestionSeeds.add(seed)) continue
+                    attempts++
+                    val fetched = runCatching {
+                        innertubeClient.fetchRelatedItems(
+                            videoId = seed,
+                            mode = targetContentMode,
+                            language = settings.language,
+                            cookieHeader = cookieForMode,
+                            limit = 18
+                        )
+                    }.getOrDefault(emptyList())
+                    fetched.forEach { rel ->
+                        if (!UrlParser.isPlaylistMediaItem(rel) &&
+                            rel.id.isNotBlank() &&
+                            existingIds.add(rel.id)
+                        ) {
+                            appended.add(
+                                rel.copy(
+                                    thumbnailUrl = CounterpartMatcher.normalizeHighResThumbnail(rel.thumbnailUrl, rel.id)
+                                )
+                            )
+                        }
+                    }
+                }
+
+                if (playToken != playGeneration.get()) return@launch
+                var appendedToQueue = false
+                _uiState.update { cur ->
+                    if (playToken != playGeneration.get() || cur.currentItem?.id != item.id) {
+                        return@update cur
+                    }
+                    val merged = if (appended.isEmpty()) {
+                        cur.suggestions
+                    } else {
+                        val curSeen = cur.suggestions.mapTo(HashSet()) { it.id }
+                        cur.suggestions + appended.filter { curSeen.add(it.id) }
+                    }
+                    val stillHasSeeds = collectCandidateSeeds(merged).isNotEmpty()
+                    val base = cur.copy(
+                        suggestions = merged,
+                        isLoadingMoreSuggestions = false,
+                        canLoadMoreSuggestions = stillHasSeeds
+                    )
+                    val remainingAfter = cur.queue.lastIndex - cur.queueIndex
+                    if (cur.autoplayEnabled && remainingAfter <= 3 && appended.isNotEmpty()) {
+                        val res = QueueEditor.appendAutoplay(
+                            queue = cur.queue,
+                            currentIndex = cur.queueIndex,
+                            candidates = appended,
+                            origins = cur.queueOrigins,
+                            maxToAdd = 8
+                        )
+                        if (res.queue.size > cur.queue.size) {
+                            appendedToQueue = true
+                            base.copy(
+                                queue = res.queue,
+                                queueIndex = res.queueIndex,
+                                queueOrigins = res.origins
+                            )
+                        } else {
+                            base
+                        }
+                    } else {
+                        base
+                    }
+                }
+                if (appendedToQueue) {
+                    persistCurrentSessionNow()
+                    invalidatePreloadIfUpcomingChanged()
+                }
+            } catch (_: CancellationException) {
+            } catch (t: Throwable) {
+                logger.warn("PlayerController", "Failed to load more suggestions for ${item.id}", t)
+                _uiState.update { cur ->
+                    if (cur.currentItem?.id == item.id) {
+                        cur.copy(isLoadingMoreSuggestions = false)
                     } else {
                         cur
                     }
@@ -3653,9 +3815,8 @@ class PlayerController(
         likeStatusJob?.cancel()
         subtitleJob?.cancel()
         suggestionsJob?.cancel()
-        activeSubtitleCues = emptyList()
-        skippedSegmentIds.clear()
-        suppressedSegmentIds.clear()
+        suggestionsMoreJob?.cancel()
+        triedSuggestionSeeds.clear()
         streamRetryCount = 0
         activeLoadedStreamId = preloaded.loadedStreamId
 
@@ -3716,6 +3877,8 @@ class PlayerController(
                 hasManualAudioCounterpart = manualOverride?.hasAudioOverride == true,
                 suggestions = emptyList(),
                 isLoadingSuggestions = !item.isPlaylist,
+                isLoadingMoreSuggestions = false,
+                canLoadMoreSuggestions = !item.isPlaylist,
                 isLoadingAutoplay = false,
                 lyrics = null,
                 isLoadingLyrics = !item.isPlaylist,
@@ -3885,6 +4048,8 @@ class PlayerController(
         likeStatusJob?.cancel()
         subtitleJob?.cancel()
         suggestionsJob?.cancel()
+        suggestionsMoreJob?.cancel()
+        triedSuggestionSeeds.clear()
         metadataPublishJob?.cancel()
         deckA.stop()
         deckA.clearMediaItems()

@@ -36,6 +36,8 @@ object UrlParser {
     private val YOUTU_BE_REGEX = Regex("""https?://(?:www\.)?youtu\.be/([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
     private val PATH_VIDEO_REGEX = Regex("""https?://(?:www\.|m\.|music\.)?youtube\.com/(?:shorts|live|embed|v)/([A-Za-z0-9_-]{11})""", RegexOption.IGNORE_CASE)
     private val MUSIC_BROWSE_PLAYLIST_REGEX = Regex("""https?://music\.youtube\.com/browse/(VL[A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+    private val SPECIAL_PLAYLIST_IDS = setOf("WL", "LL", "LM", "RDMM")
+    private val PLAYLIST_ID_PREFIXES = listOf("PL", "OL", "RD", "UU", "FL", "CL", "EL")
 
     fun extractFirstUrl(rawText: String?): String? {
         val text = rawText?.trim().orEmpty()
@@ -176,6 +178,32 @@ object UrlParser {
     fun isMixPlaylistId(listId: String?): Boolean {
         val id = listId?.trim().orEmpty()
         return id.startsWith("RD", ignoreCase = true)
+    }
+
+    fun isProbablePlaylistId(rawId: String?): Boolean {
+        val raw = rawId?.trim().orEmpty()
+        if (raw.isEmpty()) return false
+        if (VIDEO_ID_REGEX.matches(raw)) {
+            return raw.startsWith("VL", ignoreCase = true)
+        }
+        val clean = raw.removePrefix("VL")
+        if (raw.startsWith("VL", ignoreCase = true) && clean.isNotBlank()) return true
+        if (clean in SPECIAL_PLAYLIST_IDS) return true
+        return clean.length >= 13 && PLAYLIST_ID_PREFIXES.any { clean.startsWith(it, ignoreCase = true) }
+    }
+
+    fun isPlaylistMediaItem(item: MediaItem): Boolean {
+        return item.isPlaylist ||
+            isProbablePlaylistId(item.playlistId) ||
+            isProbablePlaylistId(item.id)
+    }
+
+    fun resolvePlaylistOpenTarget(item: MediaItem): Pair<String, String?> {
+        val rawListId = (item.playlistId?.takeIf { it.isNotBlank() } ?: item.id)
+            .trim()
+            .removePrefix("VL")
+        val seedVideoId = extractVideoId(item.url)?.takeUnless { isProbablePlaylistId(it) }
+        return rawListId to seedVideoId
     }
 
     fun formatDuration(seconds: Long?): String {
