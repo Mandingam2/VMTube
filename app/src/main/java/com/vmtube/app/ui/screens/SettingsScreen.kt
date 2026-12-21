@@ -92,6 +92,7 @@ import com.vmtube.app.core.model.ThemePreference
 import com.vmtube.app.core.model.VideoContainer
 import com.vmtube.app.data.network.AppUpdateStatus
 import com.vmtube.app.data.network.AppUpdateUiState
+import com.vmtube.app.ui.components.TvCastInstallGuide
 import com.vmtube.app.ui.theme.LocalThemePalette
 import com.vmtube.app.ui.theme.SuccessGreen
 import com.vmtube.app.ui.theme.paletteFor
@@ -1286,6 +1287,13 @@ fun SettingsScreen(
                         }
                         else -> Unit
                     }
+                }
+            }
+
+            // 5.9 Android TV Companion App (VMTube Cast)
+            item {
+                SettingsCard(title = strings.castTvInstallSection) {
+                    TvCastInstallGuide()
                 }
             }
 

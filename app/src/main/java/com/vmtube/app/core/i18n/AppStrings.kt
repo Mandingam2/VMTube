@@ -470,6 +470,21 @@ interface AppStrings {
     val castManageBtn: String
     val castSyncSubtitleHint: String
 
+    val castTvInstallSection: String
+    val castTvInstallHelpToggle: String
+    val castTvInstallSubtitle: String
+    val castTvDownloaderCodeLabel: String
+    val castTvCopyCodeBtn: String
+    val castTvCopyApkLinkBtn: String
+    val castTvDownloadApkBtn: String
+    val castTvCodeCopiedToast: String
+    val castTvLinkCopiedToast: String
+    val castTvInstallStep1: String
+    val castTvInstallStep2: String
+    val castTvInstallStep3: String
+    val castTvInstallStep4: String
+    val castTvAutoUpdateNote: String
+
     fun sponsorCategoryLabel(category: SponsorBlockCategory): String
 }
 
@@ -967,6 +982,21 @@ object FrStrings : AppStrings {
     override val castRescanBtn = "Actualiser"
     override val castManageBtn = "Gérer"
     override val castSyncSubtitleHint = "Audio, vidéo, sous-titres et fondu synchronisés avec le téléphone."
+
+    override val castTvInstallSection = "Application Android TV (VMTube Cast)"
+    override val castTvInstallHelpToggle = "Comment installer VMTube Cast sur la TV ?"
+    override val castTvInstallSubtitle = "Installez l'application compagnon VMTube Cast sur Android TV, Google TV ou Fire TV pour diffuser musiques, vidéos, paroles et fondus enchaînés."
+    override val castTvDownloaderCodeLabel = "Code Downloader (AFTVnews)"
+    override val castTvCopyCodeBtn = "Copier"
+    override val castTvCopyApkLinkBtn = "Copier le lien APK"
+    override val castTvDownloadApkBtn = "Télécharger l'APK"
+    override val castTvCodeCopiedToast = "Code Downloader 3565918 copié"
+    override val castTvLinkCopiedToast = "Lien APK VMTube Cast copié"
+    override val castTvInstallStep1 = "1. Installez « Downloader by AFTVnews » depuis le Play Store sur votre TV."
+    override val castTvInstallStep2 = "2. Ouvrez Downloader et saisissez le code 3565918 (ou l'URL directe APK)."
+    override val castTvInstallStep3 = "3. Autorisez « Sources inconnues » pour Downloader puis installez VMTube Cast."
+    override val castTvInstallStep4 = "4. Lancez VMTube Cast sur le même Wi-Fi que votre téléphone, puis appuyez sur l'icône Cast."
+    override val castTvAutoUpdateNote = "Les futures mises à jour de VMTube Cast s'installent ensuite directement depuis le menu de la TV."
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
@@ -1472,6 +1502,21 @@ object EnStrings : AppStrings {
     override val castRescanBtn = "Rescan"
     override val castManageBtn = "Manage"
     override val castSyncSubtitleHint = "Audio, video, subtitles, and crossfade synced with phone."
+
+    override val castTvInstallSection = "Android TV App (VMTube Cast)"
+    override val castTvInstallHelpToggle = "How to install VMTube Cast on TV?"
+    override val castTvInstallSubtitle = "Install the VMTube Cast companion app on Android TV, Google TV, or Fire TV to cast music, videos, lyrics, and smooth crossfades."
+    override val castTvDownloaderCodeLabel = "Downloader Code (AFTVnews)"
+    override val castTvCopyCodeBtn = "Copy"
+    override val castTvCopyApkLinkBtn = "Copy APK link"
+    override val castTvDownloadApkBtn = "Download APK"
+    override val castTvCodeCopiedToast = "Downloader code 3565918 copied"
+    override val castTvLinkCopiedToast = "VMTube Cast APK link copied"
+    override val castTvInstallStep1 = "1. Install \"Downloader by AFTVnews\" from the Play Store on your TV."
+    override val castTvInstallStep2 = "2. Open Downloader and enter code 3565918 (or the direct APK URL)."
+    override val castTvInstallStep3 = "3. Allow \"Unknown sources\" for Downloader and install VMTube Cast."
+    override val castTvInstallStep4 = "4. Open VMTube Cast on the same Wi-Fi as your phone, then tap the Cast icon."
+    override val castTvAutoUpdateNote = "Future VMTube Cast updates can then be installed directly from the TV app menu."
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
