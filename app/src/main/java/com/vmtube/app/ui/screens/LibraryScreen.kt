@@ -54,6 +54,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
@@ -97,6 +98,7 @@ import com.vmtube.app.ui.components.MediaCompactRow
 import com.vmtube.app.ui.components.OfflineStatusBadge
 import com.vmtube.app.ui.components.SwipeToQueueContainer
 import com.vmtube.app.ui.components.VideoWatchProgressBar
+import com.vmtube.app.ui.components.rememberUiWindowMetrics
 import com.vmtube.app.ui.theme.InfoBlue
 import com.vmtube.app.ui.theme.SuccessGreen
 
@@ -137,6 +139,8 @@ fun LibraryScreen(
     onSwipeToQueue: (MediaItem) -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val metrics = rememberUiWindowMetrics()
+    val topBtnSize = if (metrics.isCompactWidth) 32.dp else 36.dp
     val haptic = LocalHapticFeedback.current
     var selectedTab by remember { mutableIntStateOf(0) }
     val tabs = listOf(
@@ -173,7 +177,7 @@ fun LibraryScreen(
                 Spacer(Modifier.width(2.dp))
                 IconButton(
                     onClick = onTogglePrivateBrowsing,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(topBtnSize)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.VisibilityOff,
@@ -183,14 +187,14 @@ fun LibraryScreen(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(if (metrics.isCompactWidth) 19.dp else 20.dp)
                     )
                 }
                 if (isGoogleSignedIn) {
                     IconButton(
                         onClick = onRefreshGoogleSync,
                         enabled = !isSyncingGoogle,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(topBtnSize)
                     ) {
                         if (isSyncingGoogle) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -198,7 +202,7 @@ fun LibraryScreen(
                             Icon(
                                 Icons.Rounded.Refresh,
                                 contentDescription = strings.googleSyncNowBtn,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(if (metrics.isCompactWidth) 19.dp else 20.dp)
                             )
                         }
                     }
@@ -207,7 +211,7 @@ fun LibraryScreen(
             }
         )
 
-        PrimaryTabRow(selectedTabIndex = selectedTab) {
+        val renderTabs: @Composable () -> Unit = {
             tabs.forEachIndexed { idx, label ->
                 val countSuffix = when (idx) {
                     1 -> jobs.count {
@@ -221,8 +225,27 @@ fun LibraryScreen(
                 Tab(
                     selected = selectedTab == idx,
                     onClick = { selectedTab = idx },
-                    text = { Text("$label$countSuffix", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    text = {
+                        Text(
+                            text = "$label$countSuffix",
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 )
+            }
+        }
+        if (metrics.effectiveWidthDp < 420f) {
+            PrimaryScrollableTabRow(
+                selectedTabIndex = selectedTab,
+                edgePadding = 10.dp
+            ) {
+                renderTabs()
+            }
+        } else {
+            PrimaryTabRow(selectedTabIndex = selectedTab) {
+                renderTabs()
             }
         }
 
@@ -285,10 +308,10 @@ fun LibraryScreen(
                         }
                         if (hasPendingOrActive || hasFinished) {
                             item(key = "download_queue_controls") {
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     if (hasPendingOrActive) {
                                         FilledTonalButton(
@@ -306,15 +329,15 @@ fun LibraryScreen(
                                                     strings.queueResumeDownloadsBtn
                                                 } else {
                                                     strings.queuePauseDownloadsBtn
-                                                }
+                                                },
+                                                maxLines = 1,
+                                                softWrap = false
                                             )
                                         }
-                                    } else {
-                                        Spacer(Modifier.width(1.dp))
                                     }
                                     if (hasFinished) {
                                         TextButton(onClick = onClearCompletedJobs) {
-                                            Text(strings.queueClearFinishedBtn)
+                                            Text(strings.queueClearFinishedBtn, maxLines = 1, softWrap = false)
                                         }
                                     }
                                 }
@@ -387,18 +410,18 @@ fun LibraryScreen(
             2 -> {
                 // History tab (Local + optional Google Sync)
                 Column(modifier = Modifier.fillMaxSize()) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
                                 selected = historySubTab == 0,
                                 onClick = { historySubTab = 0 },
-                                label = { Text(strings.historyLocalTab) }
+                                label = { Text(strings.historyLocalTab, maxLines = 1, softWrap = false) }
                             )
                             if (isGoogleSignedIn) {
                                 FilterChip(
@@ -407,13 +430,13 @@ fun LibraryScreen(
                                         historySubTab = 1
                                         if (googleHistory.isEmpty()) onRefreshGoogleSync()
                                     },
-                                    label = { Text(strings.historyGoogleTab) }
+                                    label = { Text(strings.historyGoogleTab, maxLines = 1, softWrap = false) }
                                 )
                             }
                         }
                         if (historySubTab == 0 && localHistory.isNotEmpty()) {
                             TextButton(onClick = onClearLocalHistory) {
-                                Text(strings.clearHistoryBtn)
+                                Text(strings.clearHistoryBtn, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -475,7 +498,12 @@ fun LibraryScreen(
                         ) {
                             Text(
                                 text = strings.playlistsLocalHeader,
-                                style = MaterialTheme.typography.titleMedium
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
                             )
                             Button(onClick = {
                                 createPlaylistDestination = 0
@@ -483,7 +511,7 @@ fun LibraryScreen(
                             }) {
                                 Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text(strings.newPlaylistBtn)
+                                Text(strings.newPlaylistBtn, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -926,6 +954,8 @@ private fun DownloadedMediaCard(
     onLongPress: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val metrics = rememberUiWindowMetrics()
+    val topBtnSize = if (metrics.isCompactWidth) 32.dp else 36.dp
     val haptic = LocalHapticFeedback.current
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -1009,47 +1039,72 @@ private fun DownloadedMediaCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val btnPad = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                 if (item.hasVideo) {
                     Button(
                         onClick = { onPlay(item, PlaybackMode.VIDEO) },
+                        contentPadding = btnPad,
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Rounded.Videocam, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
                         val size = UrlParser.formatFileSize(item.videoSizeBytes)
                         val lbl = listOfNotNull(item.videoFormatLabel, size.takeIf { it.isNotEmpty() }).joinToString(" • ")
-                        Text(lbl.ifBlank { strings.playVideoBtn }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = lbl.ifBlank { strings.playVideoBtn },
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 } else {
                     OutlinedButton(
                         onClick = { onDownloadMissing(item, DownloadMode.VIDEO) },
+                        contentPadding = btnPad,
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Rounded.Download, null, Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(strings.downloadMissingVideo, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = strings.downloadMissingVideo,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
 
                 if (item.hasAudio) {
                     Button(
                         onClick = { onPlay(item, PlaybackMode.AUDIO) },
+                        contentPadding = btnPad,
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Rounded.Audiotrack, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
                         val size = UrlParser.formatFileSize(item.audioSizeBytes)
                         val lbl = listOfNotNull(item.audioFormatLabel, size.takeIf { it.isNotEmpty() }).joinToString(" • ")
-                        Text(lbl.ifBlank { strings.playAudioBtn }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = lbl.ifBlank { strings.playAudioBtn },
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 } else {
                     OutlinedButton(
                         onClick = { onDownloadMissing(item, DownloadMode.AUDIO) },
+                        contentPadding = btnPad,
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Rounded.Download, null, Modifier.size(15.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(strings.downloadMissingAudio, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = strings.downloadMissingAudio,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 data class NavBarTabItem(
     val label: String,
@@ -51,6 +52,7 @@ fun AnimatedNavigationBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val metrics = rememberUiWindowMetrics()
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -60,8 +62,8 @@ fun AnimatedNavigationBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .height(68.dp)
-                .padding(horizontal = 8.dp)
+                .height(if (metrics.isCompactHeight) 62.dp else 68.dp)
+                .padding(horizontal = if (metrics.isCompactWidth) 4.dp else 8.dp)
         ) {
             val count = items.size.coerceAtLeast(1)
             val safeIndex = selectedIndex.coerceIn(0, count - 1)
@@ -136,9 +138,14 @@ fun AnimatedNavigationBar(
                         Text(
                             text = tab.label,
                             color = tint,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = if (metrics.isUltraCompactWidth) {
+                                MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp)
+                            } else {
+                                MaterialTheme.typography.labelSmall
+                            },
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis
                         )
                     }

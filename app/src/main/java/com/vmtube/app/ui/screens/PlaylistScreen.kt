@@ -254,23 +254,36 @@ fun PlaylistScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    val playBtnPad = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                                     Button(
                                         onClick = { onPlayAll(items, false) },
                                         enabled = items.isNotEmpty(),
+                                        contentPadding = playBtnPad,
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(Icons.Rounded.PlayArrow, null, Modifier.size(18.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text(strings.playAllBtn)
+                                        Text(
+                                            text = strings.playAllBtn,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                     OutlinedButton(
                                         onClick = { onPlayAll(items, true) },
                                         enabled = items.isNotEmpty(),
+                                        contentPadding = playBtnPad,
                                         modifier = Modifier.weight(1f)
                                     ) {
                                         Icon(Icons.Rounded.Shuffle, null, Modifier.size(18.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text(strings.shufflePlayBtn)
+                                        Text(
+                                            text = strings.shufflePlayBtn,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
 
@@ -282,7 +295,12 @@ fun PlaylistScreen(
                                     ) {
                                         Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text(strings.saveCommunityPlaylistBtn)
+                                        Text(
+                                            text = strings.saveCommunityPlaylistBtn,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
 

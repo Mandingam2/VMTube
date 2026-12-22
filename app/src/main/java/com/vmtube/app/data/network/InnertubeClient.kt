@@ -19,6 +19,7 @@ import com.vmtube.app.core.model.SubtitleCue
 import com.vmtube.app.core.model.SubtitleTrackOption
 import com.vmtube.app.core.model.VideoStreamOption
 import com.vmtube.app.core.util.CounterpartMatcher
+import com.vmtube.app.core.util.MusicSearchRanker
 import com.vmtube.app.core.util.ParsedInput
 import com.vmtube.app.core.util.SubtitleParser
 import com.vmtube.app.core.util.UrlParser
@@ -452,37 +453,60 @@ class InnertubeClient(
         mode: ContentMode,
         language: String,
         cookieHeader: String?,
-        musicFilter: MusicSearchFilter = MusicSearchFilter.ALL
-    ): List<MediaItem> = searchPage(query, mode, language, cookieHeader, musicFilter).items
+        musicFilter: MusicSearchFilter = MusicSearchFilter.ALL,
+        allowYouTubeFallback: Boolean = true
+    ): List<MediaItem> = searchPage(query, mode, language, cookieHeader, musicFilter, allowYouTubeFallback).items
 
     suspend fun searchPage(
         query: String,
         mode: ContentMode,
         language: String,
         cookieHeader: String?,
-        musicFilter: MusicSearchFilter = MusicSearchFilter.ALL
+        musicFilter: MusicSearchFilter = MusicSearchFilter.ALL,
+        allowYouTubeFallback: Boolean = true
     ): MediaSearchPage = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim().replace(Regex("\\s+"), " ")
         if (cleanQuery.isEmpty()) return@withContext MediaSearchPage()
 
-        fun buildSearchBody(q: String, overrideParams: String? = null) = buildClientPayload(mode, language) {
+        fun buildSearchBody(
+            q: String,
+            targetMode: ContentMode = mode,
+            targetFilter: MusicSearchFilter = musicFilter,
+            overrideParams: String? = null
+        ) = buildClientPayload(targetMode, language) {
             put("query", q)
             if (overrideParams != null) {
                 put("params", overrideParams)
-            } else if (mode == ContentMode.YOUTUBE_MUSIC) {
-                when (musicFilter) {
+            } else if (targetMode == ContentMode.YOUTUBE_MUSIC) {
+                when (targetFilter) {
                     MusicSearchFilter.SONGS -> put("params", YTM_SEARCH_PARAMS_SONGS)
                     MusicSearchFilter.VIDEOS -> put("params", YTM_SEARCH_PARAMS_VIDEOS)
                     MusicSearchFilter.PLAYLISTS -> put("params", YTM_SEARCH_PARAMS_PLAYLISTS)
                     MusicSearchFilter.ALL -> Unit
                 }
-            } else if (musicFilter == MusicSearchFilter.PLAYLISTS) {
+            } else if (targetFilter == MusicSearchFilter.PLAYLISTS) {
                 put("params", YT_SEARCH_PARAMS_PLAYLISTS)
             }
         }
 
         val cleanCookie = YouTubeCookieSanitizer.sanitize(cookieHeader).takeIf { it.isNotBlank() }
-        val body = buildSearchBody(cleanQuery)
+
+        if (mode == ContentMode.YOUTUBE_MUSIC && musicFilter != MusicSearchFilter.PLAYLISTS) {
+            val page = searchYouTubeMusicPage(
+                cleanQuery = cleanQuery,
+                musicFilter = musicFilter,
+                language = language,
+                cleanCookie = cleanCookie,
+                allowYouTubeFallback = allowYouTubeFallback
+            )
+            logger.info(
+                "InnertubeClient",
+                "Search '$cleanQuery' ($mode, filter=$musicFilter, auth=${cleanCookie != null}) -> ${page.items.size} items (hasCont=${page.continuationToken != null})"
+            )
+            return@withContext page
+        }
+
+        val body = buildSearchBody(cleanQuery, mode, musicFilter, null)
         var root = postInnertube(
             mode = mode,
             endpoint = "search",
@@ -498,7 +522,7 @@ class InnertubeClient(
                 postInnertube(
                     mode = mode,
                     endpoint = "search",
-                    payload = buildSearchBody(cleanQuery, overrideParams = YTM_SEARCH_PARAMS_FEATURED_PLAYLISTS),
+                    payload = buildSearchBody(cleanQuery, mode, musicFilter, YTM_SEARCH_PARAMS_FEATURED_PLAYLISTS),
                     cookieHeader = cleanCookie,
                     language = language,
                     fallbackUnauthenticatedOn401 = true
@@ -537,7 +561,7 @@ class InnertubeClient(
                     postInnertube(
                         mode = mode,
                         endpoint = "search",
-                        payload = buildSearchBody(corrected),
+                        payload = buildSearchBody(corrected, mode, musicFilter, null),
                         cookieHeader = cleanCookie,
                         language = language,
                         fallbackUnauthenticatedOn401 = true
@@ -563,6 +587,246 @@ class InnertubeClient(
             "Search '$cleanQuery' ($mode, filter=$musicFilter, auth=${cleanCookie != null}) -> ${page.items.size} items (hasCont=${page.continuationToken != null})"
         )
         page
+    }
+
+    internal suspend fun searchYouTubeMusicPage(
+        cleanQuery: String,
+        musicFilter: MusicSearchFilter,
+        language: String,
+        cleanCookie: String?,
+        allowYouTubeFallback: Boolean = true
+    ): MediaSearchPage = withContext(Dispatchers.IO) {
+        fun buildSearchBody(q: String, targetFilter: MusicSearchFilter): JsonObject =
+            buildClientPayload(ContentMode.YOUTUBE_MUSIC, language) {
+                put("query", q)
+                when (targetFilter) {
+                    MusicSearchFilter.SONGS -> put("params", YTM_SEARCH_PARAMS_SONGS)
+                    MusicSearchFilter.VIDEOS -> put("params", YTM_SEARCH_PARAMS_VIDEOS)
+                    MusicSearchFilter.PLAYLISTS -> put("params", YTM_SEARCH_PARAMS_PLAYLISTS)
+                    MusicSearchFilter.ALL -> Unit
+                }
+            }
+
+        suspend fun fetchYtmPair(
+            q: String,
+            cookie: String?
+        ): Pair<JsonObject, JsonObject?> {
+            if (musicFilter == MusicSearchFilter.ALL) {
+                val allDef = async {
+                    postInnertube(
+                        mode = ContentMode.YOUTUBE_MUSIC,
+                        endpoint = "search",
+                        payload = buildSearchBody(q, MusicSearchFilter.ALL),
+                        cookieHeader = cookie,
+                        language = language,
+                        fallbackUnauthenticatedOn401 = cookie != null
+                    )
+                }
+                val songsDef = async {
+                    runCatching {
+                        postInnertube(
+                            mode = ContentMode.YOUTUBE_MUSIC,
+                            endpoint = "search",
+                            payload = buildSearchBody(q, MusicSearchFilter.SONGS),
+                            cookieHeader = cookie,
+                            language = language,
+                            fallbackUnauthenticatedOn401 = cookie != null
+                        )
+                    }.getOrNull()
+                }
+                return allDef.await() to songsDef.await()
+            } else {
+                val single = postInnertube(
+                    mode = ContentMode.YOUTUBE_MUSIC,
+                    endpoint = "search",
+                    payload = buildSearchBody(q, musicFilter),
+                    cookieHeader = cookie,
+                    language = language,
+                    fallbackUnauthenticatedOn401 = cookie != null
+                )
+                return single to null
+            }
+        }
+
+        fun parsePair(
+            primaryRoot: JsonObject,
+            songsRoot: JsonObject?,
+            q: String
+        ): Pair<ParsedMusicSearchPage, ParsedMusicSearchPage?> {
+            val primaryDetailed = parseMusicSearchResponseDetailed(
+                root = primaryRoot,
+                musicFilter = musicFilter,
+                query = q,
+                isContinuation = false
+            )
+            val songsDetailed = songsRoot?.let {
+                parseMusicSearchResponseDetailed(
+                    root = it,
+                    musicFilter = MusicSearchFilter.SONGS,
+                    query = q,
+                    isContinuation = false
+                )
+            }
+            return primaryDetailed to songsDetailed
+        }
+
+        fun hasAny(pair: Pair<ParsedMusicSearchPage, ParsedMusicSearchPage?>): Boolean {
+            return pair.first.isNotEmpty() || (pair.second?.isNotEmpty() == true)
+        }
+
+        var effectiveQuery = cleanQuery
+        var (primaryRoot, songsRoot) = fetchYtmPair(effectiveQuery, cleanCookie)
+        var parsedPair = parsePair(primaryRoot, songsRoot, effectiveQuery)
+
+        if (!hasAny(parsedPair) && cleanCookie != null) {
+            runCatching { fetchYtmPair(effectiveQuery, null) }.getOrNull()?.let { (guestPrimary, guestSongs) ->
+                val guestParsed = parsePair(guestPrimary, guestSongs, effectiveQuery)
+                if (hasAny(guestParsed)) {
+                    primaryRoot = guestPrimary
+                    songsRoot = guestSongs
+                    parsedPair = guestParsed
+                }
+            }
+        }
+
+        if (!hasAny(parsedPair)) {
+            val corrected = extractCorrectedSearchQuery(primaryRoot)
+                ?: songsRoot?.let(::extractCorrectedSearchQuery)
+            if (!corrected.isNullOrBlank() && !corrected.equals(effectiveQuery, ignoreCase = true)) {
+                runCatching { fetchYtmPair(corrected, cleanCookie) }.getOrNull()?.let { (corrPrimary, corrSongs) ->
+                    val corrParsed = parsePair(corrPrimary, corrSongs, corrected)
+                    if (hasAny(corrParsed)) {
+                        effectiveQuery = corrected
+                        parsedPair = corrParsed
+                    }
+                }
+            }
+        }
+
+        val (primaryDetailed, songsDetailed) = parsedPair
+        val candidateMap = linkedMapOf<String, MusicSearchRanker.MusicSearchCandidate>()
+
+        fun upsertCandidate(
+            item: MediaItem,
+            serverIndex: Int,
+            isFromSongsShelf: Boolean = false,
+            isCardMain: Boolean = false,
+            isCardSubRow: Boolean = false
+        ) {
+            val existing = candidateMap[item.id]
+            if (existing == null) {
+                candidateMap[item.id] = MusicSearchRanker.MusicSearchCandidate(
+                    item = item,
+                    serverIndex = serverIndex,
+                    isFromSongsShelf = isFromSongsShelf,
+                    isCardMain = isCardMain,
+                    isCardSubRow = isCardSubRow
+                )
+            } else if (!isCardSubRow) {
+                val mergedItem = MusicSearchRanker.mergeItemMetadata(existing.item, item)
+                candidateMap[item.id] = existing.copy(
+                    item = mergedItem,
+                    isFromSongsShelf = existing.isFromSongsShelf || isFromSongsShelf,
+                    isCardMain = existing.isCardMain || isCardMain,
+                    isCardSubRow = false
+                )
+            }
+        }
+
+        if (musicFilter == MusicSearchFilter.ALL) {
+            songsDetailed?.primaryItems?.forEachIndexed { idx, item ->
+                upsertCandidate(item, serverIndex = idx, isFromSongsShelf = true)
+            }
+            primaryDetailed.cardMainItems.forEachIndexed { idx, item ->
+                upsertCandidate(item, serverIndex = idx, isCardMain = true)
+            }
+            primaryDetailed.primaryItems.forEachIndexed { idx, item ->
+                upsertCandidate(item, serverIndex = idx)
+            }
+            primaryDetailed.cardSubItems.forEachIndexed { idx, item ->
+                if (item.id !in candidateMap) {
+                    upsertCandidate(item, serverIndex = idx, isCardSubRow = true)
+                }
+            }
+        } else {
+            val isSongs = musicFilter == MusicSearchFilter.SONGS
+            primaryDetailed.cardMainItems.forEachIndexed { idx, item ->
+                upsertCandidate(item, serverIndex = idx, isCardMain = true)
+            }
+            primaryDetailed.primaryItems.forEachIndexed { idx, item ->
+                upsertCandidate(item, serverIndex = idx, isFromSongsShelf = isSongs)
+            }
+            primaryDetailed.cardSubItems.forEachIndexed { idx, item ->
+                if (item.id !in candidateMap) {
+                    upsertCandidate(item, serverIndex = idx, isCardSubRow = true)
+                }
+            }
+        }
+
+        if (allowYouTubeFallback && !MusicSearchRanker.hasStrongOfficialMatch(candidateMap.values.toList(), effectiveQuery)) {
+            val ytItems = runCatching {
+                fetchYouTubeFallbackItems(effectiveQuery, language, cleanCookie)
+            }.getOrDefault(emptyList())
+            val fallbacks = MusicSearchRanker.selectOfficialYouTubeFallbacks(ytItems, effectiveQuery)
+            val fallbackKind = if (musicFilter == MusicSearchFilter.SONGS) MediaKind.SONG else MediaKind.VIDEO
+            fallbacks.forEachIndexed { idx, fb ->
+                val ytmFallbackItem = fb.copy(
+                    contentMode = ContentMode.YOUTUBE_MUSIC,
+                    mediaKind = fallbackKind,
+                    url = MediaItem.buildWatchUrl(fb.id, ContentMode.YOUTUBE_MUSIC, null)
+                )
+                val existing = candidateMap[ytmFallbackItem.id]
+                if (existing == null || existing.isCardSubRow) {
+                    candidateMap[ytmFallbackItem.id] = MusicSearchRanker.MusicSearchCandidate(
+                        item = existing?.let { MusicSearchRanker.mergeItemMetadata(ytmFallbackItem, it.item) }
+                            ?: ytmFallbackItem,
+                        serverIndex = idx,
+                        isYouTubeFallback = true
+                    )
+                }
+            }
+        }
+
+        val ranked = MusicSearchRanker.rank(
+            candidates = candidateMap.values.toList(),
+            query = effectiveQuery,
+            filter = musicFilter
+        ).take(40)
+
+        val nextToken = if (musicFilter == MusicSearchFilter.ALL && songsDetailed != null) {
+            songsDetailed.continuationToken ?: primaryDetailed.continuationToken?.takeUnless {
+                it.startsWith(YTM_ALL_CHAIN_SONGS_PREFIX)
+            }
+        } else {
+            primaryDetailed.continuationToken
+        }
+
+        MediaSearchPage(items = ranked, continuationToken = nextToken)
+    }
+
+    private fun fetchYouTubeFallbackItems(
+        query: String,
+        language: String,
+        cleanCookie: String?
+    ): List<MediaItem> {
+        val payload = buildClientPayload(ContentMode.YOUTUBE, language) {
+            put("query", query)
+        }
+        val ytRoot = postInnertube(
+            mode = ContentMode.YOUTUBE,
+            endpoint = "search",
+            payload = payload,
+            cookieHeader = cleanCookie,
+            language = language,
+            fallbackUnauthenticatedOn401 = true
+        )
+        return parseSearchResponsePage(
+            root = ytRoot,
+            mode = ContentMode.YOUTUBE,
+            musicFilter = MusicSearchFilter.ALL,
+            query = query,
+            isContinuation = false
+        ).items
     }
 
     suspend fun searchContinuation(
@@ -604,6 +868,112 @@ class InnertubeClient(
         parseSearchResponsePage(root, mode, effectiveFilter, query = "", isContinuation = true)
     }
 
+    private data class ParsedMusicSearchPage(
+        val cardMainItems: List<MediaItem>,
+        val primaryItems: List<MediaItem>,
+        val cardSubItems: List<MediaItem>,
+        val continuationToken: String?
+    ) {
+        fun isNotEmpty(): Boolean =
+            cardMainItems.isNotEmpty() || primaryItems.isNotEmpty() || cardSubItems.isNotEmpty()
+    }
+
+    private fun isPodcastQuery(query: String): Boolean {
+        val lower = query.lowercase()
+        return "podcast" in lower || "episode" in lower || "épisode" in lower
+    }
+
+    private fun parseMusicSearchResponseDetailed(
+        root: JsonObject,
+        musicFilter: MusicSearchFilter,
+        query: String = "",
+        isContinuation: Boolean = false
+    ): ParsedMusicSearchPage {
+        val seenIds = hashSetOf<String>()
+        val includePodcasts = isPodcastQuery(query)
+        val defaultKindHint = when (musicFilter) {
+            MusicSearchFilter.SONGS -> MediaKind.SONG
+            MusicSearchFilter.VIDEOS -> MediaKind.VIDEO
+            MusicSearchFilter.ALL, MusicSearchFilter.PLAYLISTS -> MediaKind.UNKNOWN
+        }
+        val cardMainRaw = mutableListOf<MediaItem>()
+        collectMusicCardShelfItems(
+            element = root,
+            out = cardMainRaw,
+            seen = seenIds,
+            defaultMode = ContentMode.YOUTUBE_MUSIC,
+            fallbackKind = defaultKindHint,
+            includePodcasts = includePodcasts
+        )
+
+        val primaryRaw = mutableListOf<MediaItem>()
+        collectMusicListItems(
+            element = root,
+            out = primaryRaw,
+            seen = seenIds,
+            defaultMode = ContentMode.YOUTUBE_MUSIC,
+            fallbackKind = defaultKindHint,
+            excludedKeys = setOf("musicCardShelfRenderer"),
+            includePodcasts = includePodcasts
+        )
+        collectMusicTwoRowItems(
+            element = root,
+            out = primaryRaw,
+            seen = seenIds,
+            defaultMode = ContentMode.YOUTUBE_MUSIC,
+            fallbackKind = defaultKindHint
+        )
+
+        val cardSubRaw = mutableListOf<MediaItem>()
+        val cardShelves = mutableListOf<JsonObject>()
+        findObjectsByKey(root, "musicCardShelfRenderer", cardShelves)
+        for (card in cardShelves) {
+            card["contents"]?.let { subContents ->
+                collectMusicListItems(
+                    element = subContents,
+                    out = cardSubRaw,
+                    seen = seenIds,
+                    defaultMode = ContentMode.YOUTUBE_MUSIC,
+                    fallbackKind = defaultKindHint,
+                    includePodcasts = includePodcasts
+                )
+            }
+        }
+
+        fun filterItems(list: List<MediaItem>): List<MediaItem> = when (musicFilter) {
+            MusicSearchFilter.SONGS -> list.filter { !it.isPlaylist && it.mediaKind == MediaKind.SONG }
+            MusicSearchFilter.VIDEOS -> list.filter { !it.isPlaylist && it.mediaKind == MediaKind.VIDEO }
+            MusicSearchFilter.PLAYLISTS -> list.filter { UrlParser.isPlaylistMediaItem(it) }
+            MusicSearchFilter.ALL -> list
+        }
+
+        val cardMainFiltered = filterItems(cardMainRaw)
+        val primaryFiltered = filterItems(primaryRaw)
+        val cardSubFiltered = filterItems(cardSubRaw)
+
+        val serverToken = extractPaginationToken(
+            root = root,
+            preferredContainerKeys = listOf("musicShelfContinuation", "musicShelfRenderer", "sectionListContinuation", "sectionListRenderer")
+        )
+        val anyCount = cardMainFiltered.size + primaryFiltered.size + cardSubFiltered.size
+        val resolvedToken = serverToken ?: if (
+            !isContinuation &&
+            musicFilter == MusicSearchFilter.ALL &&
+            anyCount > 0 &&
+            query.isNotBlank()
+        ) {
+            "$YTM_ALL_CHAIN_SONGS_PREFIX${query.trim()}"
+        } else {
+            null
+        }
+        return ParsedMusicSearchPage(
+            cardMainItems = cardMainFiltered,
+            primaryItems = primaryFiltered,
+            cardSubItems = cardSubFiltered,
+            continuationToken = resolvedToken
+        )
+    }
+
     internal fun parseSearchResponsePage(
         root: JsonObject,
         mode: ContentMode,
@@ -614,35 +984,33 @@ class InnertubeClient(
         val out = mutableListOf<MediaItem>()
         val seenIds = hashSetOf<String>()
         if (mode == ContentMode.YOUTUBE_MUSIC) {
-            val defaultKindHint = when (musicFilter) {
-                MusicSearchFilter.SONGS -> MediaKind.SONG
-                MusicSearchFilter.VIDEOS -> MediaKind.VIDEO
-                MusicSearchFilter.ALL, MusicSearchFilter.PLAYLISTS -> MediaKind.UNKNOWN
-            }
-            collectMusicCardShelfItems(root, out, seenIds, defaultMode = ContentMode.YOUTUBE_MUSIC, fallbackKind = defaultKindHint)
-            collectMusicListItems(root, out, seenIds, defaultMode = ContentMode.YOUTUBE_MUSIC, fallbackKind = defaultKindHint)
-            collectMusicTwoRowItems(root, out, seenIds, defaultMode = ContentMode.YOUTUBE_MUSIC, fallbackKind = defaultKindHint)
-
-            val filtered = when (musicFilter) {
-                MusicSearchFilter.SONGS -> out.filter { !it.isPlaylist && it.mediaKind == MediaKind.SONG }
-                MusicSearchFilter.VIDEOS -> out.filter { !it.isPlaylist && it.mediaKind == MediaKind.VIDEO }
-                MusicSearchFilter.PLAYLISTS -> out.filter { UrlParser.isPlaylistMediaItem(it) }
-                MusicSearchFilter.ALL -> out
-            }
-            val serverToken = extractPaginationToken(
+            val detailed = parseMusicSearchResponseDetailed(
                 root = root,
-                preferredContainerKeys = listOf("musicShelfContinuation", "musicShelfRenderer", "sectionListContinuation", "sectionListRenderer")
+                musicFilter = musicFilter,
+                query = query,
+                isContinuation = isContinuation
             )
-            val resolvedToken = serverToken ?: if (
-                musicFilter == MusicSearchFilter.ALL &&
-                filtered.isNotEmpty() &&
+            val orderedItems = if (!isContinuation &&
+                musicFilter != MusicSearchFilter.PLAYLISTS &&
                 query.isNotBlank()
             ) {
-                "$YTM_ALL_CHAIN_SONGS_PREFIX${query.trim()}"
+                val isSongs = musicFilter == MusicSearchFilter.SONGS
+                val candidates = buildList {
+                    detailed.cardMainItems.forEachIndexed { idx, item ->
+                        add(MusicSearchRanker.MusicSearchCandidate(item, serverIndex = idx, isCardMain = true))
+                    }
+                    detailed.primaryItems.forEachIndexed { idx, item ->
+                        add(MusicSearchRanker.MusicSearchCandidate(item, serverIndex = idx, isFromSongsShelf = isSongs))
+                    }
+                    detailed.cardSubItems.forEachIndexed { idx, item ->
+                        add(MusicSearchRanker.MusicSearchCandidate(item, serverIndex = idx, isCardSubRow = true))
+                    }
+                }
+                MusicSearchRanker.rank(candidates, query, musicFilter)
             } else {
-                null
+                detailed.cardMainItems + detailed.primaryItems + detailed.cardSubItems
             }
-            return MediaSearchPage(items = filtered.take(40), continuationToken = resolvedToken)
+            return MediaSearchPage(items = orderedItems.take(40), continuationToken = detailed.continuationToken)
         } else {
             if (isContinuation) {
                 val actions = root["onResponseReceivedCommands"]?.arrOrNull()
@@ -1447,7 +1815,7 @@ class InnertubeClient(
                 async {
                     val ytmVideoQuery = CounterpartMatcher.buildVideoSearchQuery(workingItem.title, workingItem.author)
                     val ytmCandidates = runCatching {
-                        search(ytmVideoQuery, ContentMode.YOUTUBE_MUSIC, language, cookieHeader, MusicSearchFilter.VIDEOS)
+                        search(ytmVideoQuery, ContentMode.YOUTUBE_MUSIC, language, cookieHeader, MusicSearchFilter.VIDEOS, allowYouTubeFallback = false)
                     }.getOrDefault(emptyList())
                     val pickedYtm = CounterpartMatcher.pickBestVideoCounterpart(workingItem, ytmCandidates)
                     if (pickedYtm != null) {
@@ -1457,7 +1825,7 @@ class InnertubeClient(
                         val plainQuery = CounterpartMatcher.buildSongSearchQuery(workingItem.title, workingItem.author)
                         val plainYtmCandidates = if (plainQuery.isNotBlank() && plainQuery != ytmVideoQuery) {
                             runCatching {
-                                search(plainQuery, ContentMode.YOUTUBE_MUSIC, language, cookieHeader, MusicSearchFilter.VIDEOS)
+                                search(plainQuery, ContentMode.YOUTUBE_MUSIC, language, cookieHeader, MusicSearchFilter.VIDEOS, allowYouTubeFallback = false)
                             }.getOrDefault(emptyList())
                         } else emptyList()
                         val pickedPlain = CounterpartMatcher.pickBestVideoCounterpart(workingItem, plainYtmCandidates)
@@ -1477,7 +1845,7 @@ class InnertubeClient(
                 async {
                     val songQuery = CounterpartMatcher.buildSongSearchQuery(workingItem.title, workingItem.author)
                     val songCandidates = runCatching {
-                        search(songQuery, ContentMode.YOUTUBE_MUSIC, language, cookieHeader, MusicSearchFilter.SONGS)
+                        search(songQuery, ContentMode.YOUTUBE_MUSIC, language, cookieHeader, MusicSearchFilter.SONGS, allowYouTubeFallback = false)
                     }.getOrDefault(emptyList())
                     CounterpartMatcher.pickBestSongCounterpart(workingItem, songCandidates)
                 }
@@ -1587,7 +1955,7 @@ class InnertubeClient(
             coroutineScope {
                 val ytmDeferred = async {
                     runCatching {
-                        search(trimmed, ContentMode.YOUTUBE_MUSIC, language, cookieHeader, MusicSearchFilter.VIDEOS)
+                        search(trimmed, ContentMode.YOUTUBE_MUSIC, language, cookieHeader, MusicSearchFilter.VIDEOS, allowYouTubeFallback = false)
                     }.getOrDefault(emptyList())
                         .filter { !it.isPlaylist && it.id.isNotBlank() }
                 }
@@ -2945,24 +3313,43 @@ class InnertubeClient(
         out: MutableList<MediaItem>,
         seen: MutableSet<String>,
         defaultMode: ContentMode,
-        fallbackKind: MediaKind = MediaKind.UNKNOWN
+        fallbackKind: MediaKind = MediaKind.UNKNOWN,
+        includePodcasts: Boolean = true
     ) {
         val cardShelves = mutableListOf<JsonObject>()
         findObjectsByKey(element, "musicCardShelfRenderer", cardShelves)
         for (card in cardShelves) {
             val watchEp = card["onTap"]?.objOrNull()?.get("watchEndpoint")?.objOrNull()
+                ?: card["title"]?.objOrNull()?.get("runs")?.arrOrNull()
+                    ?.firstOrNull()?.objOrNull()?.get("navigationEndpoint")?.objOrNull()
+                    ?.get("watchEndpoint")?.objOrNull()
+                ?: card["thumbnailOverlay"]?.objOrNull()
+                    ?.get("musicItemThumbnailOverlayRenderer")?.objOrNull()
+                    ?.get("content")?.objOrNull()
+                    ?.get("musicPlayButtonRenderer")?.objOrNull()
+                    ?.get("playNavigationEndpoint")?.objOrNull()
+                    ?.get("watchEndpoint")?.objOrNull()
                 ?: card["buttons"]?.arrOrNull()
                     ?.firstNotNullOfOrNull { btn ->
                         btn.objOrNull()?.get("buttonRenderer")?.objOrNull()
                             ?.get("command")?.objOrNull()?.get("watchEndpoint")?.objOrNull()
                     }
             val vid = watchEp?.get("videoId")?.strOrNull()?.trim().orEmpty()
-            if (vid.isEmpty() || !seen.add(vid)) continue
+            if (vid.isEmpty()) continue
 
             val title = extractText(card["title"]).ifBlank { continue }
+            val musicVideoType = watchEp
+                ?.get("watchEndpointMusicSupportedConfigs")?.objOrNull()
+                ?.get("watchEndpointMusicConfig")?.objOrNull()
+                ?.get("musicVideoType")?.strOrNull()
+            if (!includePodcasts && musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE") continue
+
             val subRuns = card["subtitle"]?.objOrNull()?.get("runs")?.arrOrNull().orEmpty()
             val artists = mutableListOf<String>()
+            val fallbackText = mutableListOf<String>()
+            var album: String? = null
             var detectedLabelKind = MediaKind.UNKNOWN
+            var isPodcastLabel = false
             var durStr = ""
             var durSec: Long? = null
 
@@ -2970,22 +3357,42 @@ class InnertubeClient(
                 val run = runEl.objOrNull() ?: continue
                 val txt = run["text"]?.strOrNull()?.trim().orEmpty()
                 if (txt.isEmpty() || txt in SEPARATOR_TOKENS) continue
-                val lower = txt.lowercase()
-                when {
-                    lower in SONG_TYPE_LABELS -> detectedLabelKind = MediaKind.SONG
-                    lower in VIDEO_TYPE_LABELS -> detectedLabelKind = MediaKind.VIDEO
-                    UrlParser.parseDurationText(txt) != null && durSec == null -> {
-                        durSec = UrlParser.parseDurationText(txt)
-                        durStr = txt
+                val pageType = run["navigationEndpoint"]?.objOrNull()
+                    ?.get("browseEndpoint")?.objOrNull()
+                    ?.get("browseEndpointContextSupportedConfigs")?.objOrNull()
+                    ?.get("browseEndpointContextMusicConfig")?.objOrNull()
+                    ?.get("pageType")?.strOrNull().orEmpty()
+                when (pageType) {
+                    "MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_USER_CHANNEL" -> {
+                        if (txt !in artists) artists.add(txt)
                     }
-                    lower !in TYPE_LABELS -> artists.add(txt)
+                    "MUSIC_PAGE_TYPE_ALBUM" -> {
+                        if (album == null) album = txt
+                    }
+                    else -> {
+                        val lower = txt.lowercase()
+                        when {
+                            lower in PODCAST_TYPE_LABELS -> isPodcastLabel = true
+                            lower in SONG_TYPE_LABELS -> detectedLabelKind = MediaKind.SONG
+                            lower in VIDEO_TYPE_LABELS -> detectedLabelKind = MediaKind.VIDEO
+                            UrlParser.parseDurationText(txt) != null && durSec == null -> {
+                                durSec = UrlParser.parseDurationText(txt)
+                                durStr = txt
+                            }
+                            isMetricOrNoiseSubtitleToken(lower) -> Unit
+                            lower !in TYPE_LABELS -> fallbackText.add(txt)
+                        }
+                    }
                 }
             }
+            if (!includePodcasts && isPodcastLabel) continue
+            if (!seen.add(vid)) continue
 
-            val musicVideoType = watchEp
-                ?.get("watchEndpointMusicSupportedConfigs")?.objOrNull()
-                ?.get("watchEndpointMusicConfig")?.objOrNull()
-                ?.get("musicVideoType")?.strOrNull()
+            if (artists.isEmpty()) {
+                fallbackText.firstOrNull()?.let { artists.add(it) }
+            }
+            val cleanAlbum = CounterpartMatcher.sanitizeAlbumName(album)
+
             val rawThumb = extractBestThumbnail(
                 card["thumbnail"]?.objOrNull()
                     ?.get("musicThumbnailRenderer")?.objOrNull()
@@ -3004,6 +3411,7 @@ class InnertubeClient(
                     id = vid,
                     title = title,
                     author = artists.take(2).joinToString(", "),
+                    album = cleanAlbum,
                     durationSeconds = durSec,
                     durationText = durStr,
                     thumbnailUrl = finalThumb,
@@ -3014,15 +3422,27 @@ class InnertubeClient(
         }
     }
 
+    private fun isMetricOrNoiseSubtitleToken(lower: String): Boolean {
+        if ("play" in lower || "view" in lower || "vue" in lower ||
+            "écoute" in lower || "ecoute" in lower || "lecture" in lower ||
+            "abonn" in lower || "subscriber" in lower || "auditeur" in lower
+        ) {
+            return true
+        }
+        return false
+    }
+
     private fun collectMusicListItems(
         element: JsonElement,
         out: MutableList<MediaItem>,
         seen: MutableSet<String>,
         defaultMode: ContentMode,
-        fallbackKind: MediaKind = MediaKind.UNKNOWN
+        fallbackKind: MediaKind = MediaKind.UNKNOWN,
+        excludedKeys: Set<String> = emptySet(),
+        includePodcasts: Boolean = true
     ) {
         val listRenderers = mutableListOf<JsonObject>()
-        findObjectsByKey(element, "musicResponsiveListItemRenderer", listRenderers)
+        findObjectsByKey(element, "musicResponsiveListItemRenderer", listRenderers, excludedKeys)
         for (r in listRenderers) {
             val playNav = r["overlay"]?.objOrNull()
                 ?.get("musicItemThumbnailOverlayRenderer")?.objOrNull()
@@ -3053,7 +3473,7 @@ class InnertubeClient(
             } else {
                 vid.orEmpty()
             }
-            if (resolvedItemId.isEmpty() || !seen.add(resolvedItemId)) continue
+            if (resolvedItemId.isEmpty()) continue
 
             val flexCols = r["flexColumns"]?.arrOrNull().orEmpty()
             val titleCol = flexCols.firstOrNull()?.objOrNull()
@@ -3066,6 +3486,9 @@ class InnertubeClient(
             val musicVideoType = extractMusicVideoType(r)
                 ?: extractWatchMusicVideoType(playNavWatchEp)
                 ?: extractWatchMusicVideoType(titleNavWatchEp)
+            if (!isPlaylistRow && !includePodcasts && musicVideoType == "MUSIC_VIDEO_TYPE_PODCAST_EPISODE") {
+                continue
+            }
 
             val artists = mutableListOf<String>()
             var album: String? = null
@@ -3074,6 +3497,7 @@ class InnertubeClient(
             var viewsStr = ""
             val fallbackText = mutableListOf<String>()
             var detectedLabelKind = MediaKind.UNKNOWN
+            var isPodcastLabel = false
 
             for (col in flexCols.drop(1)) {
                 val runs = col.objOrNull()
@@ -3098,12 +3522,15 @@ class InnertubeClient(
                         }
                         else -> {
                             val lower = txt.lowercase()
+                            if (lower in PODCAST_TYPE_LABELS) {
+                                isPodcastLabel = true
+                            }
                             if (lower in SONG_TYPE_LABELS && detectedLabelKind == MediaKind.UNKNOWN) {
                                 detectedLabelKind = MediaKind.SONG
                             } else if (lower in VIDEO_TYPE_LABELS && detectedLabelKind == MediaKind.UNKNOWN) {
                                 detectedLabelKind = MediaKind.VIDEO
                             }
-                            if (lower in TYPE_LABELS) continue
+                            if (lower in TYPE_LABELS || lower in PODCAST_TYPE_LABELS) continue
                             val parsedDur = UrlParser.parseDurationText(txt)
                             if (parsedDur != null && durationSec == null) {
                                 durationSec = parsedDur
@@ -3124,6 +3551,8 @@ class InnertubeClient(
                     }
                 }
             }
+            if (!isPlaylistRow && !includePodcasts && isPodcastLabel) continue
+            if (!seen.add(resolvedItemId)) continue
 
             if (artists.isEmpty()) {
                 fallbackText.firstOrNull()?.let { artists.add(it) }
@@ -3466,19 +3895,26 @@ class InnertubeClient(
         }
     }
 
-    private fun findObjectsByKey(element: JsonElement, targetKey: String, out: MutableList<JsonObject>) {
+    private fun findObjectsByKey(
+        element: JsonElement,
+        targetKey: String,
+        out: MutableList<JsonObject>,
+        excludedKeys: Set<String> = emptySet()
+    ) {
         when (element) {
             is JsonObject -> {
-                element[targetKey]?.objOrNull()?.let { out.add(it) }
+                if (targetKey !in excludedKeys) {
+                    element[targetKey]?.objOrNull()?.let { out.add(it) }
+                }
                 for ((k, v) in element) {
-                    if (k != targetKey && k !in IGNORED_AD_KEYS) {
-                        findObjectsByKey(v, targetKey, out)
+                    if (k != targetKey && k !in IGNORED_AD_KEYS && k !in excludedKeys) {
+                        findObjectsByKey(v, targetKey, out, excludedKeys)
                     }
                 }
             }
             is JsonArray -> {
                 for (child in element) {
-                    findObjectsByKey(child, targetKey, out)
+                    findObjectsByKey(child, targetKey, out, excludedKeys)
                 }
             }
             else -> Unit
@@ -3565,12 +4001,12 @@ class InnertubeClient(
 
     companion object {
         private const val YT_CLIENT_VERSION = "2.20261203.03.00"
-        private const val YTM_CLIENT_VERSION = "1.20261130.07.00"
+        private const val YTM_CLIENT_VERSION = "1.20261213.16.00"
         private const val YT_SEARCH_PARAMS_PLAYLISTS = "EgIQAw=="
-        private const val YTM_SEARCH_PARAMS_SONGS = "EgWKAQIIAWoSEAkQBRAOEAoQBBADEBAQFRAR"
-        private const val YTM_SEARCH_PARAMS_VIDEOS = "EgWKAQIQAWoSEAkQBRAOEAoQBBADEBAQFRAR"
-        private const val YTM_SEARCH_PARAMS_PLAYLISTS = "EgeKAQQoAEABahIQCRAFEA4QChAEEAMQEBAVEBE%3D"
-        private const val YTM_SEARCH_PARAMS_FEATURED_PLAYLISTS = "EgeKAQQoADgBahIQCRAFEA4QChAEEAMQEBAVEBE%3D"
+        private const val YTM_SEARCH_PARAMS_SONGS = "EgWKAQIIAWoSEAQQAxAFEAoQCRAVEA4QEBAR"
+        private const val YTM_SEARCH_PARAMS_VIDEOS = "EgWKAQIQAWoSEAQQAxAFEAoQCRAVEA4QEBAR"
+        private const val YTM_SEARCH_PARAMS_PLAYLISTS = "EgeKAQQoAEABahIQBBADEAUQChAJEBUQDhAQEBE%3D"
+        private const val YTM_SEARCH_PARAMS_FEATURED_PLAYLISTS = "EgeKAQQoADgBahIQBBADEAUQChAJEBUQDhAQEBE%3D"
         private const val YTM_ALL_CHAIN_SONGS_PREFIX = "__VMTUBE_YTM_ALL_SONGS__:"
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
@@ -3615,6 +4051,7 @@ class InnertubeClient(
         private val SEPARATOR_TOKENS = setOf("•", "·", "&", ",", "-")
         private val SONG_TYPE_LABELS = setOf("song", "titre", "chanson", "single", "ep")
         private val VIDEO_TYPE_LABELS = setOf("video", "vidéo", "clip")
+        private val PODCAST_TYPE_LABELS = setOf("episode", "épisode", "podcast")
         private val TYPE_LABELS = SONG_TYPE_LABELS + VIDEO_TYPE_LABELS
     }
 }

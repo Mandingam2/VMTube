@@ -264,4 +264,82 @@ class AppUpdateParserTest {
             )
         )
     }
+
+    @Test
+    fun parsesGitHubAtomAndExpandedAssetsForMobileRelease() {
+        val endpoint = AppUpdateParser.resolveEndpoint("https://github.com/Mandingam2/VMTube")!!
+        val atomXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/Mandingam2/VMTube/releases/tag/tv-latest"/>
+                <content type="html">&lt;p&gt;TV latest&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/Mandingam2/VMTube/releases/tag/tv-v1.0.0"/>
+                <content type="html">&lt;p&gt;TV receiver&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/Mandingam2/VMTube/releases/tag/pc-v2.0.0"/>
+                <content type="html">&lt;p&gt;PC build&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/Mandingam2/VMTube/releases/tag/v2.0.0-rc1"/>
+                <content type="html">&lt;p&gt;Mobile prerelease&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/Mandingam2/VMTube/releases/tag/v1.2.3"/>
+                <content type="html">&lt;p&gt;Old release&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/Mandingam2/VMTube/releases/tag/v1.2.4"/>
+                <content type="html">&lt;p&gt;UI responsive &amp;amp; correctifs&lt;/p&gt;</content>
+              </entry>
+            </feed>
+        """.trimIndent()
+
+        val entries = AppUpdateParser.parseGitHubAtomMobileEntries(atomXml)
+        assertEquals(2, entries.size)
+        assertEquals("v1.2.4", entries[0].tagName)
+        assertEquals("1.2.4", entries[0].versionName)
+        assertEquals("UI responsive & correctifs", entries[0].changelog)
+        assertEquals("v1.2.3", entries[1].tagName)
+
+        val expandedHtml = """
+            <ul>
+              <li class="Box-row">
+                <a href="/Mandingam2/VMTube/releases/download/v1.2.4/VMTube-Cast.apk">VMTube-Cast.apk</a>
+                <code>sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</code>
+              </li>
+              <li class="Box-row">
+                <a href="/Mandingam2/VMTube/releases/download/v1.2.4/VMTube-1.2.4.apk">VMTube-1.2.4.apk</a>
+                <code>sha256:1111111111111111111111111111111111111111111111111111111111111111</code>
+                <span>42.5 MB</span>
+              </li>
+            </ul>
+        """.trimIndent()
+
+        val assets = AppUpdateParser.parseGitHubExpandedAssetsHtml(expandedHtml, entries[0].changelog)
+        assertEquals(2, assets.size)
+
+        val update = AppUpdateParser.buildUpdateFromGitHubAtomAndAssets(
+            entry = entries[0],
+            assets = assets,
+            endpoint = endpoint,
+            supportedAbis = listOf("arm64-v8a")
+        )
+        assertNotNull(update)
+        assertEquals("1.2.4", update?.versionName)
+        assertEquals("https://github.com/Mandingam2/VMTube/releases/download/v1.2.4/VMTube-1.2.4.apk", update?.apkDownloadUrl)
+        assertEquals("1111111111111111111111111111111111111111111111111111111111111111", update?.sha256)
+        assertEquals(42_500_000L, update?.apkSizeBytes)
+        assertEquals(
+            "https://github.com/Mandingam2/VMTube/releases/expanded_assets/v1.2.4",
+            AppUpdateParser.githubExpandedAssetsUrl(endpoint, "v1.2.4")
+        )
+        assertEquals(
+            "https://github.com/Mandingam2/VMTube/releases.atom",
+            AppUpdateParser.githubReleasesAtomUrl(endpoint)
+        )
+    }
 }

@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package com.vmtube.app.ui.components
 
@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -113,6 +115,7 @@ fun SuggestionsBottomSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -125,7 +128,9 @@ fun SuggestionsBottomSheet(
                     Text(
                         text = strings.suggestionsTitle,
                         style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -146,12 +151,12 @@ fun SuggestionsBottomSheet(
 
             // Optional current track quick actions (Like / Dislike / Add to Playlist)
             if (showCurrentQuickActions && currentItem != null && !currentItem.isPlaylist) {
-                Row(
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     val isLiked = state.likeRating == LikeRating.LIKE
                     val isDisliked = state.likeRating == LikeRating.DISLIKE
@@ -159,7 +164,7 @@ fun SuggestionsBottomSheet(
                         selected = isLiked,
                         enabled = !state.isUpdatingLike,
                         onClick = { onRateVideo(LikeRating.LIKE) },
-                        label = { Text(strings.likeBtn, maxLines = 1) },
+                        label = { Text(strings.likeBtn, maxLines = 1, softWrap = false) },
                         leadingIcon = {
                             Icon(
                                 imageVector = if (isLiked) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
@@ -172,7 +177,7 @@ fun SuggestionsBottomSheet(
                         selected = isDisliked,
                         enabled = !state.isUpdatingLike,
                         onClick = { onRateVideo(LikeRating.DISLIKE) },
-                        label = { Text(strings.dislikeBtn, maxLines = 1) },
+                        label = { Text(strings.dislikeBtn, maxLines = 1, softWrap = false) },
                         leadingIcon = {
                             Icon(
                                 imageVector = if (isDisliked) Icons.Rounded.ThumbDown else Icons.Rounded.ThumbDownOffAlt,
@@ -191,6 +196,7 @@ fun SuggestionsBottomSheet(
                             Text(
                                 text = strings.addToPlaylistTitle,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         },

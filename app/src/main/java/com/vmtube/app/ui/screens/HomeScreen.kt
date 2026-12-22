@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package com.vmtube.app.ui.screens
 
@@ -19,6 +19,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -77,6 +79,7 @@ import com.vmtube.app.ui.components.LoadMoreFooterRow
 import com.vmtube.app.ui.components.MediaCompactRow
 import com.vmtube.app.ui.components.MediaMusicSquareCard
 import com.vmtube.app.ui.components.MediaVideoCard
+import com.vmtube.app.ui.components.rememberUiWindowMetrics
 import com.vmtube.app.ui.theme.SuccessGreen
 
 @Composable
@@ -112,27 +115,32 @@ fun HomeScreen(
     onSwipeToQueue: (MediaItem) -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val metrics = rememberUiWindowMetrics()
+    val topBtnSize = if (metrics.isCompactWidth) 30.dp else 34.dp
+    val topIconSize = if (metrics.isCompactWidth) 18.dp else 19.dp
 
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
             title = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(if (metrics.isCompactWidth) 4.dp else 6.dp)
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.ic_launcher_logo_foreground),
                         contentDescription = strings.appName,
-                        modifier = Modifier.size(26.dp)
+                        modifier = Modifier.size(if (metrics.isCompactWidth) 24.dp else 26.dp)
                     )
-                    Text(
-                        text = strings.appName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (!metrics.isUltraCompactWidth) {
+                        Text(
+                            text = strings.appName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             },
             actions = {
@@ -144,7 +152,7 @@ fun HomeScreen(
                 Spacer(Modifier.width(2.dp))
                 IconButton(
                     onClick = onTogglePrivateBrowsing,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(topBtnSize)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.VisibilityOff,
@@ -154,12 +162,12 @@ fun HomeScreen(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(topIconSize)
                     )
                 }
                 IconButton(
                     onClick = onOpenCastSheet,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(topBtnSize)
                 ) {
                     Icon(
                         imageVector = if (isCastConnected) {
@@ -173,17 +181,17 @@ fun HomeScreen(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(topIconSize)
                     )
                 }
                 IconButton(
                     onClick = onOpenSearch,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(topBtnSize)
                 ) {
                     Icon(
                         Icons.Rounded.Search,
                         contentDescription = strings.navSearch,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(if (metrics.isCompactWidth) 19.dp else 20.dp)
                     )
                 }
                 Spacer(Modifier.width(2.dp))
@@ -382,9 +390,10 @@ fun HomeScreen(
                                     }
 
                                     // Quick Online / Local-Offline / Both recommendation switcher
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         listOf(
                                             RecommendationMode.BOTH to strings.recoModeBoth,
@@ -394,7 +403,14 @@ fun HomeScreen(
                                             FilterChip(
                                                 selected = recommendationMode == rMode,
                                                 onClick = { onRecommendationModeChange(rMode) },
-                                                label = { Text(lbl, style = MaterialTheme.typography.labelSmall) }
+                                                label = {
+                                                    Text(
+                                                        text = lbl,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
                                             )
                                         }
                                     }

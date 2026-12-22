@@ -517,7 +517,7 @@ object CounterpartMatcher {
         return words
     }
 
-    private fun normalizeUnicode(input: String): String {
+    internal fun normalizeUnicode(input: String): String {
         val decomposed = Normalizer.normalize(input, Normalizer.Form.NFD)
         val noMarks = DIACRITICS_REGEX.replace(decomposed, "")
         val noPunct = PUNCT_REGEX.replace(noMarks.lowercase(Locale.ROOT), " ")

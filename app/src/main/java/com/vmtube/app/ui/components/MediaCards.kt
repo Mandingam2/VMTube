@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package com.vmtube.app.ui.components
 
@@ -13,6 +13,8 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -595,9 +597,9 @@ fun MediaCompactRow(
                 }
                 if (isPlaylist || item.mediaKind != MediaKind.UNKNOWN || downloaded != null) {
                     Spacer(Modifier.height(4.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         if (isPlaylist) {
                             PlaylistPillBadge()
@@ -687,7 +689,9 @@ fun MediaKindPillBadge(
                 text = if (isSong) strings.badgeMusicSong else strings.badgeMusicVideo,
                 style = MaterialTheme.typography.labelSmall,
                 color = contentColor,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -724,7 +728,9 @@ fun OfflineStatusBadge(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
-                color = Color.Black
+                color = Color.Black,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -809,7 +815,9 @@ private fun PlaylistOverlayBadge(modifier: Modifier = Modifier) {
             Text(
                 text = strings.playlistBadge,
                 style = MaterialTheme.typography.labelSmall,
-                color = Color.White
+                color = Color.White,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -838,7 +846,9 @@ private fun PlaylistPillBadge(modifier: Modifier = Modifier) {
                 text = strings.playlistBadge,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onTertiaryContainer,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

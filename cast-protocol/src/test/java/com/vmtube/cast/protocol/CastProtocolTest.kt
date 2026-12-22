@@ -203,4 +203,75 @@ class CastProtocolTest {
         assertNull(decodedLegacy?.activeStreamId)
         assertEquals(0L, decodedLegacy?.activeLoadNonce)
     }
+
+    @Test
+    fun paletteExtractorExtractsDistinctMultiColorMeshFromBicolorArtwork() {
+        val pixels = IntArray(100) { idx ->
+            if (idx < 55) 0xFFE53935.toInt() else 0xFF1565C0.toInt()
+        }
+        val palette = CastPaletteExtractor.extractFromPixels(pixels)
+        assertEquals(4, palette.meshColorsArgb.size)
+        var hasRedDominant = false
+        var hasBlueDominant = false
+        var hasVividPeak = false
+        for (argb in palette.meshColorsArgb) {
+            val alpha = (argb ushr 24) and 0xFF
+            val r = (argb ushr 16) and 0xFF
+            val g = (argb ushr 8) and 0xFF
+            val b = argb and 0xFF
+            assertEquals(0xFFL, alpha)
+            if (r > b + 40) hasRedDominant = true
+            if (b > r + 40) hasBlueDominant = true
+            if (maxOf(r, g, b) >= 150) hasVividPeak = true
+        }
+        assertTrue(hasRedDominant)
+        assertTrue(hasBlueDominant)
+        assertTrue(hasVividPeak)
+    }
+
+    @Test
+    fun resolveMeshColorsFallsBackCleanlyForLegacyPaletteJson() {
+        val legacyPaletteJson = """{"accentArgb":4293278022,"bgStartArgb":4280487957,"bgMidArgb":4279503630,"bgEndArgb":4278781704}"""
+        val decoded = CastJsonCodec.json.decodeFromString<CastPaletteColors>(legacyPaletteJson)
+        assertTrue(decoded.meshColorsArgb.isEmpty())
+        val resolved = CastPaletteExtractor.resolveMeshColors(decoded)
+        assertEquals(4, resolved.size)
+        for (argb in resolved) {
+            assertEquals(0xFFL, (argb ushr 24) and 0xFF)
+        }
+    }
+
+    @Test
+    fun ambientMeshMathProducesBoundedMovingPoses() {
+        assertEquals(6, CastAmbientMeshMath.BLOB_COUNT)
+        var hasPosDx = false
+        var hasNegDx = false
+        var hasPosDy = false
+        var hasNegDy = false
+        for (i in 0 until CastAmbientMeshMath.BLOB_COUNT) {
+            val p0 = CastAmbientMeshMath.computeBlobPose(i, 0f)
+            val p1 = CastAmbientMeshMath.computeBlobPose(i, 2f)
+            assertTrue(p0.centerXFraction.isFinite() && p0.centerXFraction in -0.25f..1.25f)
+            assertTrue(p0.centerYFraction.isFinite() && p0.centerYFraction in -0.25f..1.25f)
+            assertTrue(p0.radiusFraction.isFinite() && p0.radiusFraction in 0.5f..1.3f)
+            assertTrue(p0.scaleX.isFinite() && p0.scaleX > 0f)
+            assertTrue(p0.scaleY.isFinite() && p0.scaleY > 0f)
+            assertTrue(p0.rotationDeg.isFinite())
+
+            assertTrue(p1.centerXFraction.isFinite() && p1.centerXFraction in -0.25f..1.25f)
+            assertTrue(p1.centerYFraction.isFinite() && p1.centerYFraction in -0.25f..1.25f)
+            assertTrue(p1.radiusFraction.isFinite() && p1.radiusFraction in 0.5f..1.3f)
+            assertTrue(p1.scaleX.isFinite() && p1.scaleX > 0f)
+            assertTrue(p1.scaleY.isFinite() && p1.scaleY > 0f)
+            assertTrue(p1.rotationDeg.isFinite())
+
+            val dx = p1.centerXFraction - p0.centerXFraction
+            val dy = p1.centerYFraction - p0.centerYFraction
+            if (dx > 0.02f) hasPosDx = true
+            if (dx < -0.02f) hasNegDx = true
+            if (dy > 0.02f) hasPosDy = true
+            if (dy < -0.02f) hasNegDy = true
+        }
+        assertTrue(hasPosDx && hasNegDx && hasPosDy && hasNegDy)
+    }
 }

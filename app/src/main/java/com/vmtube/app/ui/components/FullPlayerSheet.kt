@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -30,6 +31,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -47,8 +49,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -91,9 +95,6 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -116,6 +117,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
@@ -127,6 +131,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -146,6 +151,7 @@ import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.player.PlayerUiState
 import com.vmtube.app.ui.theme.LocalAdaptiveThemeActive
 import com.vmtube.app.ui.theme.SuccessGreen
+import com.vmtube.cast.protocol.CastPaletteColors
 import kotlin.math.abs
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -197,6 +203,8 @@ fun FullPlayerSheet(
     onResetManualCounterpart: (PlaybackMode) -> Unit = {},
     castConnectedDeviceName: String? = null,
     castShowLyricsOnTv: Boolean = true,
+    animatedPlayerBackgroundEnabled: Boolean = true,
+    artworkMeshPalette: CastPaletteColors? = null,
     onOpenCastSheet: () -> Unit = {},
     onToggleCastShowLyricsOnTv: (Boolean) -> Unit = {}
 ) {
@@ -436,25 +444,80 @@ fun FullPlayerSheet(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(colors = backdropColors)
-                )
-                .statusBarsPadding()
-                .navigationBarsPadding()
+        val scheme = MaterialTheme.colorScheme
+        val isDarkBackdrop = scheme.background.luminance() < 0.5f
+        val effectiveMeshPalette = remember(
+            artworkMeshPalette,
+            isDarkBackdrop,
+            scheme.primary,
+            scheme.secondary,
+            scheme.primaryContainer,
+            scheme.background
         ) {
-            Column(
+            artworkMeshPalette ?: buildFallbackMeshPalette(
+                primary = scheme.primary,
+                secondary = scheme.secondary,
+                primaryContainer = scheme.primaryContainer,
+                background = scheme.background,
+                isDark = isDarkBackdrop
+            )
+        }
+        val boxBackgroundModifier = if (animatedPlayerBackgroundEnabled) {
+            Modifier
+        } else {
+            Modifier.background(Brush.verticalGradient(colors = backdropColors))
+        }
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (animatedPlayerBackgroundEnabled) {
+                AppleMusicMeshBackground(
+                    palette = effectiveMeshPalette,
+                    isPlaying = state.isPlaying,
+                    isDarkMode = isDarkBackdrop,
+                    baseBackground = scheme.background,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.SpaceBetween
+                    .then(boxBackgroundModifier)
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+            val metrics = rememberUiWindowMetrics(
+                overrideWidthDp = maxWidth.value,
+                overrideHeightDp = maxHeight.value
+            )
+            val sidePad = metrics.playerHorizontalPadding
+            val sectionGap = metrics.playerVerticalGap
+            val sheetContentModifier = if (metrics.playerMaxContentWidth != Dp.Unspecified) {
+                Modifier.widthIn(max = metrics.playerMaxContentWidth).fillMaxSize()
+            } else {
+                Modifier.fillMaxSize()
+            }
+            val verticalBehaviorModifier = if (metrics.isShortScrollHeight) {
+                Modifier.verticalScroll(rememberScrollState())
+            } else {
+                Modifier
+            }
+            val sectionPadModifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = sidePad)
+
+            Column(
+                modifier = sheetContentModifier
+                    .then(verticalBehaviorModifier)
+                    .padding(vertical = if (metrics.isCompactHeight) 6.dp else 8.dp),
+                verticalArrangement = if (metrics.isShortScrollHeight) {
+                    Arrangement.spacedBy(sectionGap)
+                } else {
+                    Arrangement.SpaceBetween
+                }
             ) {
                 // Top Drag Pill + Top Bar with Collapse + Audio/Video Switch + Status badge
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
+                    modifier = sectionPadModifier
                         .playerSheetDragGestures(
                             touchSlopPx = touchSlopPx,
                             minSkipThresholdPx = minSkipThresholdPx,
@@ -478,100 +541,97 @@ fun FullPlayerSheet(
                             .clip(RoundedCornerShape(50))
                             .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.36f))
                     )
-                    Row(
+                    CenteredTopBarRow(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                    IconButton(onClick = onCollapse) {
-                        Icon(
-                            Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = null,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-
-                    SingleChoiceSegmentedButtonRow {
-                        SegmentedButton(
-                            selected = state.playbackMode == PlaybackMode.AUDIO,
-                            onClick = { onSwitchMode(PlaybackMode.AUDIO) },
-                            shape = SegmentedButtonDefaults.itemShape(0, 2),
-                            icon = {
+                        leading = {
+                            IconButton(
+                                onClick = onCollapse,
+                                modifier = Modifier.size(if (metrics.isCompactWidth) 36.dp else 44.dp)
+                            ) {
                                 Icon(
-                                    Icons.Rounded.Audiotrack,
+                                    Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(if (metrics.isCompactWidth) 26.dp else 30.dp)
                                 )
                             }
-                        ) {
-                            Text(strings.playerAudioMode)
-                        }
-                        SegmentedButton(
-                            selected = state.playbackMode == PlaybackMode.VIDEO,
-                            onClick = { onSwitchMode(PlaybackMode.VIDEO) },
-                            shape = SegmentedButtonDefaults.itemShape(1, 2),
-                            icon = {
-                                Icon(
-                                    Icons.Rounded.Videocam,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
+                        },
+                        center = {
+                            PlaybackModePillToggle(
+                                playbackMode = state.playbackMode,
+                                audioLabel = strings.playerAudioMode,
+                                videoLabel = strings.playerVideoMode,
+                                compact = metrics.isCompactWidth,
+                                showIcons = !metrics.isUltraCompactWidth,
+                                onSelect = onSwitchMode
+                            )
+                        },
+                        trailing = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(if (metrics.isCompactWidth) 3.dp else 4.dp)
+                            ) {
+                                IconButton(
+                                    onClick = onOpenCastSheet,
+                                    modifier = Modifier.size(if (metrics.isCompactWidth) 32.dp else 34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (castConnectedDeviceName != null) {
+                                            Icons.Rounded.CastConnected
+                                        } else {
+                                            Icons.Rounded.Cast
+                                        },
+                                        contentDescription = strings.castBtnDesc,
+                                        tint = if (castConnectedDeviceName != null) {
+                                            SuccessGreen
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(if (metrics.isCompactWidth) 19.dp else 20.dp)
+                                    )
+                                }
+                                Surface(
+                                    color = if (state.isOffline) {
+                                        SuccessGreen.copy(alpha = 0.2f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                    shape = RoundedCornerShape(50)
+                                ) {
+                                    if (metrics.effectiveWidthDp >= 255f) {
+                                        Text(
+                                            text = if (state.isOffline) strings.playerOfflineBadge else strings.playerOnlineBadge,
+                                            color = if (state.isOffline) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(
+                                                horizontal = if (metrics.isCompactWidth) 7.dp else 8.dp,
+                                                vertical = 4.dp
+                                            )
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(horizontal = 7.dp, vertical = 7.dp)
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(if (state.isOffline) SuccessGreen else MaterialTheme.colorScheme.primary)
+                                        )
+                                    }
+                                }
                             }
-                        ) {
-                            Text(strings.playerVideoMode)
                         }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        IconButton(
-                            onClick = onOpenCastSheet,
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (castConnectedDeviceName != null) {
-                                    Icons.Rounded.CastConnected
-                                } else {
-                                    Icons.Rounded.Cast
-                                },
-                                contentDescription = strings.castBtnDesc,
-                                tint = if (castConnectedDeviceName != null) {
-                                    SuccessGreen
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Surface(
-                            color = if (state.isOffline) {
-                                SuccessGreen.copy(alpha = 0.2f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
-                            shape = RoundedCornerShape(50)
-                        ) {
-                            Text(
-                                text = if (state.isOffline) strings.playerOfflineBadge else strings.playerOnlineBadge,
-                                color = if (state.isOffline) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                    }
+                    )
                 }
 
                 if (castConnectedDeviceName != null) {
                     Surface(
                         color = SuccessGreen.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp)
+                        modifier = sectionPadModifier
+                            .padding(vertical = 2.dp)
                             .clickable(onClick = onOpenCastSheet)
                     ) {
                         Row(
@@ -601,6 +661,7 @@ fun FullPlayerSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            Spacer(Modifier.width(8.dp))
                             Surface(
                                 color = if (castShowLyricsOnTv) {
                                     MaterialTheme.colorScheme.primaryContainer
@@ -643,11 +704,20 @@ fun FullPlayerSheet(
                     }
                 }
 
-                // Center Stage: Synchronized Lyrics, Video Player OR Elevated Artwork
+                // Center Stage: Synchronized Lyrics, Video Player OR Responsive Elevated Artwork
+                val centerStageModifier = if (metrics.isShortScrollHeight) {
+                    sectionPadModifier.height(
+                        if (state.playbackMode == PlaybackMode.VIDEO && castConnectedDeviceName == null && !showLyrics) {
+                            196.dp
+                        } else {
+                            172.dp
+                        }
+                    )
+                } else {
+                    sectionPadModifier.weight(1f)
+                }
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
+                    modifier = centerStageModifier,
                     contentAlignment = Alignment.Center
                 ) {
                     if (showLyrics) {
@@ -710,12 +780,19 @@ fun FullPlayerSheet(
                                 videoSwipePreviewDir = dir
                                 videoSwipePreviewArmed = armed
                             },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(16f / 9f)
+                            modifier = if (metrics.isShortScrollHeight) {
+                                Modifier
+                                    .widthIn(max = 348.dp)
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                            } else {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                            }
                         )
                     } else {
-                        Box(
+                        BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .playerSheetDragGestures(
@@ -737,6 +814,13 @@ fun FullPlayerSheet(
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
+                            val artSizeDp = ResponsiveLayoutMath.computeArtworkSizeDp(
+                                availableWidthDp = maxWidth.value,
+                                availableHeightDp = maxHeight.value,
+                                isCompactHeight = metrics.isCompactHeight
+                            ).dp
+                            val artCornerDp = if (metrics.isCompactWidth || metrics.isCompactHeight) 20.dp else 24.dp
+
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = displayedArtworkOffsetX > touchSlopPx && canSkipPrevious,
                                 enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.85f),
@@ -801,12 +885,12 @@ fun FullPlayerSheet(
 
                             Box(
                                 modifier = Modifier
-                                    .size(270.dp)
+                                    .size(artSizeDp)
                                     .graphicsLayer {
                                         translationX = displayedArtworkOffsetX
                                         rotationZ = (displayedArtworkOffsetX / 45f).coerceIn(-4f, 4f)
                                     }
-                                    .clip(RoundedCornerShape(24.dp))
+                                    .clip(RoundedCornerShape(artCornerDp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -849,13 +933,13 @@ fun FullPlayerSheet(
                 // Info, SponsorBlock banner, Seekbar, Transport & Action chips
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(sectionGap)
                 ) {
                     if (state.errorMessage != null) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = sectionPadModifier
                         ) {
                             Text(
                                 text = state.errorMessage,
@@ -871,7 +955,7 @@ fun FullPlayerSheet(
                         Surface(
                             color = MaterialTheme.colorScheme.secondaryContainer,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = sectionPadModifier
                         ) {
                             Row(
                                 modifier = Modifier
@@ -884,7 +968,10 @@ fun FullPlayerSheet(
                                     text = strings.playerSponsorSkippedMsg(
                                         strings.sponsorCategoryLabel(skipped.category)
                                     ),
-                                    style = MaterialTheme.typography.labelMedium
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 TextButton(onClick = onUndoSponsorSkip) {
                                     Icon(
@@ -893,13 +980,13 @@ fun FullPlayerSheet(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(Modifier.width(4.dp))
-                                    Text(strings.playerUndoSkipBtn)
+                                    Text(strings.playerUndoSkipBtn, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
                     }
 
-                    Column {
+                    Column(modifier = sectionPadModifier) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -941,7 +1028,12 @@ fun FullPlayerSheet(
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     Text(
                                         text = animatedItem.title,
-                                        style = MaterialTheme.typography.titleLarge,
+                                        style = if (metrics.isCompactHeight) {
+                                            MaterialTheme.typography.titleMedium
+                                        } else {
+                                            MaterialTheme.typography.titleLarge
+                                        },
+                                        fontWeight = FontWeight.Bold,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -961,10 +1053,12 @@ fun FullPlayerSheet(
                                 }
                             }
                             if (!item.isPlaylist) {
+                                val rateBtnModifier = if (metrics.isCompactWidth) Modifier.size(38.dp) else Modifier
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
                                         onClick = { onRateVideo(LikeRating.LIKE) },
-                                        enabled = !state.isUpdatingLike
+                                        enabled = !state.isUpdatingLike,
+                                        modifier = rateBtnModifier
                                     ) {
                                         val isLiked = state.likeRating == LikeRating.LIKE
                                         Icon(
@@ -975,7 +1069,8 @@ fun FullPlayerSheet(
                                     }
                                     IconButton(
                                         onClick = { onRateVideo(LikeRating.DISLIKE) },
-                                        enabled = !state.isUpdatingLike
+                                        enabled = !state.isUpdatingLike,
+                                        modifier = rateBtnModifier
                                     ) {
                                         val isDisliked = state.likeRating == LikeRating.DISLIKE
                                         Icon(
@@ -1023,7 +1118,7 @@ fun FullPlayerSheet(
                         (state.positionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
                     }
 
-                    Box(modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = sectionPadModifier) {
                         Column {
                             Box(modifier = Modifier.fillMaxWidth()) {
                                 Slider(
@@ -1108,7 +1203,10 @@ fun FullPlayerSheet(
                                             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                                         }
                                     ),
-                                    modifier = Modifier.widthIn(min = 190.dp, max = 310.dp)
+                                    modifier = Modifier.widthIn(
+                                        min = 160.dp,
+                                        max = minOf((metrics.widthDp * 0.74f).dp, 310.dp)
+                                    )
                                 ) {
                                     val isPrevPreview = displayDir < 0
                                     val eyebrowColor = if (activePreviewArmed) {
@@ -1189,8 +1287,12 @@ fun FullPlayerSheet(
                     }
 
                     // Transport Controls
+                    val skipBtnSize = if (metrics.isCompactHeight) 44.dp else 48.dp
+                    val skipIconSize = if (metrics.isCompactHeight) 30.dp else 34.dp
+                    val playBtnSize = if (metrics.isCompactHeight) 56.dp else 64.dp
+                    val playIconSize = if (metrics.isCompactHeight) 32.dp else 36.dp
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = sectionPadModifier,
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1205,16 +1307,16 @@ fun FullPlayerSheet(
                                 }
                             )
                         }
-                        IconButton(onClick = onSkipPrevious, modifier = Modifier.size(48.dp)) {
+                        IconButton(onClick = onSkipPrevious, modifier = Modifier.size(skipBtnSize)) {
                             Icon(
                                 imageVector = Icons.Rounded.SkipPrevious,
                                 contentDescription = null,
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(skipIconSize)
                             )
                         }
                         FilledIconButton(
                             onClick = onTogglePlayPause,
-                            modifier = Modifier.size(64.dp),
+                            modifier = Modifier.size(playBtnSize),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = Color.White
@@ -1223,14 +1325,14 @@ fun FullPlayerSheet(
                             Icon(
                                 imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                 contentDescription = null,
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(playIconSize)
                             )
                         }
-                        IconButton(onClick = onSkipNext, modifier = Modifier.size(48.dp)) {
+                        IconButton(onClick = onSkipNext, modifier = Modifier.size(skipBtnSize)) {
                             Icon(
                                 imageVector = Icons.Rounded.SkipNext,
                                 contentDescription = null,
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(skipIconSize)
                             )
                         }
                         IconButton(onClick = onCycleRepeat) {
@@ -1250,15 +1352,16 @@ fun FullPlayerSheet(
                         }
                     }
 
-                    // Action Chips Row
+                    // Action Chips Row (full-bleed edge-to-edge scroll so chips never clip inside screen margins)
                     LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(vertical = 2.dp)
+                        contentPadding = PaddingValues(horizontal = sidePad, vertical = 2.dp)
                     ) {
                         item {
                             AssistChip(
                                 onClick = { showLyrics = !showLyrics },
-                                label = { Text(strings.playerLyricsBtn) },
+                                label = { Text(strings.playerLyricsBtn, maxLines = 1, softWrap = false) },
                                 leadingIcon = {
                                     Icon(
                                         Icons.Rounded.Lyrics,
@@ -1280,7 +1383,11 @@ fun FullPlayerSheet(
                                 AssistChip(
                                     onClick = { showCounterpartSheet = true },
                                     label = {
-                                        Text(if (isVideoMode) strings.playerChangeVideoBtn else strings.playerChangeAudioBtn)
+                                        Text(
+                                            text = if (isVideoMode) strings.playerChangeVideoBtn else strings.playerChangeAudioBtn,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
                                     },
                                     leadingIcon = {
                                         Icon(
@@ -1302,7 +1409,7 @@ fun FullPlayerSheet(
                                 val subLabel = state.selectedSubtitleLang?.uppercase() ?: strings.playerSubtitlesBtn
                                 AssistChip(
                                     onClick = { showSubtitlesSheet = true },
-                                    label = { Text(subLabel) },
+                                    label = { Text(subLabel, maxLines = 1, softWrap = false) },
                                     leadingIcon = {
                                         Icon(
                                             Icons.Rounded.Subtitles,
@@ -1317,7 +1424,7 @@ fun FullPlayerSheet(
                         item {
                             AssistChip(
                                 onClick = { onDownloadClick(item) },
-                                label = { Text(strings.playerDownloadBtn) },
+                                label = { Text(strings.playerDownloadBtn, maxLines = 1, softWrap = false) },
                                 leadingIcon = {
                                     Icon(Icons.Rounded.Download, null, Modifier.size(16.dp))
                                 }
@@ -1326,7 +1433,7 @@ fun FullPlayerSheet(
                         item {
                             AssistChip(
                                 onClick = { onAddToPlaylistClick(item) },
-                                label = { Text(strings.addToPlaylistTitle) },
+                                label = { Text(strings.addToPlaylistTitle, maxLines = 1, softWrap = false) },
                                 leadingIcon = {
                                     Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(16.dp))
                                 }
@@ -1335,7 +1442,7 @@ fun FullPlayerSheet(
                         item {
                             AssistChip(
                                 onClick = { showShareSheet = true },
-                                label = { Text(strings.playerShareBtn) },
+                                label = { Text(strings.playerShareBtn, maxLines = 1, softWrap = false) },
                                 leadingIcon = {
                                     Icon(Icons.Rounded.Share, null, Modifier.size(16.dp))
                                 }
@@ -1346,7 +1453,7 @@ fun FullPlayerSheet(
                                 val qLabel = state.selectedVideoHeight?.let { "${it}p" } ?: strings.playerQualityBtn
                                 AssistChip(
                                     onClick = { showQualitySheet = true },
-                                    label = { Text(qLabel) },
+                                    label = { Text(qLabel, maxLines = 1, softWrap = false) },
                                     leadingIcon = {
                                         Icon(Icons.Rounded.HighQuality, null, Modifier.size(16.dp))
                                     }
@@ -1357,7 +1464,7 @@ fun FullPlayerSheet(
                             item {
                                 AssistChip(
                                     onClick = { showAudioTrackSheet = true },
-                                    label = { Text(state.selectedAudioLanguage ?: strings.playerAudioTrackBtn) },
+                                    label = { Text(state.selectedAudioLanguage ?: strings.playerAudioTrackBtn, maxLines = 1, softWrap = false) },
                                     leadingIcon = {
                                         Icon(Icons.Rounded.Translate, null, Modifier.size(16.dp))
                                     }
@@ -1367,7 +1474,7 @@ fun FullPlayerSheet(
                         item {
                             AssistChip(
                                 onClick = { showSpeedSheet = true },
-                                label = { Text("${state.playbackSpeed}x") },
+                                label = { Text("${state.playbackSpeed}x", maxLines = 1, softWrap = false) },
                                 leadingIcon = {
                                     Icon(Icons.Rounded.Speed, null, Modifier.size(16.dp))
                                 }
@@ -1377,14 +1484,17 @@ fun FullPlayerSheet(
 
                     // Bottom bar in Portrait Full Player: Queue & Suggestions
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = sectionPadModifier,
+                        horizontalArrangement = Arrangement.spacedBy(if (metrics.isCompactWidth) 8.dp else 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedButton(
                             onClick = { showQueueSheet = true },
                             shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            contentPadding = PaddingValues(
+                                horizontal = if (metrics.isCompactWidth) 8.dp else 12.dp,
+                                vertical = 8.dp
+                            ),
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(
@@ -1392,10 +1502,11 @@ fun FullPlayerSheet(
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(if (metrics.isCompactWidth) 4.dp else 6.dp))
                             Text(
                                 text = "${strings.playerQueueBtn} (${state.queue.size})",
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -1405,7 +1516,10 @@ fun FullPlayerSheet(
                                 showSuggestionsSheet = true
                             },
                             shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            contentPadding = PaddingValues(
+                                horizontal = if (metrics.isCompactWidth) 8.dp else 12.dp,
+                                vertical = 8.dp
+                            ),
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(
@@ -1414,16 +1528,18 @@ fun FullPlayerSheet(
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(18.dp)
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(if (metrics.isCompactWidth) 4.dp else 6.dp))
                             Text(
                                 text = strings.playerSuggestionsBtn,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
             }
+        }
         }
     }
     }
@@ -1735,6 +1851,79 @@ fun FullPlayerSheet(
 
 private fun sponsorColor(cat: SponsorBlockCategory): Color = sponsorCategoryColor(cat)
 
+@Composable
+private fun PlaybackModePillToggle(
+    playbackMode: PlaybackMode,
+    audioLabel: String,
+    videoLabel: String,
+    compact: Boolean,
+    showIcons: Boolean,
+    onSelect: (PlaybackMode) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier.padding(if (compact) 2.dp else 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            listOf(
+                Triple(PlaybackMode.AUDIO, audioLabel, Icons.Rounded.Audiotrack),
+                Triple(PlaybackMode.VIDEO, videoLabel, Icons.Rounded.Videocam)
+            ).forEach { (mode, label, icon) ->
+                val selected = playbackMode == mode
+                val bgColor by animateColorAsState(
+                    targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                    animationSpec = tween(durationMillis = 180),
+                    label = "playerModeBg"
+                )
+                val fgColor by animateColorAsState(
+                    targetValue = if (selected) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    animationSpec = tween(durationMillis = 180),
+                    label = "playerModeFg"
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(bgColor)
+                        .clickable { onSelect(mode) }
+                        .padding(
+                            horizontal = if (compact || !showIcons) 9.dp else 12.dp,
+                            vertical = if (compact) 5.dp else 6.dp
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 5.dp)
+                ) {
+                    if (showIcons) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = fgColor,
+                            modifier = Modifier.size(if (compact) 14.dp else 16.dp)
+                        )
+                    }
+                    Text(
+                        text = label,
+                        color = fgColor,
+                        style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
 private fun trackDirectionalTransition(direction: Int): ContentTransform {
     val forward = direction >= 0
     val enter = slideInHorizontally(
@@ -1906,4 +2095,25 @@ private fun PreviewThumbBox(item: MediaItem) {
             )
         }
     }
+}
+
+private fun buildFallbackMeshPalette(
+    primary: Color,
+    secondary: Color,
+    primaryContainer: Color,
+    background: Color,
+    isDark: Boolean
+): CastPaletteColors {
+    val c0 = if (isDark) lerp(background, primaryContainer, 0.75f) else lerp(primary, Color.White, 0.25f)
+    val c1 = if (isDark) lerp(background, secondary, 0.45f) else lerp(secondary, Color.White, 0.25f)
+    val c2 = if (isDark) lerp(background, primary, 0.42f) else lerp(primaryContainer, primary, 0.35f)
+    val c3 = if (isDark) lerp(background, primaryContainer, 0.50f) else background
+    fun colorToArgbLong(c: Color): Long = (c.toArgb().toLong() and 0xFFFFFFFFL) or 0xFF000000L
+    return CastPaletteColors(
+        accentArgb = colorToArgbLong(primary),
+        bgStartArgb = colorToArgbLong(c0),
+        bgMidArgb = colorToArgbLong(c2),
+        bgEndArgb = colorToArgbLong(background),
+        meshColorsArgb = listOf(c0, c1, c2, c3).map(::colorToArgbLong)
+    )
 }

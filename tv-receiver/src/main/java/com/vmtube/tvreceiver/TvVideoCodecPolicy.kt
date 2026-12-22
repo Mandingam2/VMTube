@@ -41,4 +41,10 @@ object TvVideoCodecPolicy {
         }
         return displayMaxDimensionPx.coerceIn(1080, 2160)
     }
+
+    fun shouldPrepareStandbyDeck(nextPlaybackMode: String): Boolean =
+        !nextPlaybackMode.equals("VIDEO", ignoreCase = true)
+
+    fun shouldRecreateActiveDeck(previousDeckUsedVideo: Boolean): Boolean =
+        previousDeckUsedVideo
 }

@@ -82,6 +82,7 @@ import com.vmtube.app.ui.components.LazyListInfiniteScrollHandler
 import com.vmtube.app.ui.components.LoadMoreFooterRow
 import com.vmtube.app.ui.components.MediaCompactRow
 import com.vmtube.app.ui.components.MediaVideoCard
+import com.vmtube.app.ui.components.rememberUiWindowMetrics
 
 @Composable
 fun SearchScreen(
@@ -122,6 +123,8 @@ fun SearchScreen(
     onSwipeToQueue: (MediaItem) -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val metrics = rememberUiWindowMetrics()
+    val topBtnSize = if (metrics.isCompactWidth) 32.dp else 36.dp
     val clipboard = LocalClipboardManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -166,7 +169,7 @@ fun SearchScreen(
                 Spacer(Modifier.width(2.dp))
                 IconButton(
                     onClick = onTogglePrivateBrowsing,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(topBtnSize)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.VisibilityOff,
@@ -176,7 +179,7 @@ fun SearchScreen(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(if (metrics.isCompactWidth) 19.dp else 20.dp)
                     )
                 }
                 Spacer(Modifier.width(4.dp))
@@ -303,7 +306,10 @@ fun SearchScreen(
                             )
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Button(
                                 onClick = {
                                     keyboard?.hide()
@@ -312,7 +318,7 @@ fun SearchScreen(
                             ) {
                                 Icon(Icons.Rounded.OpenInNew, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(strings.openLinkDirectlyBtn)
+                                Text(strings.openLinkDirectlyBtn, maxLines = 1, softWrap = false)
                             }
                             if (detectedLink is ParsedInput.Video) {
                                 OutlinedButton(
@@ -323,7 +329,7 @@ fun SearchScreen(
                                 ) {
                                     Icon(Icons.Rounded.Download, null, Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text(strings.inspectDownloadBtn)
+                                    Text(strings.inspectDownloadBtn, maxLines = 1, softWrap = false)
                                 }
                             }
                         }

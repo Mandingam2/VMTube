@@ -104,6 +104,7 @@ fun MiniPlayerBar(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val touchSlop = LocalViewConfiguration.current.touchSlop
+    val metrics = rememberUiWindowMetrics()
 
     val dragOffsetX = remember { Animatable(0f) }
     var barWidthPx by remember { mutableFloatStateOf(0f) }
@@ -282,7 +283,7 @@ fun MiniPlayerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                    .padding(start = if (metrics.isCompactWidth) 8.dp else 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -409,15 +410,16 @@ fun MiniPlayerBar(
                     }
                 }
 
+                val actionBtnModifier = if (metrics.isCompactWidth) Modifier.size(40.dp) else Modifier
                 if (state.isLoadingStream || state.isBuffering) {
                     CircularProgressIndicator(
                         modifier = Modifier
-                            .padding(horizontal = 10.dp)
+                            .padding(horizontal = if (metrics.isCompactWidth) 8.dp else 10.dp)
                             .size(22.dp),
                         strokeWidth = 2.5.dp
                     )
                 } else {
-                    IconButton(onClick = onTogglePlayPause) {
+                    IconButton(onClick = onTogglePlayPause, modifier = actionBtnModifier) {
                         Icon(
                             imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = null
@@ -426,12 +428,12 @@ fun MiniPlayerBar(
                 }
 
                 if (state.queue.size > 1) {
-                    IconButton(onClick = onNext) {
+                    IconButton(onClick = onNext, modifier = actionBtnModifier) {
                         Icon(Icons.Rounded.SkipNext, contentDescription = null)
                     }
                 }
 
-                IconButton(onClick = onClose) {
+                IconButton(onClick = onClose, modifier = actionBtnModifier) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
                         contentDescription = null,

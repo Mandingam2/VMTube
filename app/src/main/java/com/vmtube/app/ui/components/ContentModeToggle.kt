@@ -55,6 +55,8 @@ fun ContentModeToggle(
     val density = LocalDensity.current
     val palette = LocalThemePalette.current
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val metrics = rememberUiWindowMetrics()
+    val ultraCompactPill = compact && metrics.isUltraCompactWidth
 
     val ytColor = if (isDark) palette.primaryYouTubeDark else palette.primaryYouTubeLight
     val ytmColor = if (isDark) palette.primaryMusicDark else palette.primaryMusicLight
@@ -113,6 +115,7 @@ fun ContentModeToggle(
                     fallbackSelectedBg = if (ytWidthPx <= 0f) ytColor else Color.Transparent,
                     activeContentColor = activeContentColor,
                     compact = compact,
+                    ultraCompact = ultraCompactPill,
                     onClick = { onModeChange(ContentMode.YOUTUBE) },
                     modifier = Modifier.onSizeChanged { sz ->
                         ytWidthPx = sz.width.toFloat()
@@ -126,6 +129,7 @@ fun ContentModeToggle(
                     fallbackSelectedBg = if (ytmWidthPx <= 0f) ytmColor else Color.Transparent,
                     activeContentColor = activeContentColor,
                     compact = compact,
+                    ultraCompact = ultraCompactPill,
                     onClick = { onModeChange(ContentMode.YOUTUBE_MUSIC) },
                     modifier = Modifier.onSizeChanged { sz ->
                         ytmWidthPx = sz.width.toFloat()
@@ -145,6 +149,7 @@ private fun ModePillSegment(
     fallbackSelectedBg: Color,
     activeContentColor: Color,
     compact: Boolean = false,
+    ultraCompact: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -165,18 +170,24 @@ private fun ModePillSegment(
                 onClick = onClick
             )
             .padding(
-                horizontal = if (compact) 7.dp else 12.dp,
+                horizontal = when {
+                    ultraCompact -> 7.dp
+                    compact -> 7.dp
+                    else -> 12.dp
+                },
                 vertical = if (compact) 5.dp else 6.dp
             ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (ultraCompact) 0.dp else if (compact) 3.dp else 5.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = contentColor,
-            modifier = Modifier.size(if (compact) 14.dp else 16.dp)
-        )
+        if (!ultraCompact) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(if (compact) 14.dp else 16.dp)
+            )
+        }
         Text(
             text = label,
             color = contentColor,

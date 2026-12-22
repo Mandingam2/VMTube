@@ -484,14 +484,14 @@ fun TvCastInstallGuide(modifier: Modifier = Modifier) {
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column {
                     Text(
                         text = strings.castTvDownloaderCodeLabel,
                         style = MaterialTheme.typography.labelSmall,
@@ -502,12 +502,16 @@ fun TvCastInstallGuide(modifier: Modifier = Modifier) {
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 2.sp,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Text(
                         text = TV_CAST_SHORT_URL.removePrefix("http://"),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
                 Button(
@@ -521,7 +525,7 @@ fun TvCastInstallGuide(modifier: Modifier = Modifier) {
                 ) {
                     Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(strings.castTvCopyCodeBtn)
+                    Text(strings.castTvCopyCodeBtn, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -548,12 +552,12 @@ fun TvCastInstallGuide(modifier: Modifier = Modifier) {
             ) {
                 Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(strings.castTvCopyApkLinkBtn)
+                Text(strings.castTvCopyApkLinkBtn, maxLines = 1, softWrap = false)
             }
             OutlinedButton(onClick = { openApkDownload() }) {
                 Icon(Icons.Rounded.Download, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(strings.castTvDownloadApkBtn)
+                Text(strings.castTvDownloadApkBtn, maxLines = 1, softWrap = false)
             }
         }
 

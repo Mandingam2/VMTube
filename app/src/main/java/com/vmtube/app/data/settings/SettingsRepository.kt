@@ -42,6 +42,7 @@ class SettingsRepository(private val context: Context) {
         val COLOR_THEME = stringPreferencesKey("color_theme")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val ADAPTIVE_THEME_ENABLED = booleanPreferencesKey("adaptive_theme_enabled")
+        val ANIMATED_PLAYER_BACKGROUND = booleanPreferencesKey("animated_player_background")
         val LAST_CONTENT_MODE = stringPreferencesKey("last_content_mode")
 
         val DOWNLOAD_TREE_URI = stringPreferencesKey("download_tree_uri")
@@ -126,6 +127,7 @@ class SettingsRepository(private val context: Context) {
                 ?: AppColorTheme.CRIMSON_PULSE,
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
             adaptiveThemeEnabled = prefs[Keys.ADAPTIVE_THEME_ENABLED] ?: false,
+            animatedPlayerBackground = prefs[Keys.ANIMATED_PLAYER_BACKGROUND] ?: true,
             lastContentMode = prefs[Keys.LAST_CONTENT_MODE]?.let {
                 runCatching { ContentMode.valueOf(it) }.getOrNull()
             } ?: ContentMode.YOUTUBE,
@@ -222,6 +224,10 @@ class SettingsRepository(private val context: Context) {
                 it[Keys.DYNAMIC_COLOR] = false
             }
         }
+    }
+
+    suspend fun setAnimatedPlayerBackground(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.ANIMATED_PLAYER_BACKGROUND] = enabled }
     }
 
     suspend fun setProtectedAudioDownloads(enabled: Boolean) {

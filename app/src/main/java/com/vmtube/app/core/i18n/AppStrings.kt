@@ -277,6 +277,8 @@ interface AppStrings {
     val dynamicColorLabel: String
     val adaptiveThemeLabel: String
     val adaptiveThemeDesc: String
+    val animatedPlayerBgLabel: String
+    val animatedPlayerBgDesc: String
     val downloadProtectionTitle: String
     val downloadProtectionMusicLabel: String
     val downloadProtectionVideoLabel: String
@@ -771,6 +773,8 @@ object FrStrings : AppStrings {
     override val dynamicColorLabel = "Couleurs dynamiques Material You"
     override val adaptiveThemeLabel = "Thème adaptatif (Pochette / Miniature)"
     override val adaptiveThemeDesc = "Adapte automatiquement les couleurs de l'interface à la pochette de la musique ou à la miniature vidéo en cours."
+    override val animatedPlayerBgLabel = "Fond animé du lecteur"
+    override val animatedPlayerBgDesc = "Affiche un dégradé multicolore animé façon Apple Music adapté à la pochette ou miniature dans le lecteur agrandi."
     override val downloadProtectionTitle = "Protection des téléchargements"
     override val downloadProtectionMusicLabel = "Musiques (Audio)"
     override val downloadProtectionVideoLabel = "Vidéos"
@@ -1291,6 +1295,8 @@ object EnStrings : AppStrings {
     override val dynamicColorLabel = "Material You dynamic colors"
     override val adaptiveThemeLabel = "Adaptive theme (Artwork / Thumbnail)"
     override val adaptiveThemeDesc = "Automatically adapts the app's colors to match the playing music cover art or video thumbnail."
+    override val animatedPlayerBgLabel = "Animated player background"
+    override val animatedPlayerBgDesc = "Shows a moving Apple Music-style multicolor gradient adapted to the current artwork or thumbnail in the expanded player."
     override val downloadProtectionTitle = "Download protection"
     override val downloadProtectionMusicLabel = "Music (Audio)"
     override val downloadProtectionVideoLabel = "Videos"

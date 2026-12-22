@@ -56,7 +56,8 @@ data class CastPaletteColors(
     val accentArgb: Long,
     val bgStartArgb: Long,
     val bgMidArgb: Long,
-    val bgEndArgb: Long
+    val bgEndArgb: Long,
+    val meshColorsArgb: List<Long> = emptyList()
 )
 
 @Serializable

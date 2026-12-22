@@ -140,7 +140,12 @@ fun CounterpartPickerSheet(
                         )
                     }
                 ) {
-                    Text(strings.counterpartAudioTab)
+                    Text(
+                        text = strings.counterpartAudioTab,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 SegmentedButton(
                     selected = selectedTargetMode == PlaybackMode.VIDEO,
@@ -154,7 +159,12 @@ fun CounterpartPickerSheet(
                         )
                     }
                 ) {
-                    Text(strings.counterpartVideoTab)
+                    Text(
+                        text = strings.counterpartVideoTab,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 

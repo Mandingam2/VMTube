@@ -155,4 +155,83 @@ class TvUpdateParserTest {
         assertTrue(TvUpdateParser.isNewerVersion("1.0.0-beta1", "1.0.0"))
         assertFalse(TvUpdateParser.isNewerVersion("1.0.2", "1.0.1"))
     }
+
+    @Test
+    fun parsesGitHubAtomTvEntriesIgnoringNonTvAndPrereleaseTags() {
+        val atomXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/Mandingam2/VMTube/releases/tag/v1.2.4"/>
+                <content type="html">&lt;p&gt;Mobile release&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/Mandingam2/VMTube/releases/tag/tv-latest"/>
+                <content type="html">&lt;p&gt;Rolling tag&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/Mandingam2/VMTube/releases/tag/pc-v1.0.0"/>
+                <content type="html">&lt;p&gt;PC release&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/Mandingam2/VMTube/releases/tag/tv-v2.0.0-rc1"/>
+                <content type="html">&lt;p&gt;TV prerelease&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/Mandingam2/VMTube/releases/tag/tv-v1.0.0"/>
+                <content type="html">&lt;p&gt;TV 1.0.0&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/Mandingam2/VMTube/releases/tag/tv-v1.0.1"/>
+                <content type="html">&lt;ul&gt;&lt;li&gt;Fix HUD &amp;amp; audio&lt;/li&gt;&lt;/ul&gt;</content>
+              </entry>
+            </feed>
+        """.trimIndent()
+
+        val entries = TvUpdateParser.parseGitHubAtomTvEntries(atomXml)
+        assertEquals(2, entries.size)
+        assertEquals("tv-v1.0.1", entries[0].tagName)
+        assertEquals("1.0.1", entries[0].versionName)
+        assertEquals("https://github.com/Mandingam2/VMTube/releases/tag/tv-v1.0.1", entries[0].releasePageUrl)
+        assertEquals("- Fix HUD & audio", entries[0].changelog)
+        assertEquals("tv-v1.0.0", entries[1].tagName)
+    }
+
+    @Test
+    fun parsesExpandedAssetsHtmlAndBuildsTvUpdateInfo() {
+        val entry = TvAtomReleaseEntry(
+            tagName = "tv-v1.0.1",
+            versionName = "1.0.1",
+            releasePageUrl = "https://github.com/Mandingam2/VMTube/releases/tag/tv-v1.0.1",
+            changelog = "Nouveau lecteur TV"
+        )
+        val expandedHtml = """
+            <ul>
+              <li class="Box-row">
+                <a href="/Mandingam2/VMTube/releases/download/tv-v1.0.1/VMTube-Cast.apk">VMTube-Cast.apk</a>
+                <code>sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</code>
+                <span>15.1 MB</span>
+              </li>
+              <li class="Box-row">
+                <a href="/Mandingam2/VMTube/archive/refs/tags/tv-v1.0.1.zip">Source code (zip)</a>
+              </li>
+              <li class="Box-row">
+                <a href="/Mandingam2/VMTube/archive/refs/tags/tv-v1.0.1.tar.gz">Source code (tar.gz)</a>
+              </li>
+            </ul>
+        """.trimIndent()
+
+        val assets = TvUpdateParser.parseExpandedAssetsHtml(expandedHtml, entry.changelog)
+        assertEquals(1, assets.size)
+        assertEquals("VMTube-Cast.apk", assets[0].name)
+
+        val update = TvUpdateParser.buildTvUpdateFromAtomAndAssets(entry, assets, listOf("arm64-v8a"))
+        assertNotNull(update)
+        assertEquals("1.0.1", update?.versionName)
+        assertEquals("tv-v1.0.1", update?.tagName)
+        assertEquals("https://github.com/Mandingam2/VMTube/releases/download/tv-v1.0.1/VMTube-Cast.apk", update?.apkDownloadUrl)
+        assertEquals("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", update?.sha256)
+        assertEquals(15_100_000L, update?.apkSizeBytes)
+        assertEquals("https://github.com/Mandingam2/VMTube/releases/expanded_assets/tv-v1.0.1", TvUpdateParser.expandedAssetsUrl("tv-v1.0.1"))
+    }
 }

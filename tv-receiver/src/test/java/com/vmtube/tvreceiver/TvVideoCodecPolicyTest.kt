@@ -78,4 +78,18 @@ class TvVideoCodecPolicyTest {
         assertEquals(1440, TvVideoCodecPolicy.resolveEffectiveTvMaxHeight(null, 1440))
         assertEquals(2160, TvVideoCodecPolicy.resolveEffectiveTvMaxHeight(null, 4320))
     }
+
+    @Test
+    fun standbyDeckPreparationSkipsVideoModeAndPreservesAudioMode() {
+        assertFalse(TvVideoCodecPolicy.shouldPrepareStandbyDeck("VIDEO"))
+        assertFalse(TvVideoCodecPolicy.shouldPrepareStandbyDeck("video"))
+        assertTrue(TvVideoCodecPolicy.shouldPrepareStandbyDeck("AUDIO"))
+        assertTrue(TvVideoCodecPolicy.shouldPrepareStandbyDeck("audio"))
+    }
+
+    @Test
+    fun activeDeckRecreationTriggersOnlyAfterVideoSession() {
+        assertTrue(TvVideoCodecPolicy.shouldRecreateActiveDeck(previousDeckUsedVideo = true))
+        assertFalse(TvVideoCodecPolicy.shouldRecreateActiveDeck(previousDeckUsedVideo = false))
+    }
 }

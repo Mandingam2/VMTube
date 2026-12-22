@@ -52,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.util.IdentityHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import androidx.media3.common.MediaItem as Media3Item
@@ -83,6 +84,7 @@ data class TvReceiverUiState(
     val isCrossfading: Boolean = false,
     val preloadNextSeconds: Int = 15,
     val crossfadeSeconds: Int = 0,
+    val videoSessionKey: Long = 0L,
     val hudTriggerTick: Long = 0L,
     val errorMessage: String? = null
 )
@@ -216,8 +218,7 @@ class TvDualDeckPlayer(
         resumeOnFocusGain = false
     }
 
-    private val trackSelectorA = DefaultTrackSelector(context)
-    private val trackSelectorB = DefaultTrackSelector(context)
+    private val deckSelectors = IdentityHashMap<ExoPlayer, DefaultTrackSelector>()
 
     private fun createDeck(trackSelector: DefaultTrackSelector): ExoPlayer {
         val renderersFactory = DefaultRenderersFactory(context)
@@ -236,17 +237,26 @@ class TvDualDeckPlayer(
             .build()
     }
 
-    private val deckA: ExoPlayer = createDeck(trackSelectorA)
-    private val deckB: ExoPlayer = createDeck(trackSelectorB)
+    private fun allocateDeck(): ExoPlayer {
+        val selector = DefaultTrackSelector(context)
+        val deck = createDeck(selector)
+        deckSelectors[deck] = selector
+        attachDeckListener(deck)
+        return deck
+    }
 
     private fun selectorFor(deck: ExoPlayer): DefaultTrackSelector =
-        if (deck === deckA) trackSelectorA else trackSelectorB
+        deckSelectors[deck] ?: DefaultTrackSelector(context)
 
-    private var activeDeck: ExoPlayer = deckA
-    private var standbyDeck: ExoPlayer = deckB
+    private var activeDeck: ExoPlayer = allocateDeck()
+    private var standbyDeck: ExoPlayer = allocateDeck()
     private var outgoingFadingDeck: ExoPlayer? = null
+    private var activeDeckUsedVideo: Boolean = false
+    private var pendingVideoPrepareDeck: ExoPlayer? = null
+    private var pendingVideoPrepareRequestedAtMs: Long = 0L
+    private var pendingVideoPrepareJob: Job? = null
 
-    private val _activePlayer = MutableStateFlow(deckA)
+    private val _activePlayer = MutableStateFlow(activeDeck)
     val activePlayer: StateFlow<ExoPlayer> = _activePlayer.asStateFlow()
 
     private val _uiState = MutableStateFlow(
@@ -260,7 +270,7 @@ class TvDualDeckPlayer(
 
     private data class TvPreloadedTrack(
         val payload: CastTrackPayload,
-        val deck: ExoPlayer,
+        val deck: ExoPlayer?,
         var isReady: Boolean = false
     )
 
@@ -281,9 +291,6 @@ class TvDualDeckPlayer(
     }
 
     init {
-        attachDeckListener(deckA)
-        attachDeckListener(deckB)
-
         scope.launch {
             while (isActive) {
                 tickPlaybackLoop()
@@ -441,11 +448,14 @@ class TvDualDeckPlayer(
                     }
                 }
                 is CastCommand.UpdateMetadata -> {
+                    val cachedPalette = synchronized(paletteCacheLock) { paletteCache[cmd.artworkUrl] }
                     _uiState.update { cur ->
                         if (cur.currentTrack?.trackId != cmd.trackId) return@update cur
-                        val nextPalette = cmd.palette ?: synchronized(paletteCacheLock) {
-                            paletteCache[cmd.artworkUrl]
-                        } ?: cur.palette
+                        val nextPalette = cmd.palette.takeIf { it.hasRichMesh() }
+                            ?: cachedPalette.takeIf { it.hasRichMesh() }
+                            ?: cmd.palette
+                            ?: cachedPalette
+                            ?: cur.palette
                         cur.copy(
                             palette = nextPalette,
                             currentTrack = cur.currentTrack.copy(
@@ -457,7 +467,7 @@ class TvDualDeckPlayer(
                             )
                         )
                     }
-                    if (cmd.palette == null && cmd.artworkUrl.isNotBlank()) {
+                    if (!cmd.palette.hasRichMesh() && !cachedPalette.hasRichMesh() && cmd.artworkUrl.isNotBlank()) {
                         launchPaletteFetch(cmd.artworkUrl, cmd.trackId)
                     }
                 }
@@ -545,17 +555,29 @@ class TvDualDeckPlayer(
             "LoadTrack id=${track.trackId} stream=${track.streamId} mode=${track.playbackMode} nonce=${track.loadNonce}"
         )
         val gen = playGeneration.incrementAndGet()
+        cancelPendingVideoPrepare()
         finishOutgoingFadeImmediately()
         clearPreloadInternal(clearUpNextLabels = false)
         skippedSponsorIds.clear()
         paletteJob?.cancel()
 
+        val recreated = if (TvVideoCodecPolicy.shouldRecreateActiveDeck(activeDeckUsedVideo)) {
+            recreateActiveDeck("load_${track.playbackMode}")
+            true
+        } else {
+            false
+        }
+        val isVideo = track.playbackMode.equals("VIDEO", ignoreCase = true)
+
         currentFadeOutGain = 0f
         currentFadeInGain = 1f
         applyDeckVolumes()
 
-        val initialPalette = track.palette
-            ?: synchronized(paletteCacheLock) { paletteCache[track.artworkUrl] }
+        val cachedPalette = synchronized(paletteCacheLock) { paletteCache[track.artworkUrl] }
+        val initialPalette = track.palette.takeIf { it.hasRichMesh() }
+            ?: cachedPalette.takeIf { it.hasRichMesh() }
+            ?: track.palette
+            ?: cachedPalette
             ?: CastPaletteExtractor.DEFAULT_PALETTE
         val allowPlay = if (track.autoPlay) requestAudioFocusIfNeeded() else false
 
@@ -589,25 +611,33 @@ class TvDualDeckPlayer(
                 isCrossfading = false,
                 preloadNextSeconds = CastTransitionMath.normalizePreloadSeconds(track.preloadNextSeconds),
                 crossfadeSeconds = CastTransitionMath.normalizeCrossfadeSeconds(track.crossfadeSeconds),
+                videoSessionKey = if (isVideo) cur.videoSessionKey + 1L else cur.videoSessionKey,
                 hudTriggerTick = cur.hudTriggerTick + 1L,
                 errorMessage = null
             )
         }
 
-        if (track.palette == null && track.artworkUrl.isNotBlank()) {
+        if (!track.palette.hasRichMesh() && !cachedPalette.hasRichMesh() && track.artworkUrl.isNotBlank()) {
             launchPaletteFetch(track.artworkUrl, track.trackId)
         }
 
         runCatching {
             val source = buildMediaSource(track)
-            activeDeck.stop()
-            activeDeck.clearMediaItems()
+            if (!recreated) {
+                activeDeck.stop()
+                activeDeck.clearMediaItems()
+            }
             applyTrackSelection(activeDeck, track.playbackMode, track.maxVideoHeight)
             activeDeck.setPlaybackSpeed(track.playbackSpeed.coerceIn(0.25f, 2.5f))
             activeDeck.repeatMode = Player.REPEAT_MODE_OFF
             activeDeck.playWhenReady = allowPlay
             activeDeck.setMediaSource(source, track.startPositionMs.coerceAtLeast(0L))
-            activeDeck.prepare()
+            activeDeckUsedVideo = isVideo
+            if (isVideo) {
+                prepareActiveVideoWhenSurfaceReady(activeDeck, gen)
+            } else {
+                activeDeck.prepare()
+            }
         }.onFailure { err ->
             if (gen == playGeneration.get()) {
                 _uiState.update { it.copy(isBuffering = false, isPlaying = false, errorMessage = err.message) }
@@ -621,8 +651,25 @@ class TvDualDeckPlayer(
         if (outgoingFadingDeck === standbyDeck) return
         clearPreloadInternal(clearUpNextLabels = false)
 
-        if (track.artworkUrl.isNotBlank()) {
+        if (!track.palette.hasRichMesh() && track.artworkUrl.isNotBlank()) {
             launchPaletteFetch(track.artworkUrl, trackIdForUi = null)
+        }
+
+        if (!TvVideoCodecPolicy.shouldPrepareStandbyDeck(track.playbackMode)) {
+            preloadedTrack = TvPreloadedTrack(
+                payload = track,
+                deck = null,
+                isReady = true
+            )
+            _uiState.update {
+                it.copy(
+                    upNextTitle = track.title,
+                    upNextAuthor = track.author,
+                    upNextArtworkUrl = track.artworkUrl
+                )
+            }
+            android.util.Log.i("TvDualDeckPlayer", "Stored deferred VIDEO preload id=${track.trackId}")
+            return
         }
 
         runCatching {
@@ -771,7 +818,8 @@ class TvDualDeckPlayer(
             CastTransitionMath.shouldStartCrossfade(pos, dur, effectiveCrossfadeMs)
         ) {
             val ready = preloadedTrack
-            if (ready != null && (ready.isReady || ready.deck.playbackState == Player.STATE_READY)) {
+            val readyDeck = ready?.deck
+            if (ready != null && readyDeck != null && (ready.isReady || readyDeck.playbackState == Player.STATE_READY)) {
                 startCrossfadeTransition(
                     preloaded = ready,
                     remainingMediaMs = remainingMs,
@@ -793,7 +841,7 @@ class TvDualDeckPlayer(
     ) {
         if (crossfadeJob?.isActive == true || outgoingFadingDeck != null) return
         val outgoing = activeDeck
-        val incoming = preloaded.deck
+        val incoming = preloaded.deck ?: return
         if (outgoing === incoming) return
 
         val currentSpeed = _uiState.value.currentTrack?.playbackSpeed ?: 1.0f
@@ -861,8 +909,11 @@ class TvDualDeckPlayer(
         playGeneration.incrementAndGet()
         skippedSponsorIds.clear()
         paletteJob?.cancel()
-        val palette = next.palette
-            ?: synchronized(paletteCacheLock) { paletteCache[next.artworkUrl] }
+        val cachedPalette = synchronized(paletteCacheLock) { paletteCache[next.artworkUrl] }
+        val palette = next.palette.takeIf { it.hasRichMesh() }
+            ?: cachedPalette.takeIf { it.hasRichMesh() }
+            ?: next.palette
+            ?: cachedPalette
             ?: CastPaletteExtractor.DEFAULT_PALETTE
 
         _uiState.update { cur ->
@@ -900,9 +951,10 @@ class TvDualDeckPlayer(
                 errorMessage = null
             )
         }
-        if (next.palette == null && next.artworkUrl.isNotBlank()) {
+        if (!next.palette.hasRichMesh() && !cachedPalette.hasRichMesh() && next.artworkUrl.isNotBlank()) {
             launchPaletteFetch(next.artworkUrl, next.trackId)
         }
+        activeDeckUsedVideo = next.playbackMode.equals("VIDEO", ignoreCase = true)
     }
 
     private fun finishOutgoingFadeImmediately() {
@@ -924,11 +976,12 @@ class TvDualDeckPlayer(
     private fun clearPreloadInternal(clearUpNextLabels: Boolean) {
         val prev = preloadedTrack
         preloadedTrack = null
-        if (prev != null && prev.deck !== activeDeck && prev.deck !== outgoingFadingDeck) {
-            prev.deck.playWhenReady = false
-            prev.deck.stop()
-            prev.deck.clearMediaItems()
-            prev.deck.volume = 0f
+        val prevDeck = prev?.deck
+        if (prevDeck != null && prevDeck !== activeDeck && prevDeck !== outgoingFadingDeck) {
+            prevDeck.playWhenReady = false
+            prevDeck.stop()
+            prevDeck.clearMediaItems()
+            prevDeck.volume = 0f
         }
         if (clearUpNextLabels) {
             _uiState.update {
@@ -949,6 +1002,20 @@ class TvDualDeckPlayer(
 
     private fun attachDeckListener(deck: ExoPlayer) {
         deck.addListener(object : Player.Listener {
+            override fun onSurfaceSizeChanged(width: Int, height: Int) {
+                if (deck === pendingVideoPrepareDeck && width > 0 && height > 0) {
+                    val elapsed = (SystemClock.elapsedRealtime() - pendingVideoPrepareRequestedAtMs).coerceAtLeast(0L)
+                    pendingVideoPrepareDeck = null
+                    pendingVideoPrepareJob?.cancel()
+                    pendingVideoPrepareJob = null
+                    android.util.Log.i(
+                        "TvDualDeckPlayer",
+                        "Video surface ready (${width}x${height}) in ${elapsed}ms -> prepare()"
+                    )
+                    deck.prepare()
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (deck !== activeDeck) {
                     if (preloadedTrack?.deck === deck && playbackState == Player.STATE_READY) {
@@ -986,9 +1053,20 @@ class TvDualDeckPlayer(
 
     private fun handlePlaybackEnded() {
         val preloaded = preloadedTrack
-        if (preloaded != null && (preloaded.isReady || preloaded.deck.playbackState == Player.STATE_READY)) {
+        if (preloaded != null &&
+            preloaded.deck == null &&
+            preloaded.payload.playbackMode.equals("VIDEO", ignoreCase = true)
+        ) {
+            preloadedTrack = null
+            loadTrackInternal(preloaded.payload)
+            emitEvent(CastEvent.TrackPromoted(preloaded.payload.trackId))
+            emitStatusSnapshot(force = true)
+            return
+        }
+        val preloadedDeck = preloaded?.deck
+        if (preloaded != null && preloadedDeck != null && (preloaded.isReady || preloadedDeck.playbackState == Player.STATE_READY)) {
             val outgoing = activeDeck
-            val incoming = preloaded.deck
+            val incoming = preloadedDeck
             preloadedTrack = null
             activeDeck = incoming
             standbyDeck = outgoing
@@ -1017,17 +1095,22 @@ class TvDualDeckPlayer(
 
     private fun stopToIdle() {
         playGeneration.incrementAndGet()
+        cancelPendingVideoPrepare()
         finishOutgoingFadeImmediately()
         clearPreloadInternal(clearUpNextLabels = true)
         skippedSponsorIds.clear()
         paletteJob?.cancel()
         abandonAudioFocus()
-        deckA.playWhenReady = false
-        deckA.stop()
-        deckA.clearMediaItems()
-        deckB.playWhenReady = false
-        deckB.stop()
-        deckB.clearMediaItems()
+        if (activeDeckUsedVideo) {
+            recreateActiveDeck("stop_to_idle")
+        } else {
+            activeDeck.playWhenReady = false
+            activeDeck.stop()
+            activeDeck.clearMediaItems()
+        }
+        standbyDeck.playWhenReady = false
+        standbyDeck.stop()
+        standbyDeck.clearMediaItems()
         _uiState.update { cur ->
             TvReceiverUiState(
                 isIdle = true,
@@ -1103,7 +1186,7 @@ class TvDualDeckPlayer(
                 durationMs = activeDeck.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: state.durationMs,
                 volume = state.masterVolume,
                 preloadedTrackId = pre?.payload?.trackId,
-                preloadedReady = pre?.let { it.isReady || it.deck.playbackState == Player.STATE_READY } == true,
+                preloadedReady = pre?.let { it.isReady || it.deck?.playbackState == Player.STATE_READY } == true,
                 isCrossfading = state.isCrossfading,
                 showLyricsOnTv = state.showLyricsOnTv,
                 showRomaji = state.showRomaji,
@@ -1112,6 +1195,9 @@ class TvDualDeckPlayer(
             )
         )
     }
+
+    private fun CastPaletteColors?.hasRichMesh(): Boolean =
+        (this?.meshColorsArgb?.size ?: 0) >= 4
 
     private fun launchPaletteFetch(url: String, trackIdForUi: String?) {
         paletteJob = scope.launch {
@@ -1176,12 +1262,60 @@ class TvDualDeckPlayer(
         }.getOrNull()
     }
 
+    private fun cancelPendingVideoPrepare() {
+        pendingVideoPrepareJob?.cancel()
+        pendingVideoPrepareJob = null
+        pendingVideoPrepareDeck = null
+    }
+
+    private fun recreateActiveDeck(reason: String) {
+        cancelPendingVideoPrepare()
+        val old = activeDeck
+        android.util.Log.i("TvDualDeckPlayer", "Recreating active video deck ($reason)")
+        runCatching {
+            old.playWhenReady = false
+            old.clearVideoSurface()
+            old.stop()
+            old.release()
+        }
+        deckSelectors.remove(old)
+        val fresh = allocateDeck()
+        activeDeck = fresh
+        activeDeckUsedVideo = false
+        _activePlayer.value = fresh
+    }
+
+    private fun prepareActiveVideoWhenSurfaceReady(deck: ExoPlayer, expectedGen: Long) {
+        cancelPendingVideoPrepare()
+        pendingVideoPrepareDeck = deck
+        pendingVideoPrepareRequestedAtMs = SystemClock.elapsedRealtime()
+        pendingVideoPrepareJob = scope.launch {
+            delay(250L)
+            if (pendingVideoPrepareDeck === deck && expectedGen == playGeneration.get()) {
+                pendingVideoPrepareDeck = null
+                pendingVideoPrepareJob = null
+                android.util.Log.w(
+                    "TvDualDeckPlayer",
+                    "Video prepare fallback after 250ms waiting for surface"
+                )
+                deck.prepare()
+            }
+        }
+    }
+
     fun release() {
+        cancelPendingVideoPrepare()
         crossfadeJob?.cancel()
         paletteJob?.cancel()
         abandonAudioFocus()
         scope.cancel()
-        deckA.release()
-        deckB.release()
+        val allDecks = setOfNotNull(activeDeck, standbyDeck, outgoingFadingDeck)
+        allDecks.forEach { d ->
+            runCatching {
+                d.clearVideoSurface()
+                d.release()
+            }
+        }
+        deckSelectors.clear()
     }
 }

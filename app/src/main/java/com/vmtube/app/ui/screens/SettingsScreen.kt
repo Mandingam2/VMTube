@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -137,6 +138,7 @@ fun SettingsScreen(
     onThemeChange: (ThemePreference) -> Unit,
     onColorThemeChange: (AppColorTheme) -> Unit,
     onAdaptiveThemeChange: (Boolean) -> Unit = {},
+    onAnimatedPlayerBackgroundChange: (Boolean) -> Unit = {},
     onDynamicColorChange: (Boolean) -> Unit,
     onMaxConcurrentDownloadsChange: (Int) -> Unit,
     onConcurrentFragmentsChange: (Int) -> Unit,
@@ -163,6 +165,7 @@ fun SettingsScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
             contentPadding = PaddingValues(
                 start = 14.dp,
                 end = 14.dp,
@@ -214,16 +217,19 @@ fun SettingsScreen(
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             OutlinedButton(onClick = onSyncGoogleNow) {
                                 Icon(Icons.Rounded.Sync, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(strings.googleSyncNowBtn)
+                                Text(strings.googleSyncNowBtn, maxLines = 1, softWrap = false)
                             }
                             OutlinedButton(onClick = onSignOutGoogle) {
                                 Icon(Icons.Rounded.Logout, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(strings.googleSignOutBtn)
+                                Text(strings.googleSignOutBtn, maxLines = 1, softWrap = false)
                             }
                         }
                     } else {
@@ -433,12 +439,12 @@ fun SettingsScreen(
             // 2. Download Location, "Always Ask" toggles & Defaults
             item {
                 SettingsCard(title = strings.settingsDownloadLocationSection) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column {
                             Text(
                                 text = strings.currentFolderLabel,
                                 style = MaterialTheme.typography.labelMedium,
@@ -455,20 +461,19 @@ fun SettingsScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             if (!settings.downloadTreeUri.isNullOrBlank()) {
                                 TextButton(onClick = onResetDownloadFolder) {
-                                    Text(strings.resetDefaultFolderBtn)
+                                    Text(strings.resetDefaultFolderBtn, maxLines = 1, softWrap = false)
                                 }
                             }
                             OutlinedButton(onClick = onPickDownloadFolder) {
                                 Icon(Icons.Rounded.FolderOpen, null, Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(strings.chooseFolderBtn)
+                                Text(strings.chooseFolderBtn, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -524,7 +529,7 @@ fun SettingsScreen(
                             shape = SegmentedButtonDefaults.itemShape(0, 2),
                             icon = { Icon(Icons.Rounded.LockOpen, null, Modifier.size(16.dp)) }
                         ) {
-                            Text(strings.downloadModeUnprotected, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(strings.downloadModeUnprotected, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         SegmentedButton(
                             selected = settings.protectedAudioDownloads,
@@ -532,7 +537,7 @@ fun SettingsScreen(
                             shape = SegmentedButtonDefaults.itemShape(1, 2),
                             icon = { Icon(Icons.Rounded.Lock, null, Modifier.size(16.dp)) }
                         ) {
-                            Text(strings.downloadModeProtected, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(strings.downloadModeProtected, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Text(
@@ -569,7 +574,7 @@ fun SettingsScreen(
                             shape = SegmentedButtonDefaults.itemShape(0, 2),
                             icon = { Icon(Icons.Rounded.LockOpen, null, Modifier.size(16.dp)) }
                         ) {
-                            Text(strings.downloadModeUnprotected, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(strings.downloadModeUnprotected, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         SegmentedButton(
                             selected = settings.protectedVideoDownloads,
@@ -577,7 +582,7 @@ fun SettingsScreen(
                             shape = SegmentedButtonDefaults.itemShape(1, 2),
                             icon = { Icon(Icons.Rounded.Lock, null, Modifier.size(16.dp)) }
                         ) {
-                            Text(strings.downloadModeProtected, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(strings.downloadModeProtected, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Text(
@@ -646,7 +651,7 @@ fun SettingsScreen(
                     }
 
                     Text(strings.containerLabel, style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         VideoContainer.entries.forEach { cont ->
                             FilterChip(
                                 selected = settings.defaultVideoContainer == cont,
@@ -691,7 +696,7 @@ fun SettingsScreen(
 
                     if (settings.defaultAudioFormat.supportsBitrate) {
                         Text(strings.audioBitrateLabel, style = MaterialTheme.typography.bodySmall)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf("320", "256", "192", "128").forEach { br ->
                                 FilterChip(
                                     selected = settings.defaultAudioBitrate == br,
@@ -773,7 +778,7 @@ fun SettingsScreen(
             item {
                 SettingsCard(title = strings.settingsAppearanceSection) {
                     Text(strings.languageLabel, style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(
                             selected = settings.language == "fr",
                             onClick = { onLanguageChange("fr") },
@@ -787,7 +792,7 @@ fun SettingsScreen(
                     }
 
                     Text(strings.themeLabel, style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
                             ThemePreference.SYSTEM to strings.themeSystem,
                             ThemePreference.DARK to strings.themeDark,
@@ -947,6 +952,19 @@ fun SettingsScreen(
                         }
                     }
 
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        SettingsSwitchRow(
+                            label = strings.animatedPlayerBgLabel,
+                            checked = settings.animatedPlayerBackground,
+                            onCheckedChange = onAnimatedPlayerBackgroundChange
+                        )
+                        Text(
+                            text = strings.animatedPlayerBgDesc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
                     SettingsSwitchRow(
                         label = strings.dynamicColorLabel,
                         checked = settings.dynamicColor,
@@ -959,7 +977,7 @@ fun SettingsScreen(
             item {
                 SettingsCard(title = strings.settingsEngineSection) {
                     Text(strings.maxConcurrentDownloadsLabel, style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(1, 2, 3).forEach { n ->
                             FilterChip(
                                 selected = settings.maxConcurrentDownloads == n,
@@ -999,7 +1017,7 @@ fun SettingsScreen(
                     }
 
                     Text(strings.previewAudioQualityLabel, style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
                             "best" to strings.qualityBest,
                             "medium" to strings.qualityMedium,
@@ -1133,12 +1151,15 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Button(
                             onClick = { onMusixmatchApiKeyChange(apiKeyDraft.trim()) },
                             enabled = apiKeyDraft.trim() != settings.musixmatchApiKey.orEmpty()
                         ) {
-                            Text(strings.saveBtn)
+                            Text(strings.saveBtn, maxLines = 1, softWrap = false)
                         }
                         if (!settings.musixmatchApiKey.isNullOrBlank()) {
                             OutlinedButton(
@@ -1147,7 +1168,7 @@ fun SettingsScreen(
                                     onMusixmatchApiKeyChange(null)
                                 }
                             ) {
-                                Text(strings.clearBtn)
+                                Text(strings.clearBtn, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -1224,9 +1245,9 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
                             onClick = {
@@ -1248,14 +1269,14 @@ fun SettingsScreen(
                                 Icon(Icons.Rounded.SystemUpdate, null, Modifier.size(16.dp))
                             }
                             Spacer(Modifier.width(6.dp))
-                            Text(if (isChecking) strings.checkingUpdatesMsg else strings.checkUpdatesNowBtn)
+                            Text(if (isChecking) strings.checkingUpdatesMsg else strings.checkUpdatesNowBtn, maxLines = 1, softWrap = false)
                         }
 
                         if (sourceDraft.trim() != settings.updateSourceUrl) {
                             OutlinedButton(
                                 onClick = { onUpdateSourceUrlChange(sourceDraft.trim()) }
                             ) {
-                                Text(strings.saveBtn)
+                                Text(strings.saveBtn, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -1331,7 +1352,10 @@ fun SettingsScreen(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Button(
                             onClick = onUpdateYtDlp,
                             enabled = engineState.isReady && !engineState.isUpdating
@@ -1347,14 +1371,16 @@ fun SettingsScreen(
                             }
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                if (engineState.isUpdating) strings.updatingYtdlpMsg else strings.updateYtdlpBtn
+                                text = if (engineState.isUpdating) strings.updatingYtdlpMsg else strings.updateYtdlpBtn,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
 
                         OutlinedButton(onClick = onOpenLogs) {
                             Icon(Icons.Rounded.Description, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text(strings.viewLogsBtn)
+                            Text(strings.viewLogsBtn, maxLines = 1, softWrap = false)
                         }
                     }
 
@@ -1388,7 +1414,9 @@ private fun SettingsCard(
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .widthIn(max = 680.dp)
+            .fillMaxWidth()
     ) {
         Column(
             modifier = Modifier

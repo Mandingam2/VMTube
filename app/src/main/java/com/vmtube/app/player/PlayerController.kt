@@ -5844,6 +5844,16 @@ class PlayerController(
         )
     }
 
+    fun getCachedArtworkMeshPalette(artworkUrl: String): CastPaletteColors? {
+        if (artworkUrl.isBlank()) return null
+        return synchronized(castPaletteLock) {
+            castPaletteCache[artworkUrl]
+        }
+    }
+
+    suspend fun getArtworkMeshPalette(artworkUrl: String): CastPaletteColors? =
+        getOrComputeCastPalette(artworkUrl)
+
     private suspend fun getOrComputeCastPalette(artworkUrl: String): CastPaletteColors? = withContext(Dispatchers.IO) {
         if (artworkUrl.isBlank()) return@withContext null
         synchronized(castPaletteLock) {

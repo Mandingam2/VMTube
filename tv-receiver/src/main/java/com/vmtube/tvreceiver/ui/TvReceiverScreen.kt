@@ -57,20 +57,28 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -86,7 +94,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
+import com.vmtube.cast.protocol.CastAmbientMeshMath
 import com.vmtube.cast.protocol.CastLyricsPayload
+import com.vmtube.cast.protocol.CastPaletteColors
+import com.vmtube.cast.protocol.CastPaletteExtractor
 import com.vmtube.cast.protocol.CastTrackPayload
 import com.vmtube.tvreceiver.BuildConfig
 import com.vmtube.tvreceiver.R
@@ -96,6 +107,9 @@ import com.vmtube.tvreceiver.TvUpdateStatus
 import com.vmtube.tvreceiver.TvUpdateUiState
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
 
 @Composable
 fun TvReceiverScreen(
@@ -584,25 +598,107 @@ private fun formatTvMb(bytes: Long): String {
 }
 
 @Composable
+private fun TvAppleMusicMeshBackground(
+    palette: CastPaletteColors,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val meshArgbs = remember(palette) { CastPaletteExtractor.resolveMeshColors(palette) }
+    val c0 by animateColorAsState(Color(meshArgbs[0].toInt()), animationSpec = tween(durationMillis = 950), label = "tv_mesh_0")
+    val c1 by animateColorAsState(Color(meshArgbs[1].toInt()), animationSpec = tween(durationMillis = 950), label = "tv_mesh_1")
+    val c2 by animateColorAsState(Color(meshArgbs[2].toInt()), animationSpec = tween(durationMillis = 950), label = "tv_mesh_2")
+    val c3 by animateColorAsState(Color(meshArgbs[3].toInt()), animationSpec = tween(durationMillis = 950), label = "tv_mesh_3")
+    val bgEnd by animateColorAsState(Color(palette.bgEndArgb.toInt()), animationSpec = tween(durationMillis = 950), label = "tv_mesh_end")
+
+    val phaseState = remember { mutableFloatStateOf(0f) }
+    val playingNow by rememberUpdatedState(isPlaying)
+
+    LaunchedEffect(Unit) {
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { nowNanos ->
+                if (lastNanos != 0L) {
+                    val dtSec = ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    val speed = if (playingNow) 1.0f else 0.24f
+                    phaseState.floatValue = (phaseState.floatValue + dtSec * speed) % 628.31853f
+                }
+                lastNanos = nowNanos
+            }
+        }
+    }
+
+    val baseDark0 = lerp(bgEnd, c0, 0.54f)
+    val baseDark1 = lerp(bgEnd, c1, 0.44f)
+    val blendBridge0 = lerp(c0, c2, 0.45f)
+    val blendBridge1 = lerp(c1, c3, 0.45f)
+    val blobColors = listOf(c0, c1, c2, c3, blendBridge0, blendBridge1)
+    val peakAlphas = floatArrayOf(0.95f, 0.92f, 0.84f, 0.88f, 0.44f, 0.40f)
+
+    Box(
+        modifier = modifier.drawBehind {
+            val phase = phaseState.floatValue
+            val w = size.width
+            val h = size.height
+            if (w <= 0f || h <= 0f) return@drawBehind
+            val maxDim = max(w, h)
+
+            val angle = phase * 0.22f
+            val dx = cos(angle) * w * 0.48f
+            val dy = sin(angle) * h * 0.48f
+            val mid = Offset(w * 0.5f, h * 0.5f)
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(baseDark0, baseDark1),
+                    start = Offset(mid.x - dx, mid.y - dy),
+                    end = Offset(mid.x + dx, mid.y + dy)
+                )
+            )
+
+            for (i in 0 until CastAmbientMeshMath.BLOB_COUNT) {
+                val pose = CastAmbientMeshMath.computeBlobPose(i, phase)
+                val cx = pose.centerXFraction * w
+                val cy = pose.centerYFraction * h
+                val radius = max(1f, pose.radiusFraction * maxDim)
+                val col = blobColors[i]
+                val peak = peakAlphas[i]
+                withTransform({
+                    translate(left = cx, top = cy)
+                    rotate(degrees = pose.rotationDeg, pivot = Offset.Zero)
+                    scale(scaleX = pose.scaleX, scaleY = pose.scaleY, pivot = Offset.Zero)
+                }) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.00f to col.copy(alpha = peak),
+                            0.36f to col.copy(alpha = peak * 0.86f),
+                            0.66f to col.copy(alpha = peak * 0.38f),
+                            0.88f to col.copy(alpha = peak * 0.09f),
+                            1.00f to Color.Transparent,
+                            center = Offset.Zero,
+                            radius = radius
+                        ),
+                        radius = radius,
+                        center = Offset.Zero,
+                        blendMode = if (i >= 4) BlendMode.Screen else BlendMode.SrcOver
+                    )
+                }
+            }
+
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0.00f to Color.Black.copy(alpha = 0.06f),
+                    0.50f to Color.Black.copy(alpha = 0.10f),
+                    1.00f to Color.Black.copy(alpha = 0.26f)
+                )
+            )
+        }
+    )
+}
+
+@Composable
 private fun TvMusicStage(
     state: TvReceiverUiState,
     track: CastTrackPayload
 ) {
-    val bgStart by animateColorAsState(
-        targetValue = Color(state.palette.bgStartArgb.toInt()),
-        animationSpec = tween(durationMillis = 850),
-        label = "tv_bg_start"
-    )
-    val bgMid by animateColorAsState(
-        targetValue = Color(state.palette.bgMidArgb.toInt()),
-        animationSpec = tween(durationMillis = 850),
-        label = "tv_bg_mid"
-    )
-    val bgEnd by animateColorAsState(
-        targetValue = Color(state.palette.bgEndArgb.toInt()),
-        animationSpec = tween(durationMillis = 850),
-        label = "tv_bg_end"
-    )
     val accent by animateColorAsState(
         targetValue = Color(state.palette.accentArgb.toInt()),
         animationSpec = tween(durationMillis = 850),
@@ -618,27 +714,12 @@ private fun TvMusicStage(
     )
 
     BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(colors = listOf(bgStart, bgMid, bgEnd))
-            )
+        modifier = Modifier.fillMaxSize()
     ) {
-        val glowCenter = Offset(constraints.maxWidth * 0.28f, constraints.maxHeight * 0.44f)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            accent.copy(alpha = 0.24f),
-                            bgStart.copy(alpha = 0.30f),
-                            Color.Transparent
-                        ),
-                        center = glowCenter,
-                        radius = constraints.maxWidth * 0.7f
-                    )
-                )
+        TvAppleMusicMeshBackground(
+            palette = state.palette,
+            isPlaying = state.isPlaying,
+            modifier = Modifier.fillMaxSize()
         )
 
         // Top-right discrete "À suivre" pill
@@ -911,25 +992,27 @@ private fun TvVideoStage(
             .fillMaxSize()
             .background(Color.Black)
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    keepScreenOn = true
-                    player = activeExoPlayer
-                }
-            },
-            update = { view ->
-                if (view.player !== activeExoPlayer) {
-                    view.player = activeExoPlayer
-                }
-            },
-            onRelease = { view ->
-                view.player = null
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        key(state.videoSessionKey) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        keepScreenOn = true
+                        player = activeExoPlayer
+                    }
+                },
+                update = { view ->
+                    if (view.player !== activeExoPlayer) {
+                        runCatching { view.player = activeExoPlayer }
+                    }
+                },
+                onRelease = { view ->
+                    runCatching { view.player = null }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // Centered bottom TV-readable subtitles overlay
         val subText = state.currentSubtitleText

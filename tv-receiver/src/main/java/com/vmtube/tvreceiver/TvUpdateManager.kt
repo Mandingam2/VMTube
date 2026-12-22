@@ -94,34 +94,8 @@ class TvUpdateManager(
             }
 
             try {
-                val request = Request.Builder()
-                    .url(TvUpdateParser.TV_RELEASES_API_URL)
-                    .header("User-Agent", "VMTube-TV/${BuildConfig.VERSION_NAME} (Android TV)")
-                    .header("Accept", "application/vnd.github+json")
-                    .build()
-
-                val call = httpClient.newCall(request)
-                activeCall = call
-                val rawBody = try {
-                    call.execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            val msg = if (resp.code == 403 || resp.code == 429) {
-                                "Limite GitHub atteinte, réessayez plus tard"
-                            } else {
-                                "HTTP ${resp.code}"
-                            }
-                            throw IllegalStateException(msg)
-                        }
-                        resp.body?.string().orEmpty()
-                    }
-                } finally {
-                    if (activeCall === call) activeCall = null
-                }
-
-                val parsed = TvUpdateParser.parseTvReleases(
-                    rawBody = rawBody,
-                    supportedAbis = Build.SUPPORTED_ABIS.toList()
-                )
+                val supportedAbis = Build.SUPPORTED_ABIS.toList()
+                val parsed = fetchLatestTvUpdate(supportedAbis)
                 val now = System.currentTimeMillis()
                 if (parsed == null || !TvUpdateParser.isNewerVersion(BuildConfig.VERSION_NAME, parsed.versionName)) {
                     Log.i(TAG, "TV receiver up to date (installed=${BuildConfig.VERSION_NAME}, remote=${parsed?.tagName})")
@@ -497,6 +471,118 @@ class TvUpdateManager(
         scope.cancel()
     }
 
+    private suspend fun fetchLatestTvUpdate(supportedAbis: List<String>): TvUpdateInfo? {
+        val cacheDir = File(context.cacheDir, HTTP_CACHE_DIR_NAME)
+        val etagFile = File(cacheDir, "gh_releases.etag")
+        val bodyFile = File(cacheDir, "gh_releases.json")
+        val cachedEtag = runCatching { etagFile.takeIf { it.isFile }?.readText()?.trim() }.getOrNull().orEmpty()
+        val cachedBody = runCatching { bodyFile.takeIf { it.isFile }?.readText() }.getOrNull().orEmpty()
+
+        val reqBuilder = Request.Builder()
+            .url(TvUpdateParser.TV_RELEASES_API_URL)
+            .header("User-Agent", "VMTube-TV/${BuildConfig.VERSION_NAME} (Android TV)")
+            .header("Accept", "application/vnd.github+json")
+        if (cachedEtag.isNotBlank() && cachedBody.isNotBlank()) {
+            reqBuilder.header("If-None-Match", cachedEtag)
+        }
+
+        var rateLimitCode: Int? = null
+        val apiBody: String? = executeCancellableCall(reqBuilder.build()) { resp ->
+            when {
+                resp.code == 304 && cachedBody.isNotBlank() -> {
+                    Log.d(TAG, "GitHub TV releases cache hit (304 Not Modified)")
+                    cachedBody
+                }
+                resp.code == 403 || resp.code == 429 -> {
+                    rateLimitCode = resp.code
+                    null
+                }
+                !resp.isSuccessful -> throw IllegalStateException("HTTP ${resp.code}")
+                else -> {
+                    val freshBody = resp.body?.string().orEmpty()
+                    val freshEtag = resp.header("ETag")?.trim()?.takeIf { it.isNotBlank() }
+                    if (freshEtag != null && freshBody.isNotBlank()) {
+                        runCatching {
+                            cacheDir.mkdirs()
+                            etagFile.writeText(freshEtag)
+                            bodyFile.writeText(freshBody)
+                        }
+                    }
+                    freshBody
+                }
+            }
+        }
+
+        if (rateLimitCode != null) {
+            Log.w(TAG, "GitHub REST API rate-limited (HTTP $rateLimitCode); falling back to Atom + expanded assets")
+            return fetchTvUpdateViaGitHubAtom(supportedAbis)
+        }
+        return TvUpdateParser.parseTvReleases(
+            rawBody = apiBody.orEmpty(),
+            supportedAbis = supportedAbis
+        )
+    }
+
+    private suspend fun fetchTvUpdateViaGitHubAtom(supportedAbis: List<String>): TvUpdateInfo? {
+        val atomRequest = Request.Builder()
+            .url(TvUpdateParser.TV_RELEASES_ATOM_URL)
+            .header("User-Agent", "VMTube-TV/${BuildConfig.VERSION_NAME} (Android TV)")
+            .header("Accept", "application/atom+xml, application/xml, text/xml;q=0.9")
+            .build()
+
+        val atomXml = executeCancellableCall(atomRequest) { resp ->
+            if (!resp.isSuccessful) {
+                val msg = if (resp.code == 403 || resp.code == 429) {
+                    "Limite GitHub atteinte, réessayez plus tard"
+                } else {
+                    "HTTP ${resp.code}"
+                }
+                throw IllegalStateException(msg)
+            }
+            resp.body?.string().orEmpty()
+        }
+
+        val entries = TvUpdateParser.parseGitHubAtomTvEntries(atomXml)
+        for (entry in entries.take(MAX_ATOM_CANDIDATES)) {
+            currentCoroutineContext().ensureActive()
+            val assetsRequest = Request.Builder()
+                .url(TvUpdateParser.expandedAssetsUrl(entry.tagName))
+                .header("User-Agent", "VMTube-TV/${BuildConfig.VERSION_NAME} (Android TV)")
+                .header("Accept", "text/html,application/xhtml+xml")
+                .build()
+
+            val expandedHtml = executeCancellableCall(assetsRequest) { resp ->
+                if (!resp.isSuccessful) {
+                    Log.w(TAG, "Expanded assets request failed for ${entry.tagName}: HTTP ${resp.code}")
+                    null
+                } else {
+                    resp.body?.string().orEmpty()
+                }
+            } ?: continue
+
+            val assets = TvUpdateParser.parseExpandedAssetsHtml(expandedHtml, entry.changelog)
+            val candidate = TvUpdateParser.buildTvUpdateFromAtomAndAssets(entry, assets, supportedAbis)
+            if (candidate != null) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    private suspend fun <T> executeCancellableCall(
+        request: Request,
+        block: (okhttp3.Response) -> T
+    ): T {
+        currentCoroutineContext().ensureActive()
+        val call = httpClient.newCall(request)
+        activeCall = call
+        return try {
+            call.execute().use(block)
+        } finally {
+            if (activeCall === call) activeCall = null
+        }
+    }
+
     private suspend fun computeSha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(16 * 1024)
@@ -513,5 +599,7 @@ class TvUpdateManager(
 
     companion object {
         private const val TAG = "TvUpdate"
+        private const val HTTP_CACHE_DIR_NAME = "update_http_cache"
+        private const val MAX_ATOM_CANDIDATES = 3
     }
 }

@@ -118,6 +118,7 @@ import com.vmtube.app.ui.theme.ArtworkThemeExtractor
 import com.vmtube.app.ui.theme.ColorThemePalette
 import com.vmtube.app.ui.theme.VMTubeTheme
 import com.vmtube.app.ui.theme.paletteFor
+import com.vmtube.cast.protocol.CastPaletteColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -2109,6 +2110,20 @@ fun VMTubeApp(
         adaptivePalette = extracted
     }
 
+    var artworkMeshPalette by remember { mutableStateOf<CastPaletteColors?>(null) }
+    LaunchedEffect(settings.animatedPlayerBackground, activeArtworkUrl) {
+        if (!settings.animatedPlayerBackground || activeArtworkUrl.isBlank()) {
+            artworkMeshPalette = null
+            return@LaunchedEffect
+        }
+        val cached = vm.playerController.getCachedArtworkMeshPalette(activeArtworkUrl)
+        if (cached != null) {
+            artworkMeshPalette = cached
+            return@LaunchedEffect
+        }
+        artworkMeshPalette = vm.playerController.getArtworkMeshPalette(activeArtworkUrl)
+    }
+
     CompositionLocalProvider(
         LocalAppStrings provides strings,
         LocalWatchProgressMap provides watchProgressMap
@@ -2564,6 +2579,9 @@ fun VMTubeApp(
                                     onAdaptiveThemeChange = { enabled ->
                                         scope.launch { vm.settingsRepo.setAdaptiveThemeEnabled(enabled) }
                                     },
+                                    onAnimatedPlayerBackgroundChange = { enabled ->
+                                        scope.launch { vm.settingsRepo.setAnimatedPlayerBackground(enabled) }
+                                    },
                                     onDynamicColorChange = { enabled ->
                                         scope.launch { vm.settingsRepo.setDynamicColor(enabled) }
                                     },
@@ -2780,6 +2798,8 @@ fun VMTubeApp(
                             },
                             castConnectedDeviceName = castState.connectedDevice?.name,
                             castShowLyricsOnTv = castState.showLyricsOnTv,
+                            animatedPlayerBackgroundEnabled = settings.animatedPlayerBackground,
+                            artworkMeshPalette = artworkMeshPalette,
                             onOpenCastSheet = {
                                 vm.castManager.startDiscovery()
                                 showCastSheet = true

@@ -9,13 +9,17 @@ import androidx.core.content.FileProvider
 import com.vmtube.app.BuildConfig
 import com.vmtube.app.core.log.AppLogger
 import com.vmtube.app.core.model.AppUpdateInfo
+import com.vmtube.app.core.model.UpdateProviderKind
 import com.vmtube.app.core.util.AppUpdateParser
+import com.vmtube.app.core.util.ResolvedUpdateEndpoint
 import com.vmtube.app.data.settings.SettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -105,19 +109,7 @@ class AppUpdateManager(
             }
 
             try {
-                val reqBuilder = Request.Builder()
-                    .url(endpoint.apiUrl)
-                    .header("User-Agent", "VMTube/${BuildConfig.VERSION_NAME} (Android)")
-                    .header("Accept", "application/json")
-                val rawBody = httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("HTTP ${resp.code} (${endpoint.providerLabel})")
-                    }
-                    resp.body?.string().orEmpty()
-                }
-
-                val parsed = AppUpdateParser.parseUpdatePayload(
-                    rawBody = rawBody,
+                val parsed = fetchLatestUpdate(
                     endpoint = endpoint,
                     packageName = BuildConfig.APPLICATION_ID.removeSuffix(".debug"),
                     preferredLanguage = settings.language,
@@ -389,6 +381,128 @@ class AppUpdateManager(
         }.getOrDefault(false)
     }
 
+    private suspend fun fetchLatestUpdate(
+        endpoint: ResolvedUpdateEndpoint,
+        packageName: String,
+        preferredLanguage: String,
+        supportedAbis: List<String>
+    ): AppUpdateInfo? {
+        val cacheDir = File(context.cacheDir, HTTP_CACHE_DIR_NAME)
+        val keyPrefix = cacheKeyPrefix(endpoint.apiUrl)
+        val etagFile = File(cacheDir, "$keyPrefix.etag")
+        val bodyFile = File(cacheDir, "$keyPrefix.body")
+        val cachedEtag = runCatching { etagFile.takeIf { it.isFile }?.readText()?.trim() }.getOrNull().orEmpty()
+        val cachedBody = runCatching { bodyFile.takeIf { it.isFile }?.readText() }.getOrNull().orEmpty()
+
+        val reqBuilder = Request.Builder()
+            .url(endpoint.apiUrl)
+            .header("User-Agent", "VMTube/${BuildConfig.VERSION_NAME} (Android)")
+            .header("Accept", "application/json")
+        if (cachedEtag.isNotBlank() && cachedBody.isNotBlank()) {
+            reqBuilder.header("If-None-Match", cachedEtag)
+        }
+
+        var githubRateLimitCode: Int? = null
+        val rawBody: String? = httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            when {
+                resp.code == 304 && cachedBody.isNotBlank() -> {
+                    logger.info("AppUpdate", "HTTP 304 cache hit for ${endpoint.apiUrl}")
+                    cachedBody
+                }
+                endpoint.providerKind == UpdateProviderKind.GITHUB && (resp.code == 403 || resp.code == 429) -> {
+                    githubRateLimitCode = resp.code
+                    null
+                }
+                !resp.isSuccessful -> {
+                    throw IllegalStateException("HTTP ${resp.code} (${endpoint.providerLabel})")
+                }
+                else -> {
+                    val freshBody = resp.body?.string().orEmpty()
+                    val freshEtag = resp.header("ETag")?.trim()?.takeIf { it.isNotBlank() }
+                    if (freshEtag != null && freshBody.isNotBlank()) {
+                        runCatching {
+                            cacheDir.mkdirs()
+                            etagFile.writeText(freshEtag)
+                            bodyFile.writeText(freshBody)
+                        }
+                    }
+                    freshBody
+                }
+            }
+        }
+
+        if (githubRateLimitCode != null) {
+            logger.warn(
+                "AppUpdate",
+                "GitHub REST API rate-limited (HTTP $githubRateLimitCode); falling back to Atom + expanded assets"
+            )
+            return fetchGitHubUpdateViaAtom(endpoint, supportedAbis)
+        }
+
+        return AppUpdateParser.parseUpdatePayload(
+            rawBody = rawBody.orEmpty(),
+            endpoint = endpoint,
+            packageName = packageName,
+            preferredLanguage = preferredLanguage,
+            supportedAbis = supportedAbis
+        )
+    }
+
+    private suspend fun fetchGitHubUpdateViaAtom(
+        endpoint: ResolvedUpdateEndpoint,
+        supportedAbis: List<String>
+    ): AppUpdateInfo? {
+        val atomUrl = AppUpdateParser.githubReleasesAtomUrl(endpoint)
+        val atomReq = Request.Builder()
+            .url(atomUrl)
+            .header("User-Agent", "VMTube/${BuildConfig.VERSION_NAME} (Android)")
+            .header("Accept", "application/atom+xml, application/xml, text/xml;q=0.9")
+            .build()
+
+        val atomXml = httpClient.newCall(atomReq).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("HTTP ${resp.code} (${endpoint.providerLabel})")
+            }
+            resp.body?.string().orEmpty()
+        }
+
+        val entries = AppUpdateParser.parseGitHubAtomMobileEntries(atomXml)
+        for (entry in entries.take(MAX_GITHUB_ATOM_CANDIDATES)) {
+            currentCoroutineContext().ensureActive()
+            val assetsReq = Request.Builder()
+                .url(AppUpdateParser.githubExpandedAssetsUrl(endpoint, entry.tagName))
+                .header("User-Agent", "VMTube/${BuildConfig.VERSION_NAME} (Android)")
+                .header("Accept", "text/html,application/xhtml+xml")
+                .build()
+
+            val expandedHtml = httpClient.newCall(assetsReq).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    logger.warn("AppUpdate", "Expanded assets lookup failed for ${entry.tagName}: HTTP ${resp.code}")
+                    null
+                } else {
+                    resp.body?.string().orEmpty()
+                }
+            } ?: continue
+
+            val assets = AppUpdateParser.parseGitHubExpandedAssetsHtml(expandedHtml, entry.changelog)
+            val candidate = AppUpdateParser.buildUpdateFromGitHubAtomAndAssets(
+                entry = entry,
+                assets = assets,
+                endpoint = endpoint,
+                supportedAbis = supportedAbis
+            )
+            if (candidate != null) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    private fun cacheKeyPrefix(url: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(url.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+
     private fun computeSha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(16 * 1024)
@@ -400,5 +514,10 @@ class AppUpdateManager(
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        private const val HTTP_CACHE_DIR_NAME = "update_http_cache"
+        private const val MAX_GITHUB_ATOM_CANDIDATES = 3
     }
 }

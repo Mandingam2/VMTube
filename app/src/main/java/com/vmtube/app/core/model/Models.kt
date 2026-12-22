@@ -491,6 +491,7 @@ data class AppSettings(
     val colorTheme: AppColorTheme = AppColorTheme.CRIMSON_PULSE,
     val dynamicColor: Boolean = true,
     val adaptiveThemeEnabled: Boolean = false,
+    val animatedPlayerBackground: Boolean = true,
     val lastContentMode: ContentMode = ContentMode.YOUTUBE,
     val downloadTreeUri: String? = null,
     val downloadFolderName: String = "Downloads/VMTube",
