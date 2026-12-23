@@ -487,6 +487,24 @@ interface AppStrings {
     val castTvInstallStep4: String
     val castTvAutoUpdateNote: String
 
+    val settingsSearchHint: String
+    val settingsSearchEmpty: String
+    val settingsCatAppearanceTitle: String
+    val settingsCatAppearanceSubtitle: String
+    val settingsCatPlayerTitle: String
+    val settingsCatPlayerSubtitle: String
+    val settingsCatDownloadsTitle: String
+    val settingsCatDownloadsSubtitle: String
+    val settingsCatAccountsTitle: String
+    val settingsCatAccountsSubtitle: String
+    val settingsCatCastTvTitle: String
+    val settingsCatCastTvSubtitle: String
+    val settingsCatSystemTitle: String
+    val settingsCatSystemSubtitle: String
+    val settingsPlayerPlaybackSection: String
+    val settingsDownloadSpeedSection: String
+    val settingsUpdateBadge: String
+
     fun sponsorCategoryLabel(category: SponsorBlockCategory): String
 }
 
@@ -1001,6 +1019,24 @@ object FrStrings : AppStrings {
     override val castTvInstallStep3 = "3. Autorisez « Sources inconnues » pour Downloader puis installez VMTube Cast."
     override val castTvInstallStep4 = "4. Lancez VMTube Cast sur le même Wi-Fi que votre téléphone, puis appuyez sur l'icône Cast."
     override val castTvAutoUpdateNote = "Les futures mises à jour de VMTube Cast s'installent ensuite directement depuis le menu de la TV."
+
+    override val settingsSearchHint = "Rechercher un paramètre..."
+    override val settingsSearchEmpty = "Aucun paramètre trouvé"
+    override val settingsCatAppearanceTitle = "Apparence"
+    override val settingsCatAppearanceSubtitle = "Langue, thème, couleurs, thème adaptatif, fond animé"
+    override val settingsCatPlayerTitle = "Lecteur"
+    override val settingsCatPlayerSubtitle = "Qualité, lecture auto, préchargement, fondu, SponsorBlock, paroles"
+    override val settingsCatDownloadsTitle = "Téléchargements et stockage"
+    override val settingsCatDownloadsSubtitle = "Dossiers, mode protégé, formats par défaut, vitesse"
+    override val settingsCatAccountsTitle = "Comptes et confidentialité"
+    override val settingsCatAccountsSubtitle = "Compte Google, historique, navigation privée, Discord RPC"
+    override val settingsCatCastTvTitle = "Cast et TV"
+    override val settingsCatCastTvSubtitle = "Installer VMTube Cast sur Android TV / Google TV"
+    override val settingsCatSystemTitle = "Mises à jour et système"
+    override val settingsCatSystemSubtitle = "Mises à jour app et yt-dlp, journaux, liens par défaut"
+    override val settingsPlayerPlaybackSection = "Lecture & Transitions"
+    override val settingsDownloadSpeedSection = "Vitesse & Moteur de téléchargement"
+    override val settingsUpdateBadge = "MàJ"
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
@@ -1523,6 +1559,24 @@ object EnStrings : AppStrings {
     override val castTvInstallStep3 = "3. Allow \"Unknown sources\" for Downloader and install VMTube Cast."
     override val castTvInstallStep4 = "4. Open VMTube Cast on the same Wi-Fi as your phone, then tap the Cast icon."
     override val castTvAutoUpdateNote = "Future VMTube Cast updates can then be installed directly from the TV app menu."
+
+    override val settingsSearchHint = "Search settings..."
+    override val settingsSearchEmpty = "No matching settings"
+    override val settingsCatAppearanceTitle = "Appearance"
+    override val settingsCatAppearanceSubtitle = "Language, theme, colors, adaptive theme, animated background"
+    override val settingsCatPlayerTitle = "Player"
+    override val settingsCatPlayerSubtitle = "Quality, autoplay, preload, crossfade, SponsorBlock, lyrics"
+    override val settingsCatDownloadsTitle = "Downloads & storage"
+    override val settingsCatDownloadsSubtitle = "Folders, protected mode, default formats, speed"
+    override val settingsCatAccountsTitle = "Accounts & privacy"
+    override val settingsCatAccountsSubtitle = "Google account, history sync, private browsing, Discord RPC"
+    override val settingsCatCastTvTitle = "Cast & TV"
+    override val settingsCatCastTvSubtitle = "Install VMTube Cast on Android TV / Google TV"
+    override val settingsCatSystemTitle = "Updates & system"
+    override val settingsCatSystemSubtitle = "App & yt-dlp updates, logs, default links"
+    override val settingsPlayerPlaybackSection = "Playback & Transitions"
+    override val settingsDownloadSpeedSection = "Download Speed & Engine"
+    override val settingsUpdateBadge = "Update"
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
