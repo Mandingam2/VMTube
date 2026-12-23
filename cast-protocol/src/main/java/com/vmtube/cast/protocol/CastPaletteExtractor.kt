@@ -119,6 +119,7 @@ object CastPaletteExtractor {
 
         var validCount = 0
         var chromaticCount = 0
+        var darkCount = 0
 
         for (argb in pixels) {
             val a = (argb ushr 24) and 0xFF
@@ -133,6 +134,7 @@ object CastPaletteExtractor {
             val valNorm = cMax
             val satNorm = if (cMax > 1e-4) delta / cMax else 0.0
             validCount++
+            if (valNorm < 0.16) darkCount++
             if (valNorm < 0.10 || satNorm < 0.16 || delta < 0.07) continue
 
             chromaticCount++
@@ -215,7 +217,8 @@ object CastPaletteExtractor {
             value = 0.06
         )
 
-        val meshColors = buildMeshColors(peaks)
+        val darkRatio = darkCount.toDouble() / validCount.toDouble()
+        val meshColors = buildMeshColors(peaks, darkRatio)
 
         return CastPaletteColors(
             accentArgb = accent,
@@ -277,20 +280,20 @@ object CastPaletteExtractor {
         )
     }
 
-    private fun buildMeshColors(peaks: List<HuePeak>): List<Long> {
+    private fun buildMeshColors(peaks: List<HuePeak>, darkRatio: Double): List<Long> {
         val p0 = peaks[0]
         return when (peaks.size) {
             4 -> listOf(
                 meshCloudColor(peaks[0].hueDeg, peaks[0].sat, 0.80),
                 meshCloudColor(peaks[1].hueDeg, peaks[1].sat, 0.76),
                 meshCloudColor(peaks[2].hueDeg, peaks[2].sat, 0.68),
-                meshCloudColor(peaks[3].hueDeg, peaks[3].sat, 0.58)
+                meshCloudColor(peaks[3].hueDeg, peaks[3].sat, if (darkRatio >= 0.65) 0.38 else 0.58)
             )
             3 -> listOf(
                 meshCloudColor(peaks[0].hueDeg, peaks[0].sat, 0.80),
                 meshCloudColor(peaks[1].hueDeg, peaks[1].sat, 0.76),
-                meshCloudColor(peaks[2].hueDeg, peaks[2].sat, 0.68),
-                meshCloudColor((peaks[1].hueDeg + 32.0) % 360.0, peaks[1].sat, 0.60)
+                meshCloudColor(peaks[2].hueDeg, peaks[2].sat, 0.64),
+                meshCloudColor(peaks[0].hueDeg, peaks[0].sat * 0.82, if (darkRatio >= 0.60) 0.24 else 0.42)
             )
             2 -> {
                 val p1 = peaks[1]
@@ -299,16 +302,25 @@ object CastPaletteExtractor {
                 listOf(
                     meshCloudColor(p0.hueDeg, p0.sat, 0.80),
                     meshCloudColor(p1.hueDeg, p1.sat, 0.78),
-                    meshCloudColor(midHue, midSat, 0.66),
-                    meshCloudColor((p1.hueDeg - 18.0 + 360.0) % 360.0, p1.sat * 0.94, 0.52)
+                    meshCloudColor(midHue, midSat, 0.64),
+                    meshCloudColor(p1.hueDeg, p1.sat * 0.84, if (darkRatio >= 0.60) 0.24 else 0.46)
                 )
             }
-            else -> listOf(
-                meshCloudColor(p0.hueDeg, p0.sat, 0.80),
-                meshCloudColor((p0.hueDeg + 18.0) % 360.0, p0.sat, 0.72),
-                meshCloudColor((p0.hueDeg + 342.0) % 360.0, p0.sat * 0.92, 0.64),
-                meshCloudColor((p0.hueDeg + 32.0) % 360.0, p0.sat * 0.88, 0.52)
-            )
+            else -> if (darkRatio >= 0.60) {
+                listOf(
+                    meshCloudColor(p0.hueDeg, p0.sat, 0.72),
+                    meshCloudColor((p0.hueDeg + 354.0) % 360.0, p0.sat * 0.85, 0.26),
+                    meshCloudColor((p0.hueDeg + 5.0) % 360.0, p0.sat * 0.92, 0.50),
+                    meshCloudColor((p0.hueDeg + 357.0) % 360.0, p0.sat * 0.65, 0.16)
+                )
+            } else {
+                listOf(
+                    meshCloudColor(p0.hueDeg, p0.sat, 0.80),
+                    meshCloudColor((p0.hueDeg + 352.0) % 360.0, p0.sat, 0.56),
+                    meshCloudColor((p0.hueDeg + 8.0) % 360.0, p0.sat * 0.92, 0.68),
+                    meshCloudColor((p0.hueDeg + 356.0) % 360.0, p0.sat * 0.82, 0.36)
+                )
+            }
         }
     }
 
@@ -316,9 +328,9 @@ object CastPaletteExtractor {
         val h = ((hue % 360.0) + 360.0) % 360.0
         val sat = (rawSat * 1.18).coerceIn(0.42, 0.96)
         val value = if (h in 45.0..165.0) {
-            min(targetVal, 0.64).coerceIn(0.46, 0.64)
+            min(targetVal, 0.64).coerceIn(0.14, 0.64)
         } else {
-            targetVal.coerceIn(0.48, 0.82)
+            targetVal.coerceIn(0.14, 0.82)
         }
         return hsvToArgb(h, sat, value)
     }

@@ -311,4 +311,25 @@ class CastProtocolTest {
         val meshB = (primaryMesh and 0xFF).toInt()
         assertTrue(meshR > meshB + 40)
     }
+
+    @Test
+    fun paletteExtractorKeepsDarkSingleColorRedCoverCrimsonWithoutOrangeDrift() {
+        val pixels = IntArray(100) { idx ->
+            if (idx < 88) 0xFF040404.toInt() else 0xFFCC1212.toInt()
+        }
+        val palette = CastPaletteExtractor.extractFromPixels(pixels)
+        assertEquals(4, palette.meshColorsArgb.size)
+        var hasDarkShadow = false
+        var hasVividCrimson = false
+        for (argb in palette.meshColorsArgb) {
+            val r = ((argb ushr 16) and 0xFF).toInt()
+            val g = ((argb ushr 8) and 0xFF).toInt()
+            val b = (argb and 0xFF).toInt()
+            assertTrue("Expected crimson without orange/yellow drift for r=$r g=$g b=$b", g < r * 0.45)
+            if (maxOf(r, g, b) <= 95) hasDarkShadow = true
+            if (r >= 160) hasVividCrimson = true
+        }
+        assertTrue(hasDarkShadow)
+        assertTrue(hasVividCrimson)
+    }
 }

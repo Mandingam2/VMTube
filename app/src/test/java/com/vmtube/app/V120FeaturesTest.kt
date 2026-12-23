@@ -244,6 +244,19 @@ class V120FeaturesTest {
     }
 
     @Test
+    fun artworkThemeExtractor_keepsCrimsonRedFromDriftingIntoOrange() {
+        val w = 24
+        val h = 24
+        val total = w * h
+        val pixels = IntArray(total) { idx ->
+            if (idx < (total * 0.85f).toInt()) 0xFF050505.toInt() else 0xFFCC1010.toInt()
+        }
+        val palette = ArtworkThemeExtractor.extractPaletteFromPixels(pixels, w, h)
+        assertTrue(palette.primaryMusicDark.red > 0.70f)
+        assertTrue(palette.primaryMusicDark.green < 0.35f)
+    }
+
+    @Test
     fun downloadStoragePolicy_routesAudioAndVideoIndependentlyAndDetectsProtectedUris() {
         val safUri = "content://com.android.externalstorage.documents/tree/primary%3AVMTube"
 

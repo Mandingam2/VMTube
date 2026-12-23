@@ -234,13 +234,14 @@ object ArtworkThemeExtractor {
         secondaryHue: Float,
         secondarySat: Float
     ): ColorThemePalette {
+        val isRedHue = primaryHue < 18f || primaryHue > 342f
         val isHighLumHue = primaryHue in 42f..190f
-        val darkL = if (isHighLumHue) 0.56f else 0.61f
+        val darkL = if (isRedHue) 0.54f else if (isHighLumHue) 0.56f else 0.61f
         val lightL = if (isHighLumHue) 0.34f else 0.43f
 
-        val musicHue = (primaryHue + 10f) % 360f
+        val musicHue = if (isRedHue) (primaryHue + 356f) % 360f else (primaryHue + 8f) % 360f
         val musicIsHighLum = musicHue in 42f..190f
-        val musicDarkL = if (musicIsHighLum) 0.56f else 0.62f
+        val musicDarkL = if (isRedHue) 0.54f else if (musicIsHighLum) 0.56f else 0.62f
         val musicLightL = if (musicIsHighLum) 0.34f else 0.43f
 
         val primaryYouTubeDark = hslToColor(primaryHue, primarySat, darkL)
