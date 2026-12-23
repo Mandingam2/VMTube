@@ -89,10 +89,10 @@ object CastPaletteExtractor {
     )
 
     private val MONOCHROME_MESH_COLORS = listOf(
-        0xFF56637AL,
-        0xFF2B354AL,
-        0xFF6B7890L,
-        0xFF1D2436L
+        0xFF585C63L,
+        0xFF2F3238L,
+        0xFF727780L,
+        0xFF1C1E22L
     )
 
     val DEFAULT_PALETTE = CastPaletteColors(
@@ -133,7 +133,7 @@ object CastPaletteExtractor {
             val valNorm = cMax
             val satNorm = if (cMax > 1e-4) delta / cMax else 0.0
             validCount++
-            if (valNorm < 0.08 || satNorm < 0.14) continue
+            if (valNorm < 0.10 || satNorm < 0.16 || delta < 0.07) continue
 
             chromaticCount++
             val hueDeg = when {
@@ -144,8 +144,8 @@ object CastPaletteExtractor {
             }.let { if (it < 0.0) it + 360.0 else it }
 
             val bucket = ((hueDeg / 360.0) * HUE_BUCKETS).toInt().coerceIn(0, HUE_BUCKETS - 1)
-            val lumaWeight = if (valNorm > 0.18 && valNorm < 0.92) 1.25 else 0.65
-            val weight = (satNorm * satNorm + 0.12) * lumaWeight
+            val lumaWeight = if (valNorm in 0.18..0.92) 1.25 else 0.70
+            val weight = (delta * delta * 2.2 + satNorm * delta * 0.8 + 0.02) * lumaWeight
             val rad = hueDeg * PI / 180.0
 
             weights[bucket] += weight
@@ -305,16 +305,16 @@ object CastPaletteExtractor {
             }
             else -> listOf(
                 meshCloudColor(p0.hueDeg, p0.sat, 0.80),
-                meshCloudColor((p0.hueDeg + 34.0) % 360.0, p0.sat, 0.72),
-                meshCloudColor((p0.hueDeg + 328.0) % 360.0, p0.sat * 0.92, 0.64),
-                meshCloudColor((p0.hueDeg + 68.0) % 360.0, p0.sat * 0.88, 0.52)
+                meshCloudColor((p0.hueDeg + 18.0) % 360.0, p0.sat, 0.72),
+                meshCloudColor((p0.hueDeg + 342.0) % 360.0, p0.sat * 0.92, 0.64),
+                meshCloudColor((p0.hueDeg + 32.0) % 360.0, p0.sat * 0.88, 0.52)
             )
         }
     }
 
     private fun meshCloudColor(hue: Double, rawSat: Double, targetVal: Double): Long {
         val h = ((hue % 360.0) + 360.0) % 360.0
-        val sat = rawSat.coerceIn(0.74, 0.98)
+        val sat = (rawSat * 1.18).coerceIn(0.42, 0.96)
         val value = if (h in 45.0..165.0) {
             min(targetVal, 0.64).coerceIn(0.46, 0.64)
         } else {

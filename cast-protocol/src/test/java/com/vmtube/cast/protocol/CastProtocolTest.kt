@@ -274,4 +274,41 @@ class CastProtocolTest {
         }
         assertTrue(hasPosDx && hasNegDx && hasPosDy && hasNegDy)
     }
+
+    @Test
+    fun paletteExtractorTreatsNoisyBlackAndWhiteCoverAsMonochrome() {
+        val pixels = IntArray(100) { idx ->
+            when {
+                idx < 45 -> 0xFF151216.toInt()
+                idx < 70 -> 0xFF1C1821.toInt()
+                idx < 85 -> 0xFF8A8A8A.toInt()
+                else -> 0xFFEDEDED.toInt()
+            }
+        }
+        val palette = CastPaletteExtractor.extractFromPixels(pixels)
+        assertEquals(0xFFD0D5DDL, palette.accentArgb)
+        assertEquals(4, palette.meshColorsArgb.size)
+        for (argb in palette.meshColorsArgb) {
+            val r = ((argb ushr 16) and 0xFF).toInt()
+            val g = ((argb ushr 8) and 0xFF).toInt()
+            val b = (argb and 0xFF).toInt()
+            assertTrue(maxOf(r, g, b) - minOf(r, g, b) <= 16)
+        }
+    }
+
+    @Test
+    fun paletteExtractorIgnoresDarkJpegNoiseWhenRealColorPresent() {
+        val pixels = IntArray(100) { idx ->
+            if (idx < 75) 0xFF151217.toInt() else 0xFFE85D2A.toInt()
+        }
+        val palette = CastPaletteExtractor.extractFromPixels(pixels)
+        val accentR = ((palette.accentArgb ushr 16) and 0xFF).toInt()
+        val accentB = (palette.accentArgb and 0xFF).toInt()
+        assertTrue(accentR > accentB + 40)
+
+        val primaryMesh = palette.meshColorsArgb.first()
+        val meshR = ((primaryMesh ushr 16) and 0xFF).toInt()
+        val meshB = (primaryMesh and 0xFF).toInt()
+        assertTrue(meshR > meshB + 40)
+    }
 }

@@ -123,12 +123,12 @@ object ArtworkThemeExtractor {
                 val s = if (maxC <= 0f) 0f else delta / maxC
                 val v = maxC
 
-                if (s < 0.16f || v < 0.12f || v > 0.96f) continue
+                if (s < 0.16f || v < 0.12f || v > 0.96f || delta < 0.07f) continue
                 chromaticCount++
 
                 val h = computeHueDegrees(r, g, b, maxC, delta)
                 val regionWeight = if (x in innerMinX..innerMaxX && y in innerMinY..innerMaxY) 1.5 else 1.0
-                val chromaWeight = regionWeight * (0.35 + s * 1.45) * (1.0 - abs(v - 0.58) * 0.7)
+                val chromaWeight = regionWeight * (0.20 + delta * 1.80 + s * 0.85) * (1.0 - abs(v - 0.58) * 0.65)
                 if (chromaWeight <= 0.0) continue
 
                 val bucket = (((h / 10f).toInt() % HUE_BUCKETS) + HUE_BUCKETS) % HUE_BUCKETS
