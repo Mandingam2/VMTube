@@ -2756,7 +2756,8 @@ class PlayerController(
                     videoId = targetId,
                     language = settings.language,
                     contentMode = targetContentMode,
-                    forceRefresh = forceRefresh
+                    forceRefresh = forceRefresh,
+                    cookieHeader = effectiveCookie
                 ) ?: ytDlpEngine.resolveMediaInfo(
                     url = targetUrl,
                     cookieFile = cookieFile,

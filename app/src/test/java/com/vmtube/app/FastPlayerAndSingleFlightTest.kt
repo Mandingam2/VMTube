@@ -406,4 +406,167 @@ class FastPlayerAndSingleFlightTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun fetchPlayerStreamsFast_usesAuthenticatedVisionOsOnBotGateAndCachesAuthPreference() = runBlocking {
+        val playerRequests = mutableListOf<Triple<String, Boolean, Boolean>>()
+        val sampleCookie = "SAPISID=test_sapisid; SID=test_sid; __Secure-3PAPISID=test_3p"
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            if (req.url.encodedPath.endsWith("/visitor_id")) {
+                jsonResponse(req, """{"responseContext":{"visitorData":"VD_BOT"}}""")
+            } else {
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                val bodyObj = json.parseToJsonElement(buf.readUtf8()).jsonObject
+                val clientObj = bodyObj["context"]!!.jsonObject["client"]!!.jsonObject
+                val clientName = clientObj["clientName"]?.toString()?.trim('"').orEmpty()
+                val videoId = bodyObj["videoId"]?.toString()?.trim('"').orEmpty()
+                val authHdr = req.header("Authorization").orEmpty()
+                val hasAuth = authHdr.startsWith("SAPISIDHASH ") && !req.header("Cookie").isNullOrBlank()
+                val sentGuestVd = clientObj.containsKey("visitorData") || !req.header("X-Goog-Visitor-Id").isNullOrBlank()
+                playerRequests.add(Triple(clientName, hasAuth, sentGuestVd))
+
+                if (hasAuth && clientName == "VISIONOS") {
+                    assertFalse("Authenticated request must omit guest visitorData", sentGuestVd)
+                    jsonResponse(req, hlsPlayerJson(videoId))
+                } else {
+                    jsonResponse(req, loginRequiredJson())
+                }
+            }
+        }
+
+        val http = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        val client = InnertubeClient(http, testLogger())
+
+        // Track 1: guest VISIONOS hits LOGIN_REQUIRED ("robot"), recovers via auth VISIONOS
+        val first = client.fetchPlayerStreamsFast(
+            videoId = "track_bot_1",
+            language = "fr",
+            contentMode = ContentMode.YOUTUBE,
+            cookieHeader = sampleCookie
+        )
+        assertNotNull(first)
+        assertEquals(2, playerRequests.size)
+        assertEquals(Triple("VISIONOS", false, true), playerRequests[0])
+        assertEquals(Triple("VISIONOS", true, false), playerRequests[1])
+
+        // Track 2: goes straight to auth VISIONOS without wasting guest attempts during cooldown
+        playerRequests.clear()
+        val second = client.fetchPlayerStreamsFast(
+            videoId = "track_bot_2",
+            language = "fr",
+            contentMode = ContentMode.YOUTUBE,
+            cookieHeader = sampleCookie
+        )
+        assertNotNull(second)
+        assertEquals(listOf(Triple("VISIONOS", true, false)), playerRequests)
+    }
+
+    @Test
+    fun fetchPlayerStreamsFast_fallsBackToAuthenticatedTvHtml5WhenVisionOsAndIosFail() = runBlocking {
+        val calls = mutableListOf<Pair<String, Boolean>>()
+        val sampleCookie = "SAPISID=test_sapisid; SID=test_sid; __Secure-3PAPISID=test_3p"
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            if (req.url.encodedPath.endsWith("/visitor_id")) {
+                jsonResponse(req, """{"responseContext":{"visitorData":"VD_GUEST"}}""")
+            } else {
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                val bodyObj = json.parseToJsonElement(buf.readUtf8()).jsonObject
+                val clientName = bodyObj["context"]!!.jsonObject["client"]!!.jsonObject["clientName"]
+                    ?.toString()?.trim('"').orEmpty()
+                val hasAuth = req.header("Authorization").orEmpty().startsWith("SAPISIDHASH ")
+                calls.add(clientName to hasAuth)
+
+                if (clientName == "TVHTML5" && hasAuth) {
+                    jsonResponse(req, adaptivePlayerJson("tv_fallback_id"))
+                } else {
+                    jsonResponse(req, loginRequiredJson())
+                }
+            }
+        }
+
+        val http = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        val client = InnertubeClient(http, testLogger())
+
+        val info = client.fetchPlayerStreamsFast(
+            videoId = "tv_fallback_id",
+            language = "fr",
+            contentMode = ContentMode.YOUTUBE,
+            cookieHeader = sampleCookie
+        )
+        assertNotNull(info)
+        assertEquals("tv_fallback_id", info!!.id)
+        assertEquals("137", info.videoOptions.first().id)
+        assertEquals("TVHTML5" to true, calls.last())
+    }
+
+    @Test
+    fun fetchPlayerStreamsFast_recoversToGuestWhenAuthFailsDuringCooldown() = runBlocking {
+        var rejectAuth = false
+        val calls = mutableListOf<Pair<String, Boolean>>()
+        val sampleCookie = "SAPISID=test_sapisid; SID=test_sid; __Secure-3PAPISID=test_3p"
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            if (req.url.encodedPath.endsWith("/visitor_id")) {
+                jsonResponse(req, """{"responseContext":{"visitorData":"VD_OK"}}""")
+            } else {
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                val bodyObj = json.parseToJsonElement(buf.readUtf8()).jsonObject
+                val clientName = bodyObj["context"]!!.jsonObject["client"]!!.jsonObject["clientName"]
+                    ?.toString()?.trim('"').orEmpty()
+                val videoId = bodyObj["videoId"]?.toString()?.trim('"').orEmpty()
+                val hasAuth = req.header("Authorization").orEmpty().startsWith("SAPISIDHASH ")
+                calls.add(clientName to hasAuth)
+
+                if (rejectAuth) {
+                    if (hasAuth) {
+                        jsonResponse(req, """{"error":{"code":401}}""", code = 401)
+                    } else {
+                        jsonResponse(req, hlsPlayerJson(videoId))
+                    }
+                } else {
+                    if (hasAuth && clientName == "VISIONOS") {
+                        jsonResponse(req, hlsPlayerJson(videoId))
+                    } else {
+                        jsonResponse(req, loginRequiredJson())
+                    }
+                }
+            }
+        }
+
+        val http = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        val client = InnertubeClient(http, testLogger())
+
+        // Trigger auth cooldown via bot gate on track 1
+        assertNotNull(
+            client.fetchPlayerStreamsFast("cool_1", "fr", ContentMode.YOUTUBE, cookieHeader = sampleCookie)
+        )
+
+        // Expire/revoke cookies: auth clients return 401 -> clears cooldown -> recovers on guest VISIONOS
+        rejectAuth = true
+        calls.clear()
+        val recovered = client.fetchPlayerStreamsFast(
+            videoId = "cool_2",
+            language = "fr",
+            contentMode = ContentMode.YOUTUBE,
+            cookieHeader = sampleCookie
+        )
+        assertNotNull(recovered)
+        assertEquals(
+            listOf(
+                "VISIONOS" to true,
+                "IOS" to true,
+                "TVHTML5" to true,
+                "VISIONOS" to false
+            ),
+            calls
+        )
+    }
 }

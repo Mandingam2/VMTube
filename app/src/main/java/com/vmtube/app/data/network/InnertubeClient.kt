@@ -107,6 +107,8 @@ class InnertubeClient(
     private val visitorContextLock = Any()
     @Volatile
     private var cachedVisitorContext: VisitorContext? = null
+    @Volatile
+    private var preferAuthFastPlayerUntilMs: Long = 0L
 
     suspend fun warmUp() {
         withContext(Dispatchers.IO) {
@@ -1326,16 +1328,22 @@ class InnertubeClient(
         )
     }
 
+    private fun isBotGateDiagnostic(diag: String): Boolean =
+        diag.contains("LOGIN_REQUIRED", ignoreCase = true) &&
+            (diag.contains("robot", ignoreCase = true) || diag.contains("bot", ignoreCase = true))
+
     /**
      * Fast direct OkHttp Innertube `/youtubei/v1/player` resolution (~150-350ms) using
-     * `VISIONOS` (unthrottled HLS) with automatic `visitorData` refresh on `LOGIN_REQUIRED`
-     * and seamless fallback to `IOS` and `ANDROID_VR` direct-stream clients.
+     * `VISIONOS` (unthrottled HLS) with automatic `visitorData` refresh, authenticated
+     * `Cookie` + `SAPISIDHASH` recovery on bot-gate `LOGIN_REQUIRED`, and fallback to
+     * `IOS`, `ANDROID_VR`, and `TVHTML5`.
      */
     suspend fun fetchPlayerStreamsFast(
         videoId: String,
         language: String,
         contentMode: ContentMode = ContentMode.YOUTUBE,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        cookieHeader: String? = null
     ): ResolvedMediaInfo? = withContext(Dispatchers.IO) {
         if (videoId.isBlank()) return@withContext null
         val now = System.currentTimeMillis()
@@ -1349,52 +1357,127 @@ class InnertubeClient(
 
         val hl = if (language.equals("en", ignoreCase = true)) "en" else "fr"
         val gl = if (hl == "fr") "FR" else "US"
+        val cleanCookie = YouTubeCookieSanitizer.sanitize(cookieHeader).takeIf { it.isNotBlank() }
         val startedMs = System.currentTimeMillis()
 
-        val initialVc = ensureVisitorContext(forceRefresh = forceRefresh)
-        var activeVc = initialVc
         var winningSpec: FastPlayerClientSpec? = null
         var winningInfo: ResolvedMediaInfo? = null
-        var lastDiag = "no_visitor_context"
+        var usedAuth = false
+        var sawBotGate = false
+        var authTriedAll = false
+        val diagList = mutableListOf<String>()
 
-        if (initialVc != null) {
-            val attempt1 = executeFastPlayerRequest(
-                spec = VISIONOS_SPEC,
-                videoId = videoId,
-                contentMode = contentMode,
-                hl = hl,
-                gl = gl,
-                visitorData = initialVc.visitorData,
-                apiKey = initialVc.apiKey
-            )
-            if (attempt1.info != null) {
-                winningSpec = VISIONOS_SPEC
-                winningInfo = attempt1.info
+        fun tryAuthClients(apiKey: String): Pair<FastPlayerClientSpec, ResolvedMediaInfo>? {
+            if (cleanCookie == null) return null
+            for (spec in listOf(VISIONOS_SPEC, IOS_SPEC, TVHTML5_SPEC)) {
+                val attempt = executeFastPlayerRequest(
+                    spec = spec,
+                    videoId = videoId,
+                    contentMode = contentMode,
+                    hl = hl,
+                    gl = gl,
+                    visitorData = null,
+                    apiKey = apiKey,
+                    authCookie = cleanCookie
+                )
+                if (attempt.info != null) {
+                    return spec to attempt.info
+                }
+                diagList.add("${spec.clientName}_auth:${attempt.diagnostic}")
+            }
+            return null
+        }
+
+        if (cleanCookie != null && now < preferAuthFastPlayerUntilMs) {
+            val authWin = tryAuthClients(cachedVisitorContext?.apiKey.orEmpty())
+            if (authWin != null) {
+                winningSpec = authWin.first
+                winningInfo = authWin.second
+                usedAuth = true
             } else {
-                lastDiag = attempt1.diagnostic
-                if (!forceRefresh) {
-                    invalidateVisitorContext(initialVc.visitorData)
-                    logger.warn(
-                        "InnertubeClient",
-                        "Fast /player VISIONOS failed for $videoId (${attempt1.diagnostic}); refreshing visitorData"
-                    )
-                    val refreshedVc = ensureVisitorContext(forceRefresh = true)
-                    if (refreshedVc != null) {
-                        activeVc = refreshedVc
-                        val attempt2 = executeFastPlayerRequest(
+                preferAuthFastPlayerUntilMs = 0L
+                authTriedAll = true
+                logger.warn(
+                    "InnertubeClient",
+                    "Fast /player auth cooldown failed for $videoId (${diagList.joinToString("; ")}); retrying guest clients"
+                )
+            }
+        }
+
+        var activeVc: VisitorContext? = null
+        var triedVisionOsAuth = authTriedAll
+        var triedIosAuth = authTriedAll
+
+        if (winningInfo == null) {
+            val initialVc = ensureVisitorContext(forceRefresh = forceRefresh)
+            activeVc = initialVc
+
+            if (initialVc != null) {
+                val attempt1 = executeFastPlayerRequest(
+                    spec = VISIONOS_SPEC,
+                    videoId = videoId,
+                    contentMode = contentMode,
+                    hl = hl,
+                    gl = gl,
+                    visitorData = initialVc.visitorData,
+                    apiKey = initialVc.apiKey
+                )
+                if (attempt1.info != null) {
+                    winningSpec = VISIONOS_SPEC
+                    winningInfo = attempt1.info
+                } else {
+                    diagList.add("VISIONOS:${attempt1.diagnostic}")
+                    if (isBotGateDiagnostic(attempt1.diagnostic)) sawBotGate = true
+
+                    if (!authTriedAll &&
+                        cleanCookie != null &&
+                        attempt1.diagnostic.contains("LOGIN_REQUIRED", ignoreCase = true)
+                    ) {
+                        triedVisionOsAuth = true
+                        val authAttempt = executeFastPlayerRequest(
                             spec = VISIONOS_SPEC,
                             videoId = videoId,
                             contentMode = contentMode,
                             hl = hl,
                             gl = gl,
-                            visitorData = refreshedVc.visitorData,
-                            apiKey = refreshedVc.apiKey
+                            visitorData = null,
+                            apiKey = initialVc.apiKey,
+                            authCookie = cleanCookie
                         )
-                        if (attempt2.info != null) {
+                        if (authAttempt.info != null) {
                             winningSpec = VISIONOS_SPEC
-                            winningInfo = attempt2.info
+                            winningInfo = authAttempt.info
+                            usedAuth = true
                         } else {
-                            lastDiag = attempt2.diagnostic
+                            diagList.add("VISIONOS_auth:${authAttempt.diagnostic}")
+                        }
+                    }
+
+                    if (winningInfo == null && !forceRefresh) {
+                        invalidateVisitorContext(initialVc.visitorData)
+                        logger.warn(
+                            "InnertubeClient",
+                            "Fast /player VISIONOS failed for $videoId (${attempt1.diagnostic}); refreshing visitorData"
+                        )
+                        val refreshedVc = ensureVisitorContext(forceRefresh = true)
+                        if (refreshedVc != null) {
+                            activeVc = refreshedVc
+                            val attempt2 = executeFastPlayerRequest(
+                                spec = VISIONOS_SPEC,
+                                videoId = videoId,
+                                contentMode = contentMode,
+                                hl = hl,
+                                gl = gl,
+                                visitorData = refreshedVc.visitorData,
+                                apiKey = refreshedVc.apiKey
+                            )
+                            if (attempt2.info != null) {
+                                winningSpec = VISIONOS_SPEC
+                                winningInfo = attempt2.info
+                            } else {
+                                diagList.add("VISIONOS_refresh:${attempt2.diagnostic}")
+                                if (isBotGateDiagnostic(attempt2.diagnostic)) sawBotGate = true
+                            }
                         }
                     }
                 }
@@ -1402,36 +1485,110 @@ class InnertubeClient(
         }
 
         if (winningInfo == null) {
-            val fallbackClients = listOf(IOS_SPEC, ANDROID_VR_SPEC)
             val fallbackVd = activeVc?.visitorData
-            val apiKey = activeVc?.apiKey.orEmpty()
-            for (spec in fallbackClients) {
-                val clientVd = getOrFetchClientVisitorData(spec, hl, gl, fallbackVd)
-                val attempt = executeFastPlayerRequest(
-                    spec = spec,
+            val apiKey = activeVc?.apiKey ?: cachedVisitorContext?.apiKey.orEmpty()
+
+            val iosVd = getOrFetchClientVisitorData(IOS_SPEC, hl, gl, fallbackVd)
+            val iosAttempt = executeFastPlayerRequest(
+                spec = IOS_SPEC,
+                videoId = videoId,
+                contentMode = contentMode,
+                hl = hl,
+                gl = gl,
+                visitorData = iosVd,
+                apiKey = apiKey
+            )
+            if (iosAttempt.info != null) {
+                winningSpec = IOS_SPEC
+                winningInfo = iosAttempt.info
+            } else {
+                clientVisitorCache.remove("${IOS_SPEC.clientName}:$hl:$gl")
+                diagList.add("IOS:${iosAttempt.diagnostic}")
+                if (isBotGateDiagnostic(iosAttempt.diagnostic)) sawBotGate = true
+
+                if (!authTriedAll &&
+                    cleanCookie != null &&
+                    iosAttempt.diagnostic.contains("LOGIN_REQUIRED", ignoreCase = true)
+                ) {
+                    triedIosAuth = true
+                    val iosAuth = executeFastPlayerRequest(
+                        spec = IOS_SPEC,
+                        videoId = videoId,
+                        contentMode = contentMode,
+                        hl = hl,
+                        gl = gl,
+                        visitorData = null,
+                        apiKey = apiKey,
+                        authCookie = cleanCookie
+                    )
+                    if (iosAuth.info != null) {
+                        winningSpec = IOS_SPEC
+                        winningInfo = iosAuth.info
+                        usedAuth = true
+                    } else {
+                        diagList.add("IOS_auth:${iosAuth.diagnostic}")
+                    }
+                }
+            }
+
+            if (winningInfo == null) {
+                val vrVd = getOrFetchClientVisitorData(ANDROID_VR_SPEC, hl, gl, fallbackVd)
+                val vrAttempt = executeFastPlayerRequest(
+                    spec = ANDROID_VR_SPEC,
                     videoId = videoId,
                     contentMode = contentMode,
                     hl = hl,
                     gl = gl,
-                    visitorData = clientVd,
+                    visitorData = vrVd,
                     apiKey = apiKey
                 )
-                if (attempt.info != null) {
-                    winningSpec = spec
-                    winningInfo = attempt.info
-                    break
+                if (vrAttempt.info != null) {
+                    winningSpec = ANDROID_VR_SPEC
+                    winningInfo = vrAttempt.info
                 } else {
-                    clientVisitorCache.remove("${spec.clientName}:$hl:$gl")
-                    lastDiag = "${spec.clientName}:${attempt.diagnostic}"
+                    clientVisitorCache.remove("${ANDROID_VR_SPEC.clientName}:$hl:$gl")
+                    diagList.add("ANDROID_VR:${vrAttempt.diagnostic}")
+                    if (isBotGateDiagnostic(vrAttempt.diagnostic)) sawBotGate = true
+                }
+            }
+
+            if (winningInfo == null && cleanCookie != null && !authTriedAll) {
+                for (spec in listOf(VISIONOS_SPEC, IOS_SPEC, TVHTML5_SPEC)) {
+                    if ((spec === VISIONOS_SPEC && triedVisionOsAuth) ||
+                        (spec === IOS_SPEC && triedIosAuth)
+                    ) {
+                        continue
+                    }
+                    val authAttempt = executeFastPlayerRequest(
+                        spec = spec,
+                        videoId = videoId,
+                        contentMode = contentMode,
+                        hl = hl,
+                        gl = gl,
+                        visitorData = null,
+                        apiKey = apiKey,
+                        authCookie = cleanCookie
+                    )
+                    if (authAttempt.info != null) {
+                        winningSpec = spec
+                        winningInfo = authAttempt.info
+                        usedAuth = true
+                        break
+                    } else {
+                        diagList.add("${spec.clientName}_auth:${authAttempt.diagnostic}")
+                    }
                 }
             }
         }
 
         if (winningInfo != null && winningSpec != null) {
+            if (usedAuth && sawBotGate) {
+                preferAuthFastPlayerUntilMs = System.currentTimeMillis() + BOT_GATE_AUTH_COOLDOWN_MS
+            }
             val elapsed = System.currentTimeMillis() - startedMs
             logger.info(
                 "InnertubeClient",
-                "Fast /player ${winningSpec.clientName} resolved $videoId in ${elapsed}ms (hls=${!winningInfo.hlsManifestUrl.isNullOrBlank()}, v=${winningInfo.videoOptions.size}, a=${winningInfo.audioOptions.size}, subs=${winningInfo.subtitleTracks.size})"
+                "Fast /player ${winningSpec.clientName} resolved $videoId in ${elapsed}ms (auth=$usedAuth, hls=${!winningInfo.hlsManifestUrl.isNullOrBlank()}, v=${winningInfo.videoOptions.size}, a=${winningInfo.audioOptions.size}, subs=${winningInfo.subtitleTracks.size})"
             )
             fastPlayerCache[videoId] = CachedFastPlayer(
                 info = winningInfo,
@@ -1442,7 +1599,7 @@ class InnertubeClient(
 
         logger.warn(
             "InnertubeClient",
-            "All fast /player clients failed for $videoId ($lastDiag); falling back to yt-dlp"
+            "All fast /player clients failed for $videoId (${diagList.joinToString("; ").ifBlank { "no_visitor_context" }}); falling back to yt-dlp"
         )
         null
     }
@@ -1454,26 +1611,28 @@ class InnertubeClient(
         hl: String,
         gl: String,
         visitorData: String?,
-        apiKey: String
+        apiKey: String,
+        authCookie: String? = null
     ): FastPlayerAttemptResult {
         val playerUrl = if (apiKey.isNotBlank()) {
             "https://www.youtube.com/youtubei/v1/player?key=$apiKey&prettyPrint=false"
         } else {
             "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
         }
+        val cleanAuth = authCookie?.takeIf { it.isNotBlank() }
         return runCatching {
             val payload = buildJsonObject {
                 put("context", buildJsonObject {
                     put("client", buildJsonObject {
                         put("clientName", spec.clientName)
                         put("clientVersion", spec.clientVersion)
-                        put("deviceMake", spec.deviceMake)
-                        put("deviceModel", spec.deviceModel)
+                        if (spec.deviceMake.isNotBlank()) put("deviceMake", spec.deviceMake)
+                        if (spec.deviceModel.isNotBlank()) put("deviceModel", spec.deviceModel)
                         put("userAgent", spec.userAgent)
-                        put("osName", spec.osName)
-                        put("osVersion", spec.osVersion)
+                        if (spec.osName.isNotBlank()) put("osName", spec.osName)
+                        if (spec.osVersion.isNotBlank()) put("osVersion", spec.osVersion)
                         spec.androidSdkVersion?.let { put("androidSdkVersion", it) }
-                        if (!visitorData.isNullOrBlank()) {
+                        if (cleanAuth == null && !visitorData.isNullOrBlank()) {
                             put("visitorData", visitorData)
                         }
                         put("hl", hl)
@@ -1491,13 +1650,26 @@ class InnertubeClient(
                 .header("Content-Type", "application/json")
                 .header("X-YouTube-Client-Name", spec.clientId)
                 .header("X-YouTube-Client-Version", spec.clientVersion)
-            if (spec.sendOriginReferer) {
+            if (cleanAuth != null) {
                 reqBuilder
                     .header("Origin", "https://www.youtube.com")
                     .header("Referer", "https://www.youtube.com/")
-            }
-            if (!visitorData.isNullOrBlank()) {
-                reqBuilder.header("X-Goog-Visitor-Id", visitorData)
+                    .header("X-Origin", "https://www.youtube.com")
+                    .header("X-Goog-AuthUser", "0")
+                    .header("X-Youtube-Bootstrap-Logged-In", "true")
+                    .header("Cookie", cleanAuth)
+                buildSapisidAuthHeader(cleanAuth, "https://www.youtube.com")?.let { authHeader ->
+                    reqBuilder.header("Authorization", authHeader)
+                }
+            } else {
+                if (spec.sendOriginReferer) {
+                    reqBuilder
+                        .header("Origin", "https://www.youtube.com")
+                        .header("Referer", "https://www.youtube.com/")
+                }
+                if (!visitorData.isNullOrBlank()) {
+                    reqBuilder.header("X-Goog-Visitor-Id", visitorData)
+                }
             }
 
             httpClient.newCall(reqBuilder.post(payload.toString().toRequestBody(JSON_MEDIA_TYPE)).build()).execute().use { resp ->
@@ -4246,6 +4418,21 @@ class InnertubeClient(
             userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             androidSdkVersion = 32,
             sendOriginReferer = false
+        )
+
+        private const val BOT_GATE_AUTH_COOLDOWN_MS = 20L * 60L * 1000L
+
+        private val TVHTML5_SPEC = FastPlayerClientSpec(
+            clientName = "TVHTML5",
+            clientVersion = "7.20250923.13.00",
+            clientId = "7",
+            deviceMake = "",
+            deviceModel = "",
+            osName = "",
+            osVersion = "",
+            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            androidSdkVersion = null,
+            sendOriginReferer = true
         )
 
         private val VISITOR_DATA_REGEX = Regex(""""visitorData":"([^"]+)"""")

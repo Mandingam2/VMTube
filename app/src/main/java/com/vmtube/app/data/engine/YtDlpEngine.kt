@@ -408,7 +408,10 @@ class YtDlpEngine(
                         addOption("--remote-components", "ejs:github")
                     }
                     if (fallbackClients) {
-                        addOption("--extractor-args", FALLBACK_EXTRACTOR_ARGS)
+                        addOption(
+                            "--extractor-args",
+                            if (withCookies) AUTH_FALLBACK_EXTRACTOR_ARGS else FALLBACK_EXTRACTOR_ARGS
+                        )
                     }
                     if (withCookies && cookieFile != null && cookieFile.exists()) {
                         addOption("--cookies", cookieFile.absolutePath)
@@ -416,8 +419,9 @@ class YtDlpEngine(
                 }
                 val pid = "resolve_${resolveProcessCounter.incrementAndGet()}"
                 activeProcessId.set(pid)
+                val attemptTimeoutMs = if (useRemoteEjs) RESOLVE_EJS_TIMEOUT_MS else RESOLVE_FAST_TIMEOUT_MS
                 return try {
-                    val resp = executeCancellable(req, pid, RESOLVE_ATTEMPT_TIMEOUT_MS)
+                    val resp = executeCancellable(req, pid, attemptTimeoutMs)
                     val rawOut = resp.out.trim()
                     val jsonLine = rawOut.lineSequence().lastOrNull { it.trim().startsWith("{") } ?: rawOut
                     val root = json.parseToJsonElement(jsonLine).jsonObject
@@ -461,21 +465,48 @@ class YtDlpEngine(
 
                 when {
                     hasCookies -> {
-                        val noCookieAttempt = tryResolve(
-                            withCookies = false,
-                            fallbackClients = true,
-                            useRemoteEjs = false
-                        )
-                        val noCookieInfo = noCookieAttempt.getOrNull()
-                        if (noCookieInfo != null && (noCookieInfo.hasVideoStreams || noCookieInfo.hasAudioStreams)) {
-                            noCookieInfo
-                        } else {
-                            logger.warn(
-                                "YtDlpEngine",
-                                "Unauthenticated fallback failed; retrying with cookies + remote EJS",
-                                noCookieAttempt.exceptionOrNull()
+                        val errMsg = firstErr?.message.orEmpty()
+                        val botOrChallenge = firstInfo != null ||
+                            errMsg.contains("bot", ignoreCase = true) ||
+                            errMsg.contains("robot", ignoreCase = true) ||
+                            errMsg.contains("Sign in", ignoreCase = true) ||
+                            errMsg.contains("LOGIN_REQUIRED", ignoreCase = true) ||
+                            errMsg.contains("Challenge", ignoreCase = true) ||
+                            errMsg.contains("Requested format", ignoreCase = true)
+                        if (botOrChallenge) {
+                            val authEjsAttempt = tryResolve(
+                                withCookies = true,
+                                fallbackClients = true,
+                                useRemoteEjs = true
                             )
-                            runResolve(withCookies = true, fallbackClients = true, useRemoteEjs = true)
+                            val authEjsInfo = authEjsAttempt.getOrNull()
+                            if (authEjsInfo != null && (authEjsInfo.hasVideoStreams || authEjsInfo.hasAudioStreams)) {
+                                authEjsInfo
+                            } else {
+                                logger.warn(
+                                    "YtDlpEngine",
+                                    "Authenticated EJS resolve failed; retrying without cookies",
+                                    authEjsAttempt.exceptionOrNull()
+                                )
+                                runResolve(withCookies = false, fallbackClients = true, useRemoteEjs = false)
+                            }
+                        } else {
+                            val noCookieAttempt = tryResolve(
+                                withCookies = false,
+                                fallbackClients = true,
+                                useRemoteEjs = false
+                            )
+                            val noCookieInfo = noCookieAttempt.getOrNull()
+                            if (noCookieInfo != null && (noCookieInfo.hasVideoStreams || noCookieInfo.hasAudioStreams)) {
+                                noCookieInfo
+                            } else {
+                                logger.warn(
+                                    "YtDlpEngine",
+                                    "Unauthenticated fallback failed; retrying with cookies + remote EJS",
+                                    noCookieAttempt.exceptionOrNull()
+                                )
+                                runResolve(withCookies = true, fallbackClients = true, useRemoteEjs = true)
+                            }
                         }
                     }
                     !useFallbackClients -> {
@@ -898,8 +929,10 @@ class YtDlpEngine(
 
     companion object {
         private const val CACHE_TTL_MS = 30 * 60 * 1000L
-        private const val RESOLVE_ATTEMPT_TIMEOUT_MS = 25_000L
+        private const val RESOLVE_FAST_TIMEOUT_MS = 20_000L
+        private const val RESOLVE_EJS_TIMEOUT_MS = 55_000L
         private const val FALLBACK_EXTRACTOR_ARGS = "youtube:player_client=android_vr,tv,web_safari,mweb"
+        private const val AUTH_FALLBACK_EXTRACTOR_ARGS = "youtube:player_client=tv,web_safari,mweb"
         private val SUPPORTED_PROTOCOLS = setOf("https", "http", "m3u8", "m3u8_native", "")
         private val SPEED_REGEX = Regex("""(\d+(?:\.\d+)?\s*[KMG]i?B/s)""", RegexOption.IGNORE_CASE)
         private val RESIDUAL_EXTENSIONS = setOf(
