@@ -3303,6 +3303,16 @@ class PlayerController(
             .build()
     }
 
+    private fun videoCodecPriority(codec: String): Int {
+        val lower = codec.lowercase()
+        return when {
+            lower.startsWith("avc1") || lower.contains("h264") -> 4
+            lower.startsWith("vp9") || lower.startsWith("vp09") -> 3
+            lower.startsWith("av01") -> 2
+            else -> 1
+        }
+    }
+
     private fun pickVideoStream(
         videoOnly: List<VideoStreamOption>,
         progressive: List<VideoStreamOption>,
@@ -3335,8 +3345,9 @@ class PlayerController(
                 .sortedWith(
                     compareByDescending<VideoStreamOption> { it.isDirectHttp }
                         .thenByDescending { it.height }
-                        .thenBy { it.hasAudio }
                         .thenByDescending { it.fps ?: 0 }
+                        .thenByDescending { videoCodecPriority(it.codec) }
+                        .thenBy { it.hasAudio }
                 )
             if (matching.isNotEmpty()) return matching.first()
         }
@@ -3351,6 +3362,7 @@ class PlayerController(
             compareBy<VideoStreamOption> { it.isDirectHttp }
                 .thenBy { it.height }
                 .thenBy { it.fps ?: 0 }
+                .thenBy { videoCodecPriority(it.codec) }
         )
     }
 

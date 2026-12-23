@@ -39,18 +39,18 @@ class AppLogger(baseLogsDir: File) {
     }
 
     fun info(tag: String, message: String) {
-        Log.i(tag, message)
+        runCatching { Log.i(tag, message) }
         appendLine(appLogFile, "INFO", tag, message)
     }
 
     fun warn(tag: String, message: String, error: Throwable? = null) {
-        Log.w(tag, message, error)
+        runCatching { Log.w(tag, message, error) }
         val full = if (error != null) "$message (${error.javaClass.simpleName}: ${error.message})" else message
         appendLine(appLogFile, "WARN", tag, full)
     }
 
     fun error(tag: String, message: String, error: Throwable? = null) {
-        Log.e(tag, message, error)
+        runCatching { Log.e(tag, message, error) }
         val details = if (error != null) {
             val sw = StringWriter()
             error.printStackTrace(PrintWriter(sw))

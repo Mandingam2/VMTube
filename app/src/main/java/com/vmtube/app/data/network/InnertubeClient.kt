@@ -83,7 +83,26 @@ class InnertubeClient(
         val expiresAtMs: Long
     )
 
+    private data class FastPlayerClientSpec(
+        val clientName: String,
+        val clientVersion: String,
+        val clientId: String,
+        val deviceMake: String,
+        val deviceModel: String,
+        val osName: String,
+        val osVersion: String,
+        val userAgent: String,
+        val androidSdkVersion: Int? = null,
+        val sendOriginReferer: Boolean = false
+    )
+
+    private data class FastPlayerAttemptResult(
+        val info: ResolvedMediaInfo?,
+        val diagnostic: String
+    )
+
     private val fastPlayerCache = ConcurrentHashMap<String, CachedFastPlayer>()
+    private val clientVisitorCache = ConcurrentHashMap<String, Pair<String, Long>>()
     private val counterpartCache = ConcurrentHashMap<String, CounterpartMatch>()
     private val visitorContextLock = Any()
     @Volatile
@@ -93,6 +112,64 @@ class InnertubeClient(
         withContext(Dispatchers.IO) {
             runCatching { ensureVisitorContext() }
         }
+    }
+
+    private fun invalidateVisitorContext(failedVisitorData: String?) {
+        synchronized(visitorContextLock) {
+            val cur = cachedVisitorContext ?: return
+            if (failedVisitorData.isNullOrBlank() || cur.visitorData == failedVisitorData) {
+                cachedVisitorContext = null
+            }
+        }
+    }
+
+    private fun fetchVisitorDataForClient(
+        clientName: String,
+        clientVersion: String,
+        userAgent: String,
+        hl: String,
+        gl: String
+    ): String? = runCatching {
+        val payload = buildJsonObject {
+            put("context", buildJsonObject {
+                put("client", buildJsonObject {
+                    put("clientName", clientName)
+                    put("clientVersion", clientVersion)
+                    put("hl", hl)
+                    put("gl", gl)
+                })
+            })
+        }
+        val req = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+            .header("User-Agent", userAgent)
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+            root["responseContext"]?.objOrNull()?.get("visitorData")?.strOrNull()?.takeIf { it.isNotBlank() }
+        }
+    }.getOrNull()
+
+    private fun getOrFetchClientVisitorData(
+        spec: FastPlayerClientSpec,
+        hl: String,
+        gl: String,
+        fallbackVisitorData: String?
+    ): String? {
+        val now = System.currentTimeMillis()
+        val cacheKey = "${spec.clientName}:$hl:$gl"
+        clientVisitorCache[cacheKey]?.let { (vd, expiresAt) ->
+            if (now < expiresAt && vd.isNotBlank()) return vd
+        }
+        val fresh = fetchVisitorDataForClient(spec.clientName, spec.clientVersion, spec.userAgent, hl, gl)
+        if (!fresh.isNullOrBlank()) {
+            clientVisitorCache[cacheKey] = fresh to (System.currentTimeMillis() + VISITOR_CONTEXT_TTL_MS)
+            return fresh
+        }
+        return fallbackVisitorData?.takeIf { it.isNotBlank() }
     }
 
     private fun ensureVisitorContext(forceRefresh: Boolean = false): VisitorContext? {
@@ -115,36 +192,19 @@ class InnertubeClient(
             }
 
             // Primary fast path: lightweight ~500-byte JSON visitor_id endpoint
-            val fastContext = runCatching {
-                val payload = buildJsonObject {
-                    put("context", buildJsonObject {
-                        put("client", buildJsonObject {
-                            put("clientName", "VISIONOS")
-                            put("clientVersion", VISIONOS_CLIENT_VERSION)
-                            put("hl", "fr")
-                            put("gl", "FR")
-                        })
-                    })
-                }
-                val req = Request.Builder()
-                    .url("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
-                    .header("User-Agent", VISIONOS_USER_AGENT)
-                    .header("Content-Type", "application/json")
-                    .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                    val vd = root["responseContext"]?.objOrNull()?.get("visitorData")?.strOrNull().orEmpty()
-                    if (vd.isNotBlank()) {
-                        VisitorContext(
-                            visitorData = vd,
-                            apiKey = cachedVisitorContext?.apiKey.orEmpty(),
-                            expiresAtMs = System.currentTimeMillis() + 3L * 60L * 60L * 1000L
-                        )
-                    } else null
-                }
-            }.getOrNull()
+            val fastContext = fetchVisitorDataForClient(
+                clientName = "VISIONOS",
+                clientVersion = VISIONOS_CLIENT_VERSION,
+                userAgent = VISIONOS_USER_AGENT,
+                hl = "fr",
+                gl = "FR"
+            )?.let { vd ->
+                VisitorContext(
+                    visitorData = vd,
+                    apiKey = cachedVisitorContext?.apiKey.orEmpty(),
+                    expiresAtMs = System.currentTimeMillis() + VISITOR_CONTEXT_TTL_MS
+                )
+            }
 
             if (fastContext != null) {
                 cachedVisitorContext = fastContext
@@ -185,7 +245,7 @@ class InnertubeClient(
                             VisitorContext(
                                 visitorData = vd,
                                 apiKey = key,
-                                expiresAtMs = System.currentTimeMillis() + 3L * 60L * 60L * 1000L
+                                expiresAtMs = System.currentTimeMillis() + VISITOR_CONTEXT_TTL_MS
                             )
                         } else null
                     }
@@ -1267,9 +1327,9 @@ class InnertubeClient(
     }
 
     /**
-     * Fast direct OkHttp Innertube `/youtubei/v1/player` resolution (~200-350ms) using
-     * `VISIONOS 1.02` + cached YouTube `visitorData`, yielding unthrottled HLS manifests
-     * (1080p + HQ audio, zero HTTP 403), caption tracks, and quality metadata.
+     * Fast direct OkHttp Innertube `/youtubei/v1/player` resolution (~150-350ms) using
+     * `VISIONOS` (unthrottled HLS) with automatic `visitorData` refresh on `LOGIN_REQUIRED`
+     * and seamless fallback to `IOS` and `ANDROID_VR` direct-stream clients.
      */
     suspend fun fetchPlayerStreamsFast(
         videoId: String,
@@ -1289,26 +1349,133 @@ class InnertubeClient(
 
         val hl = if (language.equals("en", ignoreCase = true)) "en" else "fr"
         val gl = if (hl == "fr") "FR" else "US"
-        val vc = ensureVisitorContext(forceRefresh = forceRefresh) ?: return@withContext null
-        val playerUrl = if (vc.apiKey.isNotBlank()) {
-            "https://www.youtube.com/youtubei/v1/player?key=${vc.apiKey}&prettyPrint=false"
+        val startedMs = System.currentTimeMillis()
+
+        val initialVc = ensureVisitorContext(forceRefresh = forceRefresh)
+        var activeVc = initialVc
+        var winningSpec: FastPlayerClientSpec? = null
+        var winningInfo: ResolvedMediaInfo? = null
+        var lastDiag = "no_visitor_context"
+
+        if (initialVc != null) {
+            val attempt1 = executeFastPlayerRequest(
+                spec = VISIONOS_SPEC,
+                videoId = videoId,
+                contentMode = contentMode,
+                hl = hl,
+                gl = gl,
+                visitorData = initialVc.visitorData,
+                apiKey = initialVc.apiKey
+            )
+            if (attempt1.info != null) {
+                winningSpec = VISIONOS_SPEC
+                winningInfo = attempt1.info
+            } else {
+                lastDiag = attempt1.diagnostic
+                if (!forceRefresh) {
+                    invalidateVisitorContext(initialVc.visitorData)
+                    logger.warn(
+                        "InnertubeClient",
+                        "Fast /player VISIONOS failed for $videoId (${attempt1.diagnostic}); refreshing visitorData"
+                    )
+                    val refreshedVc = ensureVisitorContext(forceRefresh = true)
+                    if (refreshedVc != null) {
+                        activeVc = refreshedVc
+                        val attempt2 = executeFastPlayerRequest(
+                            spec = VISIONOS_SPEC,
+                            videoId = videoId,
+                            contentMode = contentMode,
+                            hl = hl,
+                            gl = gl,
+                            visitorData = refreshedVc.visitorData,
+                            apiKey = refreshedVc.apiKey
+                        )
+                        if (attempt2.info != null) {
+                            winningSpec = VISIONOS_SPEC
+                            winningInfo = attempt2.info
+                        } else {
+                            lastDiag = attempt2.diagnostic
+                        }
+                    }
+                }
+            }
+        }
+
+        if (winningInfo == null) {
+            val fallbackClients = listOf(IOS_SPEC, ANDROID_VR_SPEC)
+            val fallbackVd = activeVc?.visitorData
+            val apiKey = activeVc?.apiKey.orEmpty()
+            for (spec in fallbackClients) {
+                val clientVd = getOrFetchClientVisitorData(spec, hl, gl, fallbackVd)
+                val attempt = executeFastPlayerRequest(
+                    spec = spec,
+                    videoId = videoId,
+                    contentMode = contentMode,
+                    hl = hl,
+                    gl = gl,
+                    visitorData = clientVd,
+                    apiKey = apiKey
+                )
+                if (attempt.info != null) {
+                    winningSpec = spec
+                    winningInfo = attempt.info
+                    break
+                } else {
+                    clientVisitorCache.remove("${spec.clientName}:$hl:$gl")
+                    lastDiag = "${spec.clientName}:${attempt.diagnostic}"
+                }
+            }
+        }
+
+        if (winningInfo != null && winningSpec != null) {
+            val elapsed = System.currentTimeMillis() - startedMs
+            logger.info(
+                "InnertubeClient",
+                "Fast /player ${winningSpec.clientName} resolved $videoId in ${elapsed}ms (hls=${!winningInfo.hlsManifestUrl.isNullOrBlank()}, v=${winningInfo.videoOptions.size}, a=${winningInfo.audioOptions.size}, subs=${winningInfo.subtitleTracks.size})"
+            )
+            fastPlayerCache[videoId] = CachedFastPlayer(
+                info = winningInfo,
+                expiresAtMs = System.currentTimeMillis() + 25L * 60L * 1000L
+            )
+            return@withContext winningInfo
+        }
+
+        logger.warn(
+            "InnertubeClient",
+            "All fast /player clients failed for $videoId ($lastDiag); falling back to yt-dlp"
+        )
+        null
+    }
+
+    private fun executeFastPlayerRequest(
+        spec: FastPlayerClientSpec,
+        videoId: String,
+        contentMode: ContentMode,
+        hl: String,
+        gl: String,
+        visitorData: String?,
+        apiKey: String
+    ): FastPlayerAttemptResult {
+        val playerUrl = if (apiKey.isNotBlank()) {
+            "https://www.youtube.com/youtubei/v1/player?key=$apiKey&prettyPrint=false"
         } else {
             "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
         }
-
-        val startedMs = System.currentTimeMillis()
-        val resolved = runCatching {
+        return runCatching {
             val payload = buildJsonObject {
                 put("context", buildJsonObject {
                     put("client", buildJsonObject {
-                        put("clientName", "VISIONOS")
-                        put("clientVersion", VISIONOS_CLIENT_VERSION)
-                        put("deviceMake", "Apple")
-                        put("deviceModel", "RealityDevice17,1")
-                        put("userAgent", VISIONOS_USER_AGENT)
-                        put("osName", "visionOS")
-                        put("osVersion", VISIONOS_OS_VERSION)
-                        put("visitorData", vc.visitorData)
+                        put("clientName", spec.clientName)
+                        put("clientVersion", spec.clientVersion)
+                        put("deviceMake", spec.deviceMake)
+                        put("deviceModel", spec.deviceModel)
+                        put("userAgent", spec.userAgent)
+                        put("osName", spec.osName)
+                        put("osVersion", spec.osVersion)
+                        spec.androidSdkVersion?.let { put("androidSdkVersion", it) }
+                        if (!visitorData.isNullOrBlank()) {
+                            put("visitorData", visitorData)
+                        }
                         put("hl", hl)
                         put("gl", gl)
                     })
@@ -1318,42 +1485,51 @@ class InnertubeClient(
                 put("racyCheckOk", true)
             }
 
-            val req = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url(playerUrl)
-                .header("User-Agent", VISIONOS_USER_AGENT)
+                .header("User-Agent", spec.userAgent)
                 .header("Content-Type", "application/json")
-                .header("Origin", "https://www.youtube.com")
-                .header("Referer", "https://www.youtube.com/")
-                .header("X-YouTube-Client-Name", VISIONOS_CLIENT_ID)
-                .header("X-YouTube-Client-Version", VISIONOS_CLIENT_VERSION)
-                .header("X-Goog-Visitor-Id", vc.visitorData)
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .build()
-
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val bodyStr = resp.body?.string().orEmpty()
-                if (bodyStr.isBlank()) return@use null
-                val root = json.parseToJsonElement(bodyStr).jsonObject
-                parseFastPlayerResponse(root, videoId, contentMode, hl, VISIONOS_USER_AGENT)
+                .header("X-YouTube-Client-Name", spec.clientId)
+                .header("X-YouTube-Client-Version", spec.clientVersion)
+            if (spec.sendOriginReferer) {
+                reqBuilder
+                    .header("Origin", "https://www.youtube.com")
+                    .header("Referer", "https://www.youtube.com/")
             }
-        }.getOrNull()
+            if (!visitorData.isNullOrBlank()) {
+                reqBuilder.header("X-Goog-Visitor-Id", visitorData)
+            }
 
-        if (resolved != null) {
-            val elapsed = System.currentTimeMillis() - startedMs
-            logger.info(
-                "InnertubeClient",
-                "Fast /player VISIONOS resolved $videoId in ${elapsed}ms (hls=${!resolved.hlsManifestUrl.isNullOrBlank()}, subs=${resolved.subtitleTracks.size})"
-            )
-            fastPlayerCache[videoId] = CachedFastPlayer(
-                info = resolved,
-                expiresAtMs = System.currentTimeMillis() + 25L * 60L * 1000L
-            )
+            httpClient.newCall(reqBuilder.post(payload.toString().toRequestBody(JSON_MEDIA_TYPE)).build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@use FastPlayerAttemptResult(null, "HTTP ${resp.code}")
+                }
+                val bodyStr = resp.body?.string().orEmpty()
+                if (bodyStr.isBlank()) {
+                    return@use FastPlayerAttemptResult(null, "empty_body")
+                }
+                val root = json.parseToJsonElement(bodyStr).jsonObject
+                val parsed = parseFastPlayerResponse(root, videoId, contentMode, hl, spec.userAgent)
+                if (parsed != null) {
+                    FastPlayerAttemptResult(parsed, "OK")
+                } else {
+                    val ps = root["playabilityStatus"]?.objOrNull()
+                    val status = ps?.get("status")?.strOrNull() ?: "UNKNOWN"
+                    val reason = ps?.get("reason")?.strOrNull()?.take(80)
+                    val diag = if (status != "OK") {
+                        "status=$status${reason?.let { " ($it)" }.orEmpty()}"
+                    } else {
+                        "no_streams"
+                    }
+                    FastPlayerAttemptResult(null, diag)
+                }
+            }
+        }.getOrElse { err ->
+            FastPlayerAttemptResult(null, "${err.javaClass.simpleName}: ${err.message}")
         }
-        resolved
     }
 
-    private fun parseFastPlayerResponse(
+    internal fun parseFastPlayerResponse(
         root: JsonObject,
         requestedId: String,
         contentMode: ContentMode,
@@ -1494,12 +1670,16 @@ class InnertubeClient(
             }
         }
 
-        if (hlsManifestUrl.isNullOrBlank() && progressive.isEmpty()) return null
+        val hasAdaptivePair = videoOnly.isNotEmpty() && audioList.isNotEmpty()
+        val hasAudioOnly = contentMode == ContentMode.YOUTUBE_MUSIC && audioList.isNotEmpty()
+        if (hlsManifestUrl.isNullOrBlank() && progressive.isEmpty() && !hasAdaptivePair && !hasAudioOnly) {
+            return null
+        }
 
         val sortedVideoOnly = videoOnly.sortedWith(
             compareByDescending<VideoStreamOption> { it.height }
                 .thenByDescending { it.fps ?: 0 }
-                .thenByDescending { if (it.codec.startsWith("avc", ignoreCase = true)) 1 else 0 }
+                .thenByDescending { fastCodecRank(it.codec) }
                 .thenByDescending { it.filesizeBytes ?: 0L }
         )
         val sortedProgressive = progressive.sortedWith(
@@ -1608,6 +1788,16 @@ class InnertubeClient(
                 extractText(shelf["description"]).takeIf { it.isNotBlank() }
             }
         }.getOrNull()
+    }
+
+    private fun fastCodecRank(codec: String): Int {
+        val lower = codec.lowercase()
+        return when {
+            lower.startsWith("avc") || lower.contains("h264") -> 3
+            lower.startsWith("vp9") || lower.startsWith("vp09") -> 2
+            lower.startsWith("av01") -> 1
+            else -> 0
+        }
     }
 
     private fun extractMimeCodec(mimeType: String): String {
@@ -4011,11 +4201,52 @@ class InnertubeClient(
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
 
+        private const val VISITOR_CONTEXT_TTL_MS = 45L * 60L * 1000L
+
         private const val VISIONOS_CLIENT_ID = "101"
         private const val VISIONOS_CLIENT_VERSION = "1.02"
         private const val VISIONOS_OS_VERSION = "26.5.23O471"
         private const val VISIONOS_USER_AGENT =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+
+        private val VISIONOS_SPEC = FastPlayerClientSpec(
+            clientName = "VISIONOS",
+            clientVersion = VISIONOS_CLIENT_VERSION,
+            clientId = VISIONOS_CLIENT_ID,
+            deviceMake = "Apple",
+            deviceModel = "RealityDevice17,1",
+            osName = "visionOS",
+            osVersion = VISIONOS_OS_VERSION,
+            userAgent = VISIONOS_USER_AGENT,
+            androidSdkVersion = null,
+            sendOriginReferer = true
+        )
+
+        private val IOS_SPEC = FastPlayerClientSpec(
+            clientName = "IOS",
+            clientVersion = "20.10.4",
+            clientId = "5",
+            deviceMake = "Apple",
+            deviceModel = "iPhone16,2",
+            osName = "iPhone",
+            osVersion = "18.3.2.22D82",
+            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            androidSdkVersion = null,
+            sendOriginReferer = false
+        )
+
+        private val ANDROID_VR_SPEC = FastPlayerClientSpec(
+            clientName = "ANDROID_VR",
+            clientVersion = "1.65.10",
+            clientId = "28",
+            deviceMake = "Oculus",
+            deviceModel = "Quest 3",
+            osName = "Android",
+            osVersion = "12L",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            androidSdkVersion = 32,
+            sendOriginReferer = false
+        )
 
         private val VISITOR_DATA_REGEX = Regex(""""visitorData":"([^"]+)"""")
         private val VISITOR_DATA_ALT_REGEX = Regex(""""VISITOR_DATA":"([^"]+)"""")

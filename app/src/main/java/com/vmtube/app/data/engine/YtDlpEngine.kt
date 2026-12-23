@@ -16,12 +16,20 @@ import com.vmtube.app.core.util.UrlParser
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import com.yausername.youtubedl_android.YoutubeDLResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -38,6 +46,131 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * Deduplicates concurrent in-flight extractions by key and delays orphan subprocess
+ * cancellation by [orphanGraceMs] so preload -> playItem handoffs share one resolution.
+ */
+internal class SingleFlightResolver<V>(
+    private val scope: CoroutineScope,
+    private val orphanGraceMs: Long = 2_000L
+) {
+    private class Entry<V>(val key: String) {
+        val lock = Any()
+        val deferred = CompletableDeferred<V>()
+        val activeWaiters = AtomicInteger(0)
+        var graceCancelJob: Job? = null
+        @Volatile
+        var cancelHook: (() -> Unit)? = null
+        @Volatile
+        var started: Boolean = false
+        lateinit var job: Job
+        @Volatile
+        var retired: Boolean = false
+    }
+
+    private val inFlight = ConcurrentHashMap<String, Entry<V>>()
+
+    suspend fun execute(
+        key: String,
+        forceFresh: Boolean = false,
+        onOrphanCancel: (() -> Unit)? = null,
+        block: suspend () -> V
+    ): V {
+        if (forceFresh) {
+            return try {
+                block()
+            } catch (c: CancellationException) {
+                onOrphanCancel?.invoke()
+                throw c
+            }
+        }
+
+        while (true) {
+            val entry = inFlight.computeIfAbsent(key) { Entry(key) }
+            val joined = synchronized(entry.lock) {
+                if (entry.retired || entry.deferred.isCompleted) {
+                    false
+                } else {
+                    if (!entry.started) {
+                        entry.started = true
+                        entry.cancelHook = onOrphanCancel
+                        entry.job = scope.launch {
+                            try {
+                                val value = block()
+                                entry.deferred.complete(value)
+                            } catch (c: CancellationException) {
+                                entry.deferred.completeExceptionally(c)
+                            } catch (t: Throwable) {
+                                entry.deferred.completeExceptionally(t)
+                            } finally {
+                                synchronized(entry.lock) {
+                                    entry.retired = true
+                                    entry.graceCancelJob?.cancel()
+                                    entry.graceCancelJob = null
+                                }
+                                inFlight.remove(key, entry)
+                            }
+                        }
+                    } else if (entry.cancelHook == null && onOrphanCancel != null) {
+                        entry.cancelHook = onOrphanCancel
+                    }
+                    entry.graceCancelJob?.cancel()
+                    entry.graceCancelJob = null
+                    entry.activeWaiters.incrementAndGet()
+                    true
+                }
+            }
+            if (!joined) {
+                inFlight.remove(key, entry)
+                continue
+            }
+
+            try {
+                return entry.deferred.await()
+            } finally {
+                var hookToRun: (() -> Unit)? = null
+                var jobToCancel: Job? = null
+                synchronized(entry.lock) {
+                    val remaining = entry.activeWaiters.decrementAndGet()
+                    if (remaining <= 0 && !entry.deferred.isCompleted && !entry.retired) {
+                        if (orphanGraceMs <= 0L) {
+                            entry.retired = true
+                            inFlight.remove(key, entry)
+                            jobToCancel = entry.job
+                            hookToRun = entry.cancelHook
+                        } else {
+                            entry.graceCancelJob?.cancel()
+                            entry.graceCancelJob = scope.launch {
+                                delay(orphanGraceMs)
+                                var expiredJob: Job? = null
+                                var expiredHook: (() -> Unit)? = null
+                                synchronized(entry.lock) {
+                                    if (entry.activeWaiters.get() <= 0 && !entry.deferred.isCompleted && !entry.retired) {
+                                        entry.retired = true
+                                        inFlight.remove(key, entry)
+                                        expiredJob = entry.job
+                                        expiredHook = entry.cancelHook
+                                    }
+                                }
+                                expiredJob?.cancel()
+                                expiredHook?.invoke()
+                            }
+                        }
+                    }
+                }
+                jobToCancel?.cancel()
+                hookToRun?.invoke()
+            }
+        }
+    }
+}
 
 class YtDlpEngine(
     private val context: Context,
@@ -57,6 +190,9 @@ class YtDlpEngine(
 
     private data class CachedInfo(val info: ResolvedMediaInfo, val cachedAtMs: Long)
     private val infoCache = ConcurrentHashMap<String, CachedInfo>()
+    private val resolveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val resolveProcessCounter = AtomicLong(0L)
+    private val singleFlight = SingleFlightResolver<ResolvedMediaInfo>(resolveScope, orphanGraceMs = 2_000L)
 
     suspend fun initAsync() = withContext(Dispatchers.IO) {
         initMutex.withLock {
@@ -172,6 +308,50 @@ class YtDlpEngine(
         }
     }
 
+    private suspend fun executeCancellable(
+        req: YoutubeDLRequest,
+        processId: String,
+        timeoutMs: Long
+    ): YoutubeDLResponse {
+        val timedOut = AtomicBoolean(false)
+        val watchdog = resolveScope.launch {
+            delay(timeoutMs)
+            timedOut.set(true)
+            logger.warn("YtDlpEngine", "yt-dlp resolve process=$processId timed out after ${timeoutMs}ms; cancelling")
+            cancelProcess(processId)
+        }
+        return try {
+            withContext(Dispatchers.IO) {
+                suspendCancellableCoroutine { cont ->
+                    cont.invokeOnCancellation {
+                        resolveScope.launch { cancelProcess(processId) }
+                    }
+                    resolveScope.launch {
+                        try {
+                            val response = YoutubeDL.getInstance().execute(req, processId)
+                            if (cont.isActive) {
+                                cont.resume(response)
+                            } else {
+                                cancelProcess(processId)
+                            }
+                        } catch (t: Throwable) {
+                            if (cont.isActive) {
+                                val err = if (timedOut.get()) {
+                                    IllegalStateException("yt-dlp resolve timed out after ${timeoutMs}ms", t)
+                                } else {
+                                    t
+                                }
+                                cont.resumeWithException(err)
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            watchdog.cancel()
+        }
+    }
+
     suspend fun resolveMediaInfo(
         url: String,
         cookieFile: File?,
@@ -194,55 +374,139 @@ class YtDlpEngine(
             url
         }
 
-        fun runResolve(withCookies: Boolean, fallbackClients: Boolean): ResolvedMediaInfo {
-            val req = YoutubeDLRequest(targetUrl).apply {
-                addOption("--dump-single-json")
-                addOption("--no-playlist")
-                addOption("--skip-download")
-                addOption("--no-warnings")
-                addOption("--encoding", "utf-8")
-                addOption("--retries", 8)
-                addOption("--socket-timeout", 25)
-                addOption("--remote-components", "ejs:github")
-                if (fallbackClients) {
-                    addOption("--extractor-args", FALLBACK_EXTRACTOR_ARGS)
-                }
-                if (withCookies && cookieFile != null && cookieFile.exists()) {
-                    addOption("--cookies", cookieFile.absolutePath)
-                }
-            }
-            val resp = YoutubeDL.getInstance().execute(req)
-            val rawOut = resp.out.trim()
-            val jsonLine = rawOut.lineSequence().lastOrNull { it.trim().startsWith("{") } ?: rawOut
-            val root = json.parseToJsonElement(jsonLine).jsonObject
-            return parseResolvedMediaInfo(root, targetUrl)
-        }
-
         val hasCookies = cookieFile != null && cookieFile.exists()
-        val firstAttempt = runCatching { runResolve(withCookies = hasCookies, fallbackClients = useFallbackClients) }
-        val parsed = when {
-            firstAttempt.isSuccess -> {
-                val info = firstAttempt.getOrThrow()
-                if (hasCookies && !info.hasVideoStreams && !info.hasAudioStreams) {
-                    logger.warn("YtDlpEngine", "Authenticated extraction yielded no usable streams; retrying without cookies")
-                    runResolve(withCookies = false, fallbackClients = true)
-                } else {
-                    info
+        val activeProcessId = AtomicReference<String?>(null)
+        val startedMs = System.currentTimeMillis()
+        singleFlight.execute(
+            key = cacheKey,
+            forceFresh = forceRefresh,
+            onOrphanCancel = {
+                activeProcessId.getAndSet(null)?.let { cancelProcess(it) }
+            }
+        ) {
+            if (!forceRefresh) {
+                val freshCached = infoCache[cacheKey]
+                if (freshCached != null && (System.currentTimeMillis() - freshCached.cachedAtMs) < CACHE_TTL_MS) {
+                    return@execute freshCached.info
                 }
             }
-            hasCookies -> {
-                logger.warn("YtDlpEngine", "Authenticated extraction failed; retrying without cookies", firstAttempt.exceptionOrNull())
-                runResolve(withCookies = false, fallbackClients = true)
-            }
-            !useFallbackClients -> {
-                logger.warn("YtDlpEngine", "Default extraction failed; retrying with fallback player clients", firstAttempt.exceptionOrNull())
-                runResolve(withCookies = false, fallbackClients = true)
-            }
-            else -> throw firstAttempt.exceptionOrNull()!!
-        }
 
-        infoCache[cacheKey] = CachedInfo(parsed, System.currentTimeMillis())
-        parsed
+            suspend fun runResolve(
+                withCookies: Boolean,
+                fallbackClients: Boolean,
+                useRemoteEjs: Boolean
+            ): ResolvedMediaInfo {
+                val req = YoutubeDLRequest(targetUrl).apply {
+                    addOption("--dump-single-json")
+                    addOption("--no-playlist")
+                    addOption("--skip-download")
+                    addOption("--no-warnings")
+                    addOption("--encoding", "utf-8")
+                    addOption("--retries", 2)
+                    addOption("--socket-timeout", 12)
+                    if (useRemoteEjs) {
+                        addOption("--remote-components", "ejs:github")
+                    }
+                    if (fallbackClients) {
+                        addOption("--extractor-args", FALLBACK_EXTRACTOR_ARGS)
+                    }
+                    if (withCookies && cookieFile != null && cookieFile.exists()) {
+                        addOption("--cookies", cookieFile.absolutePath)
+                    }
+                }
+                val pid = "resolve_${resolveProcessCounter.incrementAndGet()}"
+                activeProcessId.set(pid)
+                return try {
+                    val resp = executeCancellable(req, pid, RESOLVE_ATTEMPT_TIMEOUT_MS)
+                    val rawOut = resp.out.trim()
+                    val jsonLine = rawOut.lineSequence().lastOrNull { it.trim().startsWith("{") } ?: rawOut
+                    val root = json.parseToJsonElement(jsonLine).jsonObject
+                    parseResolvedMediaInfo(root, targetUrl)
+                } finally {
+                    activeProcessId.compareAndSet(pid, null)
+                }
+            }
+
+            suspend fun tryResolve(
+                withCookies: Boolean,
+                fallbackClients: Boolean,
+                useRemoteEjs: Boolean
+            ): Result<ResolvedMediaInfo> = try {
+                Result.success(runResolve(withCookies, fallbackClients, useRemoteEjs))
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+
+            val firstAttempt = tryResolve(
+                withCookies = hasCookies,
+                fallbackClients = useFallbackClients,
+                useRemoteEjs = false
+            )
+            val firstInfo = firstAttempt.getOrNull()
+            val resolvedInfo = if (firstInfo != null && (firstInfo.hasVideoStreams || firstInfo.hasAudioStreams)) {
+                firstInfo
+            } else {
+                val firstErr = firstAttempt.exceptionOrNull()
+                if (firstInfo == null) {
+                    logger.warn(
+                        "YtDlpEngine",
+                        "Resolve attempt 1 failed (auth=$hasCookies, fb=$useFallbackClients); retrying fallback",
+                        firstErr
+                    )
+                } else {
+                    logger.warn("YtDlpEngine", "Resolve attempt 1 yielded no usable streams; retrying fallback")
+                }
+
+                when {
+                    hasCookies -> {
+                        val noCookieAttempt = tryResolve(
+                            withCookies = false,
+                            fallbackClients = true,
+                            useRemoteEjs = false
+                        )
+                        val noCookieInfo = noCookieAttempt.getOrNull()
+                        if (noCookieInfo != null && (noCookieInfo.hasVideoStreams || noCookieInfo.hasAudioStreams)) {
+                            noCookieInfo
+                        } else {
+                            logger.warn(
+                                "YtDlpEngine",
+                                "Unauthenticated fallback failed; retrying with cookies + remote EJS",
+                                noCookieAttempt.exceptionOrNull()
+                            )
+                            runResolve(withCookies = true, fallbackClients = true, useRemoteEjs = true)
+                        }
+                    }
+                    !useFallbackClients -> {
+                        val fbAttempt = tryResolve(
+                            withCookies = false,
+                            fallbackClients = true,
+                            useRemoteEjs = false
+                        )
+                        val fbInfo = fbAttempt.getOrNull()
+                        if (fbInfo != null && (fbInfo.hasVideoStreams || fbInfo.hasAudioStreams)) {
+                            fbInfo
+                        } else {
+                            logger.warn(
+                                "YtDlpEngine",
+                                "Fallback player clients failed; retrying with remote EJS",
+                                fbAttempt.exceptionOrNull()
+                            )
+                            runResolve(withCookies = false, fallbackClients = true, useRemoteEjs = true)
+                        }
+                    }
+                    else -> {
+                        runResolve(withCookies = false, fallbackClients = true, useRemoteEjs = true)
+                    }
+                }
+            }
+
+            infoCache[cacheKey] = CachedInfo(resolvedInfo, System.currentTimeMillis())
+            val elapsed = System.currentTimeMillis() - startedMs
+            logger.info("YtDlpEngine", "Resolved ${videoId ?: targetUrl} in ${elapsed}ms (auth=$hasCookies, fb=$useFallbackClients)")
+            resolvedInfo
+        }
     }
 
     suspend fun extractPlaylistFlat(
@@ -634,6 +898,7 @@ class YtDlpEngine(
 
     companion object {
         private const val CACHE_TTL_MS = 30 * 60 * 1000L
+        private const val RESOLVE_ATTEMPT_TIMEOUT_MS = 25_000L
         private const val FALLBACK_EXTRACTOR_ARGS = "youtube:player_client=android_vr,tv,web_safari,mweb"
         private val SUPPORTED_PROTOCOLS = setOf("https", "http", "m3u8", "m3u8_native", "")
         private val SPEED_REGEX = Regex("""(\d+(?:\.\d+)?\s*[KMG]i?B/s)""", RegexOption.IGNORE_CASE)
