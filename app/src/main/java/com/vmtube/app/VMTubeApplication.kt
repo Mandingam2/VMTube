@@ -23,6 +23,7 @@ import com.vmtube.app.data.network.SponsorBlockClient
 import com.vmtube.app.data.settings.SettingsRepository
 import com.vmtube.app.download.DownloadManager
 import com.vmtube.app.player.PlayerController
+import com.vmtube.cast.protocol.Ipv4FirstDnsPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,8 +31,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import java.io.File
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 class VMTubeApplication : Application(), SingletonImageLoader.Factory {
@@ -85,6 +88,10 @@ class VMTubeApplication : Application(), SingletonImageLoader.Factory {
         }
         okHttpClient = OkHttpClient.Builder()
             .dispatcher(dispatcher)
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    Ipv4FirstDnsPolicy.prioritizeIpv4(Dns.SYSTEM.lookup(hostname))
+            })
             .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)

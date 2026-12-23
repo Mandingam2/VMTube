@@ -5,6 +5,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
 
 class CastProtocolTest {
 
@@ -331,5 +332,27 @@ class CastProtocolTest {
         }
         assertTrue(hasDarkShadow)
         assertTrue(hasVividCrimson)
+    }
+
+    @Test
+    fun ipv4FirstDnsPolicyReordersMixedAddressesAndPreservesIpv6OnlyFallback() {
+        val v6a = InetAddress.getByName("2a00:1450:4007:81a::200e")
+        val v6b = InetAddress.getByName("2a00:1450:4007:81b::200e")
+        val v4a = InetAddress.getByName("142.250.74.206")
+        val v4b = InetAddress.getByName("172.217.18.206")
+
+        assertEquals(
+            listOf(v4a, v4b, v6a, v6b),
+            Ipv4FirstDnsPolicy.prioritizeIpv4(listOf(v6a, v4a, v6b, v4b))
+        )
+
+        val v6Only = listOf(v6a, v6b)
+        assertEquals(v6Only, Ipv4FirstDnsPolicy.prioritizeIpv4(v6Only))
+
+        val v4Only = listOf(v4a, v4b)
+        assertEquals(v4Only, Ipv4FirstDnsPolicy.prioritizeIpv4(v4Only))
+
+        assertEquals(emptyList<InetAddress>(), Ipv4FirstDnsPolicy.prioritizeIpv4(emptyList()))
+        assertEquals(listOf(v6a), Ipv4FirstDnsPolicy.prioritizeIpv4(listOf(v6a)))
     }
 }

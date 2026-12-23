@@ -1,6 +1,7 @@
 package com.vmtube.app.data.engine
 
 import android.content.Context
+import android.net.ConnectivityManager
 import com.vmtube.app.core.log.AppLogger
 import com.vmtube.app.core.model.AudioFormat
 import com.vmtube.app.core.model.AudioStreamOption
@@ -45,6 +46,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.io.File
+import java.net.Inet4Address
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -352,6 +354,26 @@ class YtDlpEngine(
         }
     }
 
+    private fun hasActiveIpv4Route(): Boolean = runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return@runCatching false
+        val net = cm.activeNetwork ?: return@runCatching false
+        val lp = cm.getLinkProperties(net) ?: return@runCatching false
+        lp.linkAddresses.any { linkAddr ->
+            val inet = linkAddr.address
+            inet is Inet4Address && !inet.isLoopbackAddress && !inet.isLinkLocalAddress
+        }
+    }.getOrDefault(false)
+
+    private fun isIpv4TransportFailure(err: Throwable?): Boolean {
+        val msg = err?.message.orEmpty()
+        return msg.contains("Network is unreachable", ignoreCase = true) ||
+            msg.contains("No route to host", ignoreCase = true) ||
+            msg.contains("Cannot assign requested address", ignoreCase = true) ||
+            msg.contains("Errno 101", ignoreCase = true) ||
+            msg.contains("Errno 99", ignoreCase = true)
+    }
+
     suspend fun resolveMediaInfo(
         url: String,
         cookieFile: File?,
@@ -375,6 +397,7 @@ class YtDlpEngine(
         }
 
         val hasCookies = cookieFile != null && cookieFile.exists()
+        val initialForceIpv4 = hasActiveIpv4Route()
         val activeProcessId = AtomicReference<String?>(null)
         val startedMs = System.currentTimeMillis()
         singleFlight.execute(
@@ -394,7 +417,8 @@ class YtDlpEngine(
             suspend fun runResolve(
                 withCookies: Boolean,
                 fallbackClients: Boolean,
-                useRemoteEjs: Boolean
+                useRemoteEjs: Boolean,
+                forceIpv4: Boolean = initialForceIpv4
             ): ResolvedMediaInfo {
                 val req = YoutubeDLRequest(targetUrl).apply {
                     addOption("--dump-single-json")
@@ -404,6 +428,9 @@ class YtDlpEngine(
                     addOption("--encoding", "utf-8")
                     addOption("--retries", 2)
                     addOption("--socket-timeout", 12)
+                    if (forceIpv4) {
+                        addOption("--force-ipv4")
+                    }
                     if (useRemoteEjs) {
                         addOption("--remote-components", "ejs:github")
                     }
@@ -434,9 +461,10 @@ class YtDlpEngine(
             suspend fun tryResolve(
                 withCookies: Boolean,
                 fallbackClients: Boolean,
-                useRemoteEjs: Boolean
+                useRemoteEjs: Boolean,
+                forceIpv4: Boolean = initialForceIpv4
             ): Result<ResolvedMediaInfo> = try {
-                Result.success(runResolve(withCookies, fallbackClients, useRemoteEjs))
+                Result.success(runResolve(withCookies, fallbackClients, useRemoteEjs, forceIpv4))
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -446,13 +474,15 @@ class YtDlpEngine(
             val firstAttempt = tryResolve(
                 withCookies = hasCookies,
                 fallbackClients = useFallbackClients,
-                useRemoteEjs = false
+                useRemoteEjs = false,
+                forceIpv4 = initialForceIpv4
             )
             val firstInfo = firstAttempt.getOrNull()
             val resolvedInfo = if (firstInfo != null && (firstInfo.hasVideoStreams || firstInfo.hasAudioStreams)) {
                 firstInfo
             } else {
                 val firstErr = firstAttempt.exceptionOrNull()
+                val retryForceIpv4 = initialForceIpv4 && !isIpv4TransportFailure(firstErr)
                 if (firstInfo == null) {
                     logger.warn(
                         "YtDlpEngine",
@@ -477,7 +507,8 @@ class YtDlpEngine(
                             val authEjsAttempt = tryResolve(
                                 withCookies = true,
                                 fallbackClients = true,
-                                useRemoteEjs = true
+                                useRemoteEjs = true,
+                                forceIpv4 = retryForceIpv4
                             )
                             val authEjsInfo = authEjsAttempt.getOrNull()
                             if (authEjsInfo != null && (authEjsInfo.hasVideoStreams || authEjsInfo.hasAudioStreams)) {
@@ -488,13 +519,19 @@ class YtDlpEngine(
                                     "Authenticated EJS resolve failed; retrying without cookies",
                                     authEjsAttempt.exceptionOrNull()
                                 )
-                                runResolve(withCookies = false, fallbackClients = true, useRemoteEjs = false)
+                                runResolve(
+                                    withCookies = false,
+                                    fallbackClients = true,
+                                    useRemoteEjs = false,
+                                    forceIpv4 = retryForceIpv4
+                                )
                             }
                         } else {
                             val noCookieAttempt = tryResolve(
                                 withCookies = false,
                                 fallbackClients = true,
-                                useRemoteEjs = false
+                                useRemoteEjs = false,
+                                forceIpv4 = retryForceIpv4
                             )
                             val noCookieInfo = noCookieAttempt.getOrNull()
                             if (noCookieInfo != null && (noCookieInfo.hasVideoStreams || noCookieInfo.hasAudioStreams)) {
@@ -505,7 +542,12 @@ class YtDlpEngine(
                                     "Unauthenticated fallback failed; retrying with cookies + remote EJS",
                                     noCookieAttempt.exceptionOrNull()
                                 )
-                                runResolve(withCookies = true, fallbackClients = true, useRemoteEjs = true)
+                                runResolve(
+                                    withCookies = true,
+                                    fallbackClients = true,
+                                    useRemoteEjs = true,
+                                    forceIpv4 = retryForceIpv4
+                                )
                             }
                         }
                     }
@@ -513,7 +555,8 @@ class YtDlpEngine(
                         val fbAttempt = tryResolve(
                             withCookies = false,
                             fallbackClients = true,
-                            useRemoteEjs = false
+                            useRemoteEjs = false,
+                            forceIpv4 = retryForceIpv4
                         )
                         val fbInfo = fbAttempt.getOrNull()
                         if (fbInfo != null && (fbInfo.hasVideoStreams || fbInfo.hasAudioStreams)) {
@@ -524,11 +567,21 @@ class YtDlpEngine(
                                 "Fallback player clients failed; retrying with remote EJS",
                                 fbAttempt.exceptionOrNull()
                             )
-                            runResolve(withCookies = false, fallbackClients = true, useRemoteEjs = true)
+                            runResolve(
+                                withCookies = false,
+                                fallbackClients = true,
+                                useRemoteEjs = true,
+                                forceIpv4 = retryForceIpv4
+                            )
                         }
                     }
                     else -> {
-                        runResolve(withCookies = false, fallbackClients = true, useRemoteEjs = true)
+                        runResolve(
+                            withCookies = false,
+                            fallbackClients = true,
+                            useRemoteEjs = true,
+                            forceIpv4 = retryForceIpv4
+                        )
                     }
                 }
             }

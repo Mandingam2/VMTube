@@ -12,8 +12,11 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vmtube.cast.protocol.Ipv4FirstDnsPolicy
 import com.vmtube.tvreceiver.ui.TvReceiverScreen
+import okhttp3.Dns
 import okhttp3.OkHttpClient
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
@@ -29,6 +32,10 @@ class MainActivity : ComponentActivity() {
         hideSystemBars()
 
         okHttpClient = OkHttpClient.Builder()
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    Ipv4FirstDnsPolicy.prioritizeIpv4(Dns.SYSTEM.lookup(hostname))
+            })
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
             .followRedirects(true)

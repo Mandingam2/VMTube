@@ -1332,11 +1332,17 @@ class InnertubeClient(
         diag.contains("LOGIN_REQUIRED", ignoreCase = true) &&
             (diag.contains("robot", ignoreCase = true) || diag.contains("bot", ignoreCase = true))
 
+    fun evictFastPlayerCache(videoId: String) {
+        if (videoId.isNotBlank()) {
+            fastPlayerCache.remove(videoId)
+        }
+    }
+
     /**
      * Fast direct OkHttp Innertube `/youtubei/v1/player` resolution (~150-350ms) using
      * `VISIONOS` (unthrottled HLS) with automatic `visitorData` refresh, authenticated
      * `Cookie` + `SAPISIDHASH` recovery on bot-gate `LOGIN_REQUIRED`, and fallback to
-     * `IOS`, `ANDROID_VR`, and `TVHTML5`.
+     * `IOS` and `ANDROID_VR`.
      */
     suspend fun fetchPlayerStreamsFast(
         videoId: String,
@@ -1369,7 +1375,7 @@ class InnertubeClient(
 
         fun tryAuthClients(apiKey: String): Pair<FastPlayerClientSpec, ResolvedMediaInfo>? {
             if (cleanCookie == null) return null
-            for (spec in listOf(VISIONOS_SPEC, IOS_SPEC, TVHTML5_SPEC)) {
+            for (spec in listOf(VISIONOS_SPEC, IOS_SPEC)) {
                 val attempt = executeFastPlayerRequest(
                     spec = spec,
                     videoId = videoId,
@@ -1553,7 +1559,7 @@ class InnertubeClient(
             }
 
             if (winningInfo == null && cleanCookie != null && !authTriedAll) {
-                for (spec in listOf(VISIONOS_SPEC, IOS_SPEC, TVHTML5_SPEC)) {
+                for (spec in listOf(VISIONOS_SPEC, IOS_SPEC)) {
                     if ((spec === VISIONOS_SPEC && triedVisionOsAuth) ||
                         (spec === IOS_SPEC && triedIosAuth)
                     ) {
@@ -1683,6 +1689,12 @@ class InnertubeClient(
                 val root = json.parseToJsonElement(bodyStr).jsonObject
                 val parsed = parseFastPlayerResponse(root, videoId, contentMode, hl, spec.userAgent)
                 if (parsed != null) {
+                    if (cleanAuth != null) {
+                        val probeErr = probeStreamPlayable(parsed, spec.userAgent)
+                        if (probeErr != null) {
+                            return@use FastPlayerAttemptResult(null, probeErr)
+                        }
+                    }
                     FastPlayerAttemptResult(parsed, "OK")
                 } else {
                     val ps = root["playabilityStatus"]?.objOrNull()
@@ -1698,6 +1710,37 @@ class InnertubeClient(
             }
         }.getOrElse { err ->
             FastPlayerAttemptResult(null, "${err.javaClass.simpleName}: ${err.message}")
+        }
+    }
+
+    private fun probeStreamPlayable(info: ResolvedMediaInfo, userAgent: String): String? {
+        val hlsUrl = info.hlsManifestUrl
+        return runCatching {
+            if (!hlsUrl.isNullOrBlank()) {
+                val req = Request.Builder()
+                    .url(hlsUrl)
+                    .header("User-Agent", userAgent)
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code in 200..299) null else "stream_probe_HTTP_${resp.code}"
+                }
+            } else {
+                val targetUrl = info.audioOptions.firstOrNull()?.url
+                    ?: info.videoOptions.firstOrNull()?.url
+                    ?: return@runCatching "stream_probe_no_url"
+                val req = Request.Builder()
+                    .url(targetUrl)
+                    .header("User-Agent", userAgent)
+                    .header("Range", "bytes=0-0")
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code == 200 || resp.code == 206) null else "stream_probe_HTTP_${resp.code}"
+                }
+            }
+        }.getOrElse { err ->
+            "stream_probe_${err.javaClass.simpleName}"
         }
     }
 
@@ -1844,7 +1887,7 @@ class InnertubeClient(
 
         val hasAdaptivePair = videoOnly.isNotEmpty() && audioList.isNotEmpty()
         val hasAudioOnly = contentMode == ContentMode.YOUTUBE_MUSIC && audioList.isNotEmpty()
-        if (hlsManifestUrl.isNullOrBlank() && progressive.isEmpty() && !hasAdaptivePair && !hasAudioOnly) {
+        if (hlsManifestUrl.isNullOrBlank() && !hasAdaptivePair && !hasAudioOnly) {
             return null
         }
 
@@ -4421,19 +4464,6 @@ class InnertubeClient(
         )
 
         private const val BOT_GATE_AUTH_COOLDOWN_MS = 20L * 60L * 1000L
-
-        private val TVHTML5_SPEC = FastPlayerClientSpec(
-            clientName = "TVHTML5",
-            clientVersion = "7.20250923.13.00",
-            clientId = "7",
-            deviceMake = "",
-            deviceModel = "",
-            osName = "",
-            osVersion = "",
-            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
-            androidSdkVersion = null,
-            sendOriginReferer = true
-        )
 
         private val VISITOR_DATA_REGEX = Regex(""""visitorData":"([^"]+)"""")
         private val VISITOR_DATA_ALT_REGEX = Regex(""""VISITOR_DATA":"([^"]+)"""")

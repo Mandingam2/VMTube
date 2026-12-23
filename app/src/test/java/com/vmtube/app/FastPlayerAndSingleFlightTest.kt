@@ -410,11 +410,15 @@ class FastPlayerAndSingleFlightTest {
     @Test
     fun fetchPlayerStreamsFast_usesAuthenticatedVisionOsOnBotGateAndCachesAuthPreference() = runBlocking {
         val playerRequests = mutableListOf<Triple<String, Boolean, Boolean>>()
+        val probedUrls = mutableListOf<String>()
         val sampleCookie = "SAPISID=test_sapisid; SID=test_sid; __Secure-3PAPISID=test_3p"
 
         val interceptor = Interceptor { chain ->
             val req = chain.request()
-            if (req.url.encodedPath.endsWith("/visitor_id")) {
+            if (req.method == "GET") {
+                probedUrls.add(req.url.toString())
+                jsonResponse(req, "", code = 200)
+            } else if (req.url.encodedPath.endsWith("/visitor_id")) {
                 jsonResponse(req, """{"responseContext":{"visitorData":"VD_BOT"}}""")
             } else {
                 val buf = Buffer()
@@ -451,6 +455,7 @@ class FastPlayerAndSingleFlightTest {
         assertEquals(2, playerRequests.size)
         assertEquals(Triple("VISIONOS", false, true), playerRequests[0])
         assertEquals(Triple("VISIONOS", true, false), playerRequests[1])
+        assertEquals(listOf("https://manifest.example.com/track_bot_1/index.m3u8"), probedUrls)
 
         // Track 2: goes straight to auth VISIONOS without wasting guest attempts during cooldown
         playerRequests.clear()
@@ -465,13 +470,57 @@ class FastPlayerAndSingleFlightTest {
     }
 
     @Test
-    fun fetchPlayerStreamsFast_fallsBackToAuthenticatedTvHtml5WhenVisionOsAndIosFail() = runBlocking {
-        val calls = mutableListOf<Pair<String, Boolean>>()
+    fun parseFastPlayerResponse_rejectsProgressiveOnlyItag18WithoutAdaptiveOrHls() {
+        val client = InnertubeClient(OkHttpClient(), testLogger())
+        val progressiveOnlyJson = """
+            {
+              "playabilityStatus": {"status": "OK"},
+              "videoDetails": {
+                "videoId": "XpQIpvcU6UA",
+                "title": "Test Video",
+                "author": "Test Author",
+                "lengthSeconds": "200"
+              },
+              "streamingData": {
+                "formats": [
+                  {
+                    "itag": 18,
+                    "url": "https://rr1.example.com/itag18.mp4",
+                    "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                    "height": 360,
+                    "fps": 30
+                  }
+                ],
+                "adaptiveFormats": []
+              }
+            }
+        """.trimIndent()
+
+        val root = json.parseToJsonElement(progressiveOnlyJson).jsonObject
+        val parsed = client.parseFastPlayerResponse(
+            root = root,
+            requestedId = "XpQIpvcU6UA",
+            contentMode = ContentMode.YOUTUBE,
+            preferredLang = "fr",
+            streamUserAgent = "TestUA"
+        )
+
+        assertNull(parsed)
+    }
+
+    @Test
+    fun fetchPlayerStreamsFast_rejectsAuthenticatedClientWhenStreamProbeReturns403() = runBlocking {
+        var allowCleanGuest = false
+        val playerCalls = mutableListOf<Pair<String, Boolean>>()
+        val probedRanges = mutableListOf<String?>()
         val sampleCookie = "SAPISID=test_sapisid; SID=test_sid; __Secure-3PAPISID=test_3p"
 
         val interceptor = Interceptor { chain ->
             val req = chain.request()
-            if (req.url.encodedPath.endsWith("/visitor_id")) {
+            if (req.method == "GET") {
+                probedRanges.add(req.header("Range"))
+                jsonResponse(req, "", code = 403)
+            } else if (req.url.encodedPath.endsWith("/visitor_id")) {
                 jsonResponse(req, """{"responseContext":{"visitorData":"VD_GUEST"}}""")
             } else {
                 val buf = Buffer()
@@ -479,13 +528,15 @@ class FastPlayerAndSingleFlightTest {
                 val bodyObj = json.parseToJsonElement(buf.readUtf8()).jsonObject
                 val clientName = bodyObj["context"]!!.jsonObject["client"]!!.jsonObject["clientName"]
                     ?.toString()?.trim('"').orEmpty()
+                val videoId = bodyObj["videoId"]?.toString()?.trim('"').orEmpty()
                 val hasAuth = req.header("Authorization").orEmpty().startsWith("SAPISIDHASH ")
-                calls.add(clientName to hasAuth)
+                playerCalls.add(clientName to hasAuth)
 
-                if (clientName == "TVHTML5" && hasAuth) {
-                    jsonResponse(req, adaptivePlayerJson("tv_fallback_id"))
-                } else {
-                    jsonResponse(req, loginRequiredJson())
+                when {
+                    allowCleanGuest && !hasAuth && clientName == "VISIONOS" -> jsonResponse(req, hlsPlayerJson(videoId))
+                    hasAuth && clientName == "VISIONOS" -> jsonResponse(req, hlsPlayerJson(videoId))
+                    hasAuth && clientName == "IOS" -> jsonResponse(req, adaptivePlayerJson(videoId))
+                    else -> jsonResponse(req, loginRequiredJson())
                 }
             }
         }
@@ -493,16 +544,58 @@ class FastPlayerAndSingleFlightTest {
         val http = OkHttpClient.Builder().addInterceptor(interceptor).build()
         val client = InnertubeClient(http, testLogger())
 
-        val info = client.fetchPlayerStreamsFast(
-            videoId = "tv_fallback_id",
+        val failed = client.fetchPlayerStreamsFast(
+            videoId = "probe_403_1",
             language = "fr",
             contentMode = ContentMode.YOUTUBE,
             cookieHeader = sampleCookie
         )
-        assertNotNull(info)
-        assertEquals("tv_fallback_id", info!!.id)
-        assertEquals("137", info.videoOptions.first().id)
-        assertEquals("TVHTML5" to true, calls.last())
+        assertNull(failed)
+        // Probed HLS manifest (null Range) on VISIONOS and audio byte range (bytes=0-0) on IOS
+        assertTrue(probedRanges.contains(null))
+        assertTrue(probedRanges.contains("bytes=0-0"))
+
+        // Auth cooldown must NOT have been set; subsequent call starts on guest VISIONOS
+        allowCleanGuest = true
+        playerCalls.clear()
+        val clean = client.fetchPlayerStreamsFast(
+            videoId = "probe_403_2",
+            language = "fr",
+            contentMode = ContentMode.YOUTUBE,
+            cookieHeader = sampleCookie
+        )
+        assertNotNull(clean)
+        assertEquals(listOf("VISIONOS" to false), playerCalls)
+    }
+
+    @Test
+    fun evictFastPlayerCache_forcesFreshNetworkFetch() = runBlocking {
+        val playerCalls = AtomicInteger(0)
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            if (req.url.encodedPath.endsWith("/visitor_id")) {
+                jsonResponse(req, """{"responseContext":{"visitorData":"VD_EVICT"}}""")
+            } else {
+                playerCalls.incrementAndGet()
+                jsonResponse(req, hlsPlayerJson("evict_id"))
+            }
+        }
+
+        val http = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        val client = InnertubeClient(http, testLogger())
+
+        assertNotNull(client.fetchPlayerStreamsFast("evict_id", "fr", ContentMode.YOUTUBE))
+        assertEquals(1, playerCalls.get())
+
+        // Cached hit
+        assertNotNull(client.fetchPlayerStreamsFast("evict_id", "fr", ContentMode.YOUTUBE))
+        assertEquals(1, playerCalls.get())
+
+        // Evict forces fresh network resolution
+        client.evictFastPlayerCache("evict_id")
+        assertNotNull(client.fetchPlayerStreamsFast("evict_id", "fr", ContentMode.YOUTUBE))
+        assertEquals(2, playerCalls.get())
     }
 
     @Test
@@ -513,7 +606,9 @@ class FastPlayerAndSingleFlightTest {
 
         val interceptor = Interceptor { chain ->
             val req = chain.request()
-            if (req.url.encodedPath.endsWith("/visitor_id")) {
+            if (req.method == "GET") {
+                jsonResponse(req, "", code = 200)
+            } else if (req.url.encodedPath.endsWith("/visitor_id")) {
                 jsonResponse(req, """{"responseContext":{"visitorData":"VD_OK"}}""")
             } else {
                 val buf = Buffer()
@@ -563,7 +658,6 @@ class FastPlayerAndSingleFlightTest {
             listOf(
                 "VISIONOS" to true,
                 "IOS" to true,
-                "TVHTML5" to true,
                 "VISIONOS" to false
             ),
             calls

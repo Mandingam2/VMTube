@@ -473,6 +473,8 @@ class PlayerController(
     private var cachedVideoInfo: ResolvedMediaInfo? = null
     private var streamRetryCount = 0
     @Volatile
+    private var lastOnlineStreamLoadedAtMs: Long = 0L
+    @Volatile
     private var activeLoadedStreamId: String? = null
     private val playGeneration = AtomicLong(0L)
     private var lastSessionSavedMs = 0L
@@ -635,8 +637,12 @@ class PlayerController(
                 val state = _uiState.value
                 val item = state.currentItem
                 if (!state.isOffline && item != null && streamRetryCount < 2) {
+                    evictStreamCachesFor(item)
                     streamRetryCount += 1
                     val attempt = streamRetryCount
+                    val freshStreamFailed = lastOnlineStreamLoadedAtMs > 0L &&
+                        (System.currentTimeMillis() - lastOnlineStreamLoadedAtMs) < 15_000L
+                    val escalateToYtDlp = attempt >= 2 || freshStreamFailed
                     val resumePos = deck.currentPosition.coerceAtLeast(state.positionMs)
                     val shouldPlay = deck.playWhenReady || state.isPlaying
                     logger.warn(
@@ -658,9 +664,9 @@ class PlayerController(
                                 requestedHeight = state.selectedVideoHeight,
                                 requestedAudioLang = state.selectedAudioLanguage,
                                 forceRefresh = true,
-                                useFallbackClients = attempt >= 2,
+                                useFallbackClients = escalateToYtDlp,
                                 preferProgressiveFallback = false,
-                                forceYtDlp = attempt >= 2
+                                forceYtDlp = escalateToYtDlp
                             )
                         } catch (_: CancellationException) {
                         } catch (t: Throwable) {
@@ -687,6 +693,13 @@ class PlayerController(
                 }
             }
         })
+    }
+
+    private fun evictStreamCachesFor(item: MediaItem) {
+        innertubeClient.evictFastPlayerCache(item.id)
+        item.counterpartAudioId?.let { innertubeClient.evictFastPlayerCache(it) }
+        item.counterpartVideoId?.let { innertubeClient.evictFastPlayerCache(it) }
+        activeLoadedStreamId?.let { innertubeClient.evictFastPlayerCache(it) }
     }
 
     private fun requestAudioFocusIfNeeded(): Boolean {
@@ -2934,6 +2947,7 @@ class PlayerController(
             logStreamChoice = true
         )
         if (expectedPlayToken != playGeneration.get()) return
+        lastOnlineStreamLoadedAtMs = System.currentTimeMillis()
 
         if (mode == PlaybackMode.AUDIO) cachedAudioInfo = prepared.info else cachedVideoInfo = prepared.info
 
@@ -4872,7 +4886,11 @@ class PlayerController(
                     return
                 }
                 if (item != null && !state.isOffline && !item.isPlaylist && streamRetryCount < 2 && loadJob?.isActive != true) {
+                    evictStreamCachesFor(item)
                     val attempt = ++streamRetryCount
+                    val freshStreamFailed = lastOnlineStreamLoadedAtMs > 0L &&
+                        (System.currentTimeMillis() - lastOnlineStreamLoadedAtMs) < 15_000L
+                    val escalateToYtDlp = attempt >= 2 || freshStreamFailed
                     val token = playGeneration.get()
                     val mode = state.playbackMode
                     val resumePos = state.positionMs.coerceAtLeast(0L)
@@ -4903,9 +4921,9 @@ class PlayerController(
                                 requestedHeight = reqHeight,
                                 requestedAudioLang = reqAudioLang,
                                 forceRefresh = true,
-                                useFallbackClients = attempt >= 2,
+                                useFallbackClients = escalateToYtDlp,
                                 preferProgressiveFallback = false,
-                                forceYtDlp = attempt >= 2,
+                                forceYtDlp = escalateToYtDlp,
                                 expectedPlayToken = token,
                                 castLoadNonce = retryNonce
                             )
