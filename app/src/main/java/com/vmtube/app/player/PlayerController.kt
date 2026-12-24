@@ -476,6 +476,8 @@ class PlayerController(
     private var lastOnlineStreamLoadedAtMs: Long = 0L
     @Volatile
     private var activeLoadedStreamId: String? = null
+    @Volatile
+    private var activeQueueSourceTag: String? = null
     private val playGeneration = AtomicLong(0L)
     private var lastSessionSavedMs = 0L
     private var restoredInitialSession = false
@@ -963,7 +965,8 @@ class PlayerController(
         autoPlay: Boolean = true,
         queueOrigins: List<QueueOrigin>? = null,
         transitionDirection: Int? = null,
-        useSavedProgress: Boolean = true
+        useSavedProgress: Boolean = true,
+        queueSourceTag: String? = null
     ) {
         if (UrlParser.isPlaylistMediaItem(item)) {
             logger.warn("PlayerController", "Ignored direct playItem for playlist/mix id=${item.id}")
@@ -1064,6 +1067,11 @@ class PlayerController(
                 resolvedQueueIndex < prev.queueIndex -> -1
                 else -> 1
             }
+        }
+        activeQueueSourceTag = when {
+            queueSourceTag != null -> queueSourceTag
+            queue === _uiState.value.queue -> activeQueueSourceTag
+            else -> null
         }
 
         _uiState.update {
@@ -2275,6 +2283,36 @@ class PlayerController(
         pendingShuffleNextIndex = null
         persistCurrentSessionNow()
         invalidatePreloadIfUpcomingChanged()
+    }
+
+    fun appendTracksToQueueSource(
+        sourceTag: String,
+        newItems: List<MediaItem>,
+        shuffleInserted: Boolean = false
+    ) {
+        if (sourceTag.isBlank() || activeQueueSourceTag != sourceTag || newItems.isEmpty()) return
+        val cleaned = newItems.filter { it.id.isNotBlank() && !it.isPlaylist }.map { m ->
+            m.copy(thumbnailUrl = CounterpartMatcher.normalizeHighResThumbnail(m.thumbnailUrl, m.id))
+        }
+        if (cleaned.isEmpty()) return
+        var addedAny = false
+        _uiState.update { cur ->
+            if (activeQueueSourceTag != sourceTag || cur.queue.isEmpty()) return@update cur
+            val seen = cur.queue.mapTo(HashSet()) { it.id }
+            val unique = cleaned.filter { seen.add(it.id) }
+            if (unique.isEmpty()) return@update cur
+            addedAny = true
+            val toAppend = if (shuffleInserted) unique.shuffled() else unique
+            val baseOrigins = QueueEditor.normalizeOrigins(cur.queue.size, cur.queueOrigins)
+            cur.copy(
+                queue = cur.queue + toAppend,
+                queueOrigins = baseOrigins + List(toAppend.size) { QueueOrigin.CONTEXT }
+            )
+        }
+        if (addedAny) {
+            persistCurrentSessionNow()
+            invalidatePreloadIfUpcomingChanged()
+        }
     }
 
     private fun resolveSuggestionContentMode(item: MediaItem, mode: PlaybackMode): ContentMode {

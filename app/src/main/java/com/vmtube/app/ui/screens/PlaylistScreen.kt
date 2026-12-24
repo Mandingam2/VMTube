@@ -239,14 +239,31 @@ fun PlaylistScreen(
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Text(
-                                            text = listOfNotNull(
-                                                playlist.author.takeIf { it.isNotBlank() },
-                                                strings.trackCountFormat(items.size)
-                                            ).joinToString(" • "),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        val isPaginating = isLoadingMore || canLoadMore
+                                        val countText = if (isPaginating) {
+                                            "${strings.trackCountFormat(items.size)}…"
+                                        } else {
+                                            strings.trackCountFormat(items.size)
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = listOfNotNull(
+                                                    playlist.author.takeIf { it.isNotBlank() },
+                                                    countText
+                                                ).joinToString(" • "),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (isPaginating) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(12.dp),
+                                                    strokeWidth = 1.5.dp
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 

@@ -1252,13 +1252,65 @@ class InnertubeClient(
             root = root,
             preferredContainerKeys = listOf(
                 "appendContinuationItemsAction",
+                "reloadContinuationItemsCommand",
                 "musicPlaylistShelfContinuation",
                 "musicShelfContinuation",
-                "playlistVideoListRenderer",
-                "sectionListContinuation"
-            )
+                "playlistVideoListContinuation",
+                "playlistVideoListRenderer"
+            ),
+            allowRootFallback = false
         )
         MediaSearchPage(items = items.filterNot { UrlParser.isPlaylistMediaItem(it) }, continuationToken = nextToken)
+    }
+
+    suspend fun fetchFullPlaylistOrMix(
+        playlistId: String,
+        seedVideoId: String?,
+        mode: ContentMode,
+        language: String,
+        cookieHeader: String?,
+        maxPages: Int = MAX_PLAYLIST_PAGES,
+        onPageAppended: ((List<MediaItem>, String?) -> Unit)? = null
+    ): PlaylistDetails = withContext(Dispatchers.IO) {
+        val first = fetchPlaylistOrMix(
+            playlistId = playlistId,
+            seedVideoId = seedVideoId,
+            mode = mode,
+            language = language,
+            cookieHeader = cookieHeader
+        )
+        if (first.isMix || first.isLocal || first.continuationToken.isNullOrBlank() || maxPages <= 1) {
+            return@withContext first
+        }
+        val allItems = first.items.toMutableList()
+        val seenIds = allItems.mapTo(HashSet()) { it.id }
+        val seenTokens = hashSetOf<String>()
+        var nextToken: String? = first.continuationToken
+        var pageCount = 1
+        while (nextToken != null && pageCount < maxPages && seenTokens.add(nextToken)) {
+            val page = runCatching {
+                fetchPlaylistContinuation(
+                    continuationToken = nextToken,
+                    mode = mode,
+                    language = language,
+                    cookieHeader = cookieHeader
+                )
+            }.getOrElse { err ->
+                logger.warn("InnertubeClient", "Playlist continuation stopped at page $pageCount for $playlistId", err)
+                break
+            }
+            pageCount++
+            val added = page.items.filter { it.id.isNotBlank() && seenIds.add(it.id) }
+            if (added.isEmpty()) {
+                nextToken = null
+                break
+            }
+            allItems.addAll(added)
+            val candidateNext = page.continuationToken?.takeIf { it.isNotBlank() && it !in seenTokens }
+            nextToken = candidateNext
+            onPageAppended?.invoke(added, candidateNext)
+        }
+        first.copy(items = allItems, continuationToken = nextToken)
     }
 
     suspend fun fetchPlaylistOrMix(
@@ -3202,46 +3254,85 @@ class InnertubeClient(
         return HomeFeedPage(shelves = shelves, continuationToken = nextToken)
     }
 
-    private fun extractContinuationItemToken(obj: JsonObject): String? {
-        val item = obj["continuationItemRenderer"]?.objOrNull() ?: obj.takeIf {
-            it.containsKey("continuationEndpoint")
-        } ?: return null
-        return item["continuationEndpoint"]?.objOrNull()
-            ?.get("continuationCommand")?.objOrNull()
+    private fun extractCommandContinuationToken(cmd: JsonObject?): String? {
+        if (cmd == null) return null
+        cmd["token"]?.strOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+        cmd["continuationCommand"]?.objOrNull()
             ?.get("token")?.strOrNull()
             ?.takeIf { it.isNotBlank() }
+            ?.let { return it }
+        cmd["innertubeCommand"]?.objOrNull()?.let { inner ->
+            extractCommandContinuationToken(inner)?.let { return it }
+        }
+        cmd["commandExecutorCommand"]?.objOrNull()
+            ?.get("commands")?.arrOrNull()
+            ?.forEach { el ->
+                extractCommandContinuationToken(el.objOrNull())?.let { return it }
+            }
+        return null
+    }
+
+    private fun extractContinuationItemToken(obj: JsonObject): String? {
+        val renderer = obj["continuationItemRenderer"]?.objOrNull()
+            ?: obj.takeIf { it.containsKey("continuationEndpoint") }
+        if (renderer != null) {
+            extractCommandContinuationToken(renderer["continuationEndpoint"]?.objOrNull())?.let { return it }
+        }
+        val viewModel = obj["continuationItemViewModel"]?.objOrNull()
+            ?: obj.takeIf { it.containsKey("continuationCommand") }
+        if (viewModel != null) {
+            extractCommandContinuationToken(viewModel["continuationCommand"]?.objOrNull())?.let { return it }
+            extractCommandContinuationToken(viewModel["continuationEndpoint"]?.objOrNull())?.let { return it }
+        }
+        return null
     }
 
     internal fun extractPaginationToken(
         root: JsonObject,
-        preferredContainerKeys: List<String> = emptyList()
+        preferredContainerKeys: List<String> = emptyList(),
+        allowRootFallback: Boolean = true
     ): String? {
         fun findTokenInSubtree(node: JsonElement): String? {
-            val nextConts = mutableListOf<JsonObject>()
-            findObjectsByKey(node, "nextContinuationData", nextConts)
-            nextConts.asReversed()
-                .firstNotNullOfOrNull { it["continuation"]?.strOrNull()?.takeIf { t -> t.isNotBlank() } }
-                ?.let { return it }
-
             val contItems = mutableListOf<JsonObject>()
             findObjectsByKey(node, "continuationItemRenderer", contItems)
             contItems.asReversed()
                 .firstNotNullOfOrNull { extractContinuationItemToken(it) }
                 ?.let { return it }
+
+            val contViewModels = mutableListOf<JsonObject>()
+            findObjectsByKey(node, "continuationItemViewModel", contViewModels)
+            contViewModels.asReversed()
+                .firstNotNullOfOrNull { extractContinuationItemToken(it) }
+                ?.let { return it }
+
+            val nextConts = mutableListOf<JsonObject>()
+            findObjectsByKey(node, "nextContinuationData", nextConts)
+            nextConts.asReversed()
+                .firstNotNullOfOrNull { it["continuation"]?.strOrNull()?.takeIf { t -> t.isNotBlank() } }
+                ?.let { return it }
             return null
         }
 
+        var matchedPreferredContainer = false
         for (key in preferredContainerKeys) {
             val matches = mutableListOf<JsonObject>()
             findObjectsByKey(root, key, matches)
+            if (matches.isNotEmpty()) matchedPreferredContainer = true
             for (match in matches.asReversed()) {
                 findTokenInSubtree(match)?.let { return it }
             }
         }
-        return findTokenInSubtree(root)
+        if (preferredContainerKeys.isNotEmpty() && matchedPreferredContainer && !allowRootFallback) {
+            return null
+        }
+        return if (allowRootFallback || preferredContainerKeys.isEmpty()) {
+            findTokenInSubtree(root)
+        } else {
+            null
+        }
     }
 
-    private fun parseBrowsePlaylist(
+    internal fun parseBrowsePlaylist(
         root: JsonObject,
         playlistId: String,
         mode: ContentMode,
@@ -3298,23 +3389,39 @@ class InnertubeClient(
             collectYouTubeItems(root, items, seen, mode)
         }
 
-        val plContinuation = extractPaginationToken(
-            root = root,
-            preferredContainerKeys = listOf(
-                "playlistVideoListRenderer",
-                "musicPlaylistShelfRenderer",
-                "musicShelfRenderer",
-                "sectionListRenderer"
-            )
+        val trackItems = items.filterNot { UrlParser.isPlaylistMediaItem(it) }
+        val trackContainerKeys = listOf(
+            "playlistVideoListRenderer",
+            "musicPlaylistShelfRenderer",
+            "musicShelfRenderer",
+            "itemSectionRenderer"
         )
+        val hasTrackContainer = trackContainerKeys.any { key ->
+            val found = mutableListOf<JsonObject>()
+            findObjectsByKey(root, key, found)
+            found.isNotEmpty()
+        }
+        val plContinuation = if (hasTrackContainer) {
+            extractPaginationToken(
+                root = root,
+                preferredContainerKeys = trackContainerKeys,
+                allowRootFallback = false
+            )
+        } else {
+            extractPaginationToken(
+                root = root,
+                preferredContainerKeys = listOf("sectionListRenderer"),
+                allowRootFallback = true
+            )
+        }
 
         return PlaylistDetails(
             id = playlistId,
             title = title,
             author = author,
-            thumbnailUrl = headerThumb.ifBlank { items.firstOrNull()?.thumbnailUrl.orEmpty() },
+            thumbnailUrl = headerThumb.ifBlank { trackItems.firstOrNull()?.thumbnailUrl.orEmpty() },
             isMix = isMix,
-            items = items,
+            items = trackItems,
             continuationToken = plContinuation
         )
     }
@@ -4412,6 +4519,7 @@ class InnertubeClient(
         private const val YTM_SEARCH_PARAMS_VIDEOS = "EgWKAQIQAWoSEAQQAxAFEAoQCRAVEA4QEBAR"
         private const val YTM_SEARCH_PARAMS_PLAYLISTS = "EgeKAQQoAEABahIQBBADEAUQChAJEBUQDhAQEBE%3D"
         private const val YTM_SEARCH_PARAMS_FEATURED_PLAYLISTS = "EgeKAQQoADgBahIQBBADEAUQChAJEBUQDhAQEBE%3D"
+        private const val MAX_PLAYLIST_PAGES = 50
         private const val YTM_ALL_CHAIN_SONGS_PREFIX = "__VMTUBE_YTM_ALL_SONGS__:"
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"

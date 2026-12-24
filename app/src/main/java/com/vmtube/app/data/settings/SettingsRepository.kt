@@ -560,10 +560,10 @@ class SettingsRepository(private val context: Context) {
             if (session == null) {
                 prefs.remove(Keys.LAST_PLAYBACK_SESSION)
             } else {
-                // Cap stored queue size to 100 items around current index to keep DataStore compact
-                val (trimmedQueue, trimmedOrigins, adjustedIdx) = if (session.queue.size > 100) {
-                    val start = (session.queueIndex - 20).coerceAtLeast(0)
-                    val end = (start + 100).coerceAtMost(session.queue.size)
+                // Cap stored queue size to MAX_SAVED_QUEUE_SIZE around current index to keep DataStore compact
+                val (trimmedQueue, trimmedOrigins, adjustedIdx) = if (session.queue.size > MAX_SAVED_QUEUE_SIZE) {
+                    val start = (session.queueIndex - 100).coerceAtLeast(0)
+                    val end = (start + MAX_SAVED_QUEUE_SIZE).coerceAtMost(session.queue.size)
                     val qSlice = session.queue.subList(start, end)
                     val oSlice = if (session.queueOrigins.size == session.queue.size) {
                         session.queueOrigins.subList(start, end)
@@ -626,5 +626,9 @@ class SettingsRepository(private val context: Context) {
         }
         file.writeText(sb.toString())
         return file
+    }
+
+    companion object {
+        internal const val MAX_SAVED_QUEUE_SIZE = 1000
     }
 }

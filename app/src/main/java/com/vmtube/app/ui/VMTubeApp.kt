@@ -167,6 +167,7 @@ data class PlaylistUiState(
     val isLoading: Boolean = false,
     val isLoadingMore: Boolean = false,
     val details: PlaylistDetails? = null,
+    val contentMode: ContentMode = ContentMode.YOUTUBE,
     val errorMessage: String? = null
 ) {
     val canLoadMore: Boolean
@@ -258,6 +259,8 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
     private var playlistJob: Job? = null
     private var playlistMoreJob: Job? = null
     private val playlistGeneration = AtomicLong(0L)
+    private var activePlaylistQueueTag: String? = null
+    private var activePlaylistQueueShuffled: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -1314,7 +1317,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
         val generation = playlistGeneration.incrementAndGet()
         val curSettings = settings.value
         playlistJob = viewModelScope.launch {
-            _playlistState.value = PlaylistUiState(isOpen = true, isLoading = true)
+            _playlistState.value = PlaylistUiState(isOpen = true, isLoading = true, contentMode = mode)
             val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(
                 curSettings.googleCookieHeader,
                 curSettings.privateBrowsingEnabled
@@ -1336,13 +1339,18 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }.onSuccess { details ->
                 if (generation != playlistGeneration.get()) return@onSuccess
+                val hasMorePages = !details.isLocal && !details.isMix && !details.continuationToken.isNullOrBlank()
                 _playlistState.value = PlaylistUiState(
                     isOpen = true,
                     isLoading = false,
-                    isLoadingMore = false,
+                    isLoadingMore = hasMorePages,
                     details = details,
+                    contentMode = mode,
                     errorMessage = if (details.items.isEmpty()) "Playlist vide ou inaccessible" else null
                 )
+                if (hasMorePages) {
+                    startAutoLoadRemainingPlaylistPages(generation, mode, details)
+                }
             }.onFailure { err ->
                 if (generation != playlistGeneration.get() || err is CancellationException) return@onFailure
                 logger.warn("Playlist", "Failed to load playlist $playlistId", err)
@@ -1350,8 +1358,115 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                     isOpen = true,
                     isLoading = false,
                     isLoadingMore = false,
+                    contentMode = mode,
                     errorMessage = err.message ?: "Playlist error"
                 )
+            }
+        }
+    }
+
+    private fun startAutoLoadRemainingPlaylistPages(
+        generation: Long,
+        mode: ContentMode,
+        initialDetails: PlaylistDetails
+    ) {
+        val initialToken = initialDetails.continuationToken?.takeIf { it.isNotBlank() } ?: return
+        playlistMoreJob?.cancel()
+        playlistMoreJob = viewModelScope.launch {
+            val tagForThisPlaylist = "playlist:${initialDetails.id}:$generation"
+            val seenIds = initialDetails.items.mapTo(HashSet()) { it.id }
+            val seenTokens = hashSetOf<String>()
+            val accumulated = initialDetails.items.toMutableList()
+            var nextToken: String? = initialToken
+            var pageCount = 1
+            try {
+                while (
+                    generation == playlistGeneration.get() &&
+                    nextToken != null &&
+                    pageCount < 50 &&
+                    seenTokens.add(nextToken)
+                ) {
+                    val curSettings = settingsRepo.current()
+                    val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(
+                        curSettings.googleCookieHeader,
+                        curSettings.privateBrowsingEnabled
+                    )
+                    val page = runCatching {
+                        app.innertubeClient.fetchPlaylistContinuation(
+                            continuationToken = nextToken!!,
+                            mode = mode,
+                            language = curSettings.language,
+                            cookieHeader = effectiveCookie
+                        )
+                    }.getOrElse { err ->
+                        if (err is CancellationException) throw err
+                        logger.warn(
+                            "Playlist",
+                            "Auto-pagination paused at page $pageCount for ${initialDetails.id}",
+                            err
+                        )
+                        if (generation == playlistGeneration.get()) {
+                            _playlistState.update { state ->
+                                if (generation != playlistGeneration.get()) state
+                                else state.copy(isLoadingMore = false)
+                            }
+                        }
+                        return@launch
+                    }
+                    if (generation != playlistGeneration.get()) return@launch
+                    pageCount++
+                    val added = page.items.filter { it.id.isNotBlank() && seenIds.add(it.id) }
+                    if (added.isEmpty()) {
+                        nextToken = null
+                        break
+                    }
+                    accumulated.addAll(added)
+                    nextToken = page.continuationToken?.takeIf { it.isNotBlank() && it !in seenTokens }
+                    val snapshotItems = accumulated.toList()
+                    val hasMore = nextToken != null && pageCount < 50
+                    _playlistState.update { state ->
+                        val openDetails = state.details
+                        if (generation != playlistGeneration.get() || !state.isOpen || openDetails?.id != initialDetails.id) {
+                            return@update state
+                        }
+                        state.copy(
+                            isLoadingMore = hasMore,
+                            details = openDetails.copy(
+                                items = snapshotItems,
+                                continuationToken = if (hasMore) nextToken else null
+                            )
+                        )
+                    }
+                    if (activePlaylistQueueTag == tagForThisPlaylist) {
+                        playerController.appendTracksToQueueSource(
+                            sourceTag = tagForThisPlaylist,
+                            newItems = added,
+                            shuffleInserted = activePlaylistQueueShuffled
+                        )
+                    }
+                }
+                if (generation == playlistGeneration.get()) {
+                    val finalItems = accumulated.toList()
+                    _playlistState.update { state ->
+                        val openDetails = state.details
+                        if (generation != playlistGeneration.get() || !state.isOpen || openDetails?.id != initialDetails.id) {
+                            return@update state.copy(isLoadingMore = false)
+                        }
+                        state.copy(
+                            isLoadingMore = false,
+                            details = openDetails.copy(
+                                items = finalItems,
+                                continuationToken = null
+                            )
+                        )
+                    }
+                }
+            } finally {
+                if (generation == playlistGeneration.get()) {
+                    _playlistState.update { state ->
+                        if (state.isLoadingMore) state.copy(isLoadingMore = false) else state
+                    }
+                }
             }
         }
     }
@@ -1364,53 +1479,35 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val generation = playlistGeneration.get()
-        val mode = _contentMode.value
         _playlistState.update { it.copy(isLoadingMore = true) }
-        playlistMoreJob?.cancel()
-        playlistMoreJob = viewModelScope.launch {
-            val curSettings = settingsRepo.current()
-            val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(
-                curSettings.googleCookieHeader,
-                curSettings.privateBrowsingEnabled
-            )
-            runCatching {
-                app.innertubeClient.fetchPlaylistContinuation(
-                    continuationToken = cont,
-                    mode = mode,
-                    language = curSettings.language,
-                    cookieHeader = effectiveCookie
-                )
-            }.onSuccess { (moreItems, nextToken) ->
-                if (generation != playlistGeneration.get()) return@onSuccess
-                _playlistState.update { state ->
-                    val openDetails = state.details
-                    if (generation != playlistGeneration.get() || openDetails == null) {
-                        return@update state.copy(isLoadingMore = false)
-                    }
-                    val seenIds = openDetails.items.mapTo(HashSet()) { it.id }
-                    val merged = openDetails.items + moreItems.filter { it.id.isNotBlank() && seenIds.add(it.id) }
-                    val resolvedNext = nextToken?.takeIf { it.isNotBlank() && it != cont }
-                    state.copy(
-                        isLoadingMore = false,
-                        details = openDetails.copy(
-                            items = merged,
-                            continuationToken = resolvedNext
-                        )
-                    )
-                }
-            }.onFailure { err ->
-                if (generation != playlistGeneration.get() || err is CancellationException) return@onFailure
-                logger.warn("Playlist", "Failed to load more playlist items for ${details.id}", err)
-                _playlistState.update { state ->
-                    val openDetails = state.details
-                    if (generation != playlistGeneration.get()) state
-                    else state.copy(
-                        isLoadingMore = false,
-                        details = openDetails?.copy(continuationToken = null)
-                    )
-                }
-            }
+        startAutoLoadRemainingPlaylistPages(generation, cur.contentMode, details)
+    }
+
+    fun playOpenPlaylist(
+        tracks: List<MediaItem>,
+        startIndex: Int,
+        shuffle: Boolean
+    ) {
+        val list = if (shuffle) tracks.shuffled() else tracks
+        val targetIdx = if (shuffle) 0 else startIndex.coerceIn(0, (list.size - 1).coerceAtLeast(0))
+        val lead = list.getOrNull(targetIdx) ?: return
+        val curDetails = _playlistState.value.details
+        val tag = curDetails?.takeIf { !it.isLocal }?.let {
+            "playlist:${it.id}:${playlistGeneration.get()}"
         }
+        activePlaylistQueueTag = tag
+        activePlaylistQueueShuffled = shuffle
+        playerController.playItem(
+            item = lead,
+            queue = list,
+            startIndex = targetIdx,
+            queueSourceTag = tag
+        )
+    }
+
+    suspend fun awaitOpenPlaylistDetails(): PlaylistDetails? {
+        playlistMoreJob?.join()
+        return _playlistState.value.details
     }
 
     fun openLocalPlaylist(playlist: LocalPlaylist) {
@@ -1439,9 +1536,17 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun closePlaylistScreen() {
-        playlistJob?.cancel()
-        playlistMoreJob?.cancel()
-        playlistGeneration.incrementAndGet()
+        val cur = _playlistState.value
+        val curDetails = cur.details
+        val curGen = playlistGeneration.get()
+        val keepQueueStream = playlistMoreJob?.isActive == true &&
+            curDetails != null &&
+            activePlaylistQueueTag == "playlist:${curDetails.id}:$curGen"
+        if (!keepQueueStream) {
+            playlistJob?.cancel()
+            playlistMoreJob?.cancel()
+            playlistGeneration.incrementAndGet()
+        }
         _playlistState.value = PlaylistUiState(isOpen = false)
     }
 
@@ -1758,7 +1863,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
             curSettings.privateBrowsingEnabled
         )
         return runCatching {
-            app.innertubeClient.fetchPlaylistOrMix(
+            app.innertubeClient.fetchFullPlaylistOrMix(
                 playlistId = plId,
                 seedVideoId = resolvedTarget.second,
                 mode = playlistItem.contentMode,
@@ -2264,26 +2369,28 @@ fun VMTubeApp(
                                 onBack = { vm.closePlaylistScreen() },
                                 onLoadMore = { vm.loadMorePlaylistItems() },
                                 onPlayAll = { tracks, shuffle ->
-                                    val list = if (shuffle) tracks.shuffled() else tracks
-                                    list.firstOrNull()?.let { first ->
-                                        vm.playerController.playItem(
-                                            item = first,
-                                            queue = list,
-                                            startIndex = 0
-                                        )
-                                        expandPlayer()
-                                    }
+                                    vm.playOpenPlaylist(tracks, startIndex = 0, shuffle = shuffle)
+                                    expandPlayer()
                                 },
                                     onPlayTrack = { track, all ->
-                                        vm.playerController.playItem(
-                                            item = track,
-                                            queue = all,
-                                            startIndex = all.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
-                                        )
+                                        val startIdx = all.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                                        vm.playOpenPlaylist(all, startIndex = startIdx, shuffle = false)
                                     },
                                     onBatchDownload = { selected ->
-                                        val lead = selected.firstOrNull() ?: return@PlaylistScreen
-                                        triggerDownloadRequest(lead, batchItems = selected)
+                                        scope.launch {
+                                            val curDetails = playlistState.details
+                                            val effective = if (
+                                                playlistState.isLoadingMore &&
+                                                curDetails != null &&
+                                                selected.size == curDetails.items.size
+                                            ) {
+                                                vm.awaitOpenPlaylistDetails()?.items ?: selected
+                                            } else {
+                                                selected
+                                            }
+                                            val lead = effective.firstOrNull() ?: return@launch
+                                            triggerDownloadRequest(lead, batchItems = effective)
+                                        }
                                     },
                                     onRenameLocalPlaylist = { plId, title ->
                                         scope.launch {
@@ -2301,7 +2408,14 @@ fun VMTubeApp(
                                         }
                                     },
                                     onSaveCommunityPlaylist = { pl ->
-                                        pendingPlaylistPickerTarget = PlaylistPickerTarget(communityPlaylist = pl)
+                                        scope.launch {
+                                            val full = if (playlistState.isLoadingMore) {
+                                                vm.awaitOpenPlaylistDetails() ?: pl
+                                            } else {
+                                                pl
+                                            }
+                                            pendingPlaylistPickerTarget = PlaylistPickerTarget(communityPlaylist = full)
+                                        }
                                     },
                                     onOpenActions = { pendingActionItem = it },
                                     onSwipeToQueue = { handleEnqueue(it, playNext = true) }
