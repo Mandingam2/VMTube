@@ -122,6 +122,18 @@ object CounterpartMatcher {
             (item.contentMode == ContentMode.YOUTUBE_MUSIC && !hasSquareMusicArt)
     }
 
+    fun needsVideoCounterpartResolution(item: MediaItem): Boolean {
+        if (item.isPlaylist || item.id.isBlank()) return false
+        if (!item.counterpartVideoId.isNullOrBlank()) return false
+        if (item.mediaKind == MediaKind.VIDEO) return false
+        if (item.mediaKind == MediaKind.SONG) return true
+        val lowerThumb = item.thumbnailUrl.lowercase(Locale.ROOT)
+        val hasSquareMusicArt = "googleusercontent.com" in lowerThumb || "ggpht.com" in lowerThumb
+        if (hasSquareMusicArt) return true
+        if (item.contentMode == ContentMode.YOUTUBE_MUSIC) return true
+        return item.author.trim().endsWith("- Topic", ignoreCase = true)
+    }
+
     /**
      * Upgrades YouTube Music square album artwork URLs (`=w120-h120-l90-rj`, etc.)
      * to crisp `=w544-h544-l90-rj` while leaving regular YouTube thumbnails intact.

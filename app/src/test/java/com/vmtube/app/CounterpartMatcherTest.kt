@@ -247,4 +247,72 @@ class CounterpartMatcherTest {
         )
         assertEquals(true, CounterpartMatcher.needsAudioCounterpartResolution(unknownThumbItem))
     }
+
+    @Test
+    fun needsVideoCounterpartResolution_detectsArtTracksAndSkipsRegularVideosOrClips() {
+        val songWithSquareArt = MediaItem(
+            id = "song_1",
+            title = "Bokurano",
+            author = "Eve",
+            thumbnailUrl = "https://lh3.googleusercontent.com/art=w544-h544-l90-rj",
+            contentMode = ContentMode.YOUTUBE_MUSIC,
+            mediaKind = MediaKind.SONG
+        )
+        assertEquals(true, CounterpartMatcher.needsVideoCounterpartResolution(songWithSquareArt))
+
+        val ytmUnknown = MediaItem(
+            id = "ytm_u1",
+            title = "Song",
+            author = "Artist",
+            thumbnailUrl = "https://i.ytimg.com/vi/ytm_u1/hqdefault.jpg",
+            contentMode = ContentMode.YOUTUBE_MUSIC,
+            mediaKind = MediaKind.UNKNOWN
+        )
+        assertEquals(true, CounterpartMatcher.needsVideoCounterpartResolution(ytmUnknown))
+
+        val topicArtTrack = MediaItem(
+            id = "topic_1",
+            title = "Track",
+            author = "Eve - Topic",
+            thumbnailUrl = "https://i.ytimg.com/vi/topic_1/hqdefault.jpg",
+            contentMode = ContentMode.YOUTUBE,
+            mediaKind = MediaKind.UNKNOWN
+        )
+        assertEquals(true, CounterpartMatcher.needsVideoCounterpartResolution(topicArtTrack))
+
+        val resolvedSong = songWithSquareArt.copy(counterpartVideoId = "mv_1")
+        assertEquals(false, CounterpartMatcher.needsVideoCounterpartResolution(resolvedSong))
+
+        val omvVideo = MediaItem(
+            id = "vid_2",
+            title = "Idol (Official Music Video)",
+            author = "YOASOBI",
+            thumbnailUrl = "https://i.ytimg.com/vi/vid_2/hqdefault.jpg",
+            contentMode = ContentMode.YOUTUBE_MUSIC,
+            mediaKind = MediaKind.VIDEO
+        )
+        assertEquals(false, CounterpartMatcher.needsVideoCounterpartResolution(omvVideo))
+
+        val regularYouTubeVideo = MediaItem(
+            id = "vlog_1",
+            title = "Let's Play",
+            author = "Creator",
+            thumbnailUrl = "https://i.ytimg.com/vi/vlog_1/hqdefault.jpg",
+            contentMode = ContentMode.YOUTUBE,
+            mediaKind = MediaKind.UNKNOWN
+        )
+        assertEquals(false, CounterpartMatcher.needsVideoCounterpartResolution(regularYouTubeVideo))
+
+        val playlistItem = MediaItem(
+            id = "PL_123",
+            title = "Mix",
+            author = "User",
+            thumbnailUrl = "https://lh3.googleusercontent.com/art=w544-h544-l90-rj",
+            contentMode = ContentMode.YOUTUBE_MUSIC,
+            mediaKind = MediaKind.SONG,
+            isPlaylist = true,
+            playlistId = "PL_123"
+        )
+        assertEquals(false, CounterpartMatcher.needsVideoCounterpartResolution(playlistItem))
+    }
 }

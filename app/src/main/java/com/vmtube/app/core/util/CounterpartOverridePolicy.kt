@@ -233,4 +233,8 @@ object CounterpartOverridePolicy {
     fun shouldAllowAutoAudioUpgrade(override: CounterpartOverride?): Boolean {
         return override?.hasAudioOverride != true
     }
+
+    fun shouldAllowAutoVideoUpgrade(override: CounterpartOverride?): Boolean {
+        return override?.hasVideoOverride != true
+    }
 }

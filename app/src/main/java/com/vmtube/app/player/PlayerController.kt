@@ -1190,6 +1190,13 @@ class PlayerController(
                             expectedToken = token
                         )
                     }
+                    if (CounterpartOverridePolicy.shouldAllowAutoVideoUpgrade(liveOverride)) {
+                        maybeUpgradePlayingVideoStream(
+                            activeItemId = normalizedItem.id,
+                            discoveredVideoId = match?.videoId,
+                            expectedToken = token
+                        )
+                    }
                 }
             }
         }
@@ -1242,9 +1249,11 @@ class PlayerController(
                     return@launch
                 }
 
-                if (resolvedInitialMode == PlaybackMode.AUDIO &&
-                    CounterpartMatcher.needsAudioCounterpartResolution(normalizedItem)
-                ) {
+                val needsInitialCounterpart = when (resolvedInitialMode) {
+                    PlaybackMode.AUDIO -> CounterpartMatcher.needsAudioCounterpartResolution(normalizedItem)
+                    PlaybackMode.VIDEO -> CounterpartMatcher.needsVideoCounterpartResolution(normalizedItem)
+                }
+                if (needsInitialCounterpart) {
                     withTimeoutOrNull(2_200L) { counterpartJob?.join() }
                 }
                 val effectiveItem = _uiState.value.currentItem?.takeIf { it.id == normalizedItem.id } ?: normalizedItem
@@ -4015,10 +4024,11 @@ class PlayerController(
                 }
 
                 val settings = settingsRepository.current()
-                val preloadItem = if (
-                    key.playbackMode == PlaybackMode.AUDIO &&
-                    CounterpartMatcher.needsAudioCounterpartResolution(normalizedNext)
-                ) {
+                val needsPreloadCounterpart = when (key.playbackMode) {
+                    PlaybackMode.AUDIO -> CounterpartMatcher.needsAudioCounterpartResolution(normalizedNext)
+                    PlaybackMode.VIDEO -> CounterpartMatcher.needsVideoCounterpartResolution(normalizedNext)
+                }
+                val preloadItem = if (needsPreloadCounterpart) {
                     val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(
                         settings.googleCookieHeader,
                         settings.privateBrowsingEnabled
@@ -4455,6 +4465,13 @@ class PlayerController(
                             expectedToken = newToken
                         )
                     }
+                    if (CounterpartOverridePolicy.shouldAllowAutoVideoUpgrade(liveOverride)) {
+                        maybeUpgradePlayingVideoStream(
+                            activeItemId = item.id,
+                            discoveredVideoId = match?.videoId,
+                            expectedToken = newToken
+                        )
+                    }
                 }
             }
         }
@@ -4516,6 +4533,56 @@ class PlayerController(
             } catch (_: CancellationException) {
             } catch (t: Throwable) {
                 logger.warn("PlayerController", "Late audio upgrade failed for $activeItemId", t)
+            }
+        }
+    }
+
+    private suspend fun maybeUpgradePlayingVideoStream(
+        activeItemId: String,
+        discoveredVideoId: String?,
+        expectedToken: Long
+    ) {
+        val cleanVideoId = discoveredVideoId?.takeIf { it.isNotBlank() } ?: return
+        val state = _uiState.value
+        val updatedCur = state.currentItem
+        if (expectedToken != playGeneration.get() ||
+            updatedCur == null ||
+            updatedCur.id != activeItemId ||
+            state.playbackMode != PlaybackMode.VIDEO ||
+            state.isOffline ||
+            state.isLoadingStream
+        ) {
+            return
+        }
+        val loadedId = activeLoadedStreamId
+        if (loadedId == null || loadedId == cleanVideoId) return
+        if (!CounterpartMatcher.needsVideoCounterpartResolution(updatedCur.copy(counterpartVideoId = null))) {
+            return
+        }
+
+        val (resumePos, shouldPlay) = withContext(Dispatchers.Main.immediate) {
+            currentPositionMsForControl() to isPlayingForControl()
+        }
+        if (expectedToken != playGeneration.get()) return
+        logger.info("PlayerController", "Upgrading video stream for $activeItemId from $loadedId -> $cleanVideoId")
+        val castNonce = if (castManager.isConnected) beginPendingCastLoad() else 0L
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            try {
+                loadOnlineAndPlay(
+                    item = updatedCur,
+                    mode = PlaybackMode.VIDEO,
+                    startPositionMs = resumePos,
+                    autoPlay = shouldPlay,
+                    requestedHeight = _uiState.value.selectedVideoHeight,
+                    requestedAudioLang = _uiState.value.selectedAudioLanguage,
+                    expectedPlayToken = expectedToken,
+                    castLoadNonce = castNonce
+                )
+            } catch (_: CancellationException) {
+            } catch (t: Throwable) {
+                clearPendingCastLoad(castNonce)
+                logger.warn("PlayerController", "Auto video counterpart upgrade failed for $activeItemId", t)
             }
         }
     }
@@ -5384,6 +5451,13 @@ class PlayerController(
                             expectedToken = newToken
                         )
                     }
+                    if (CounterpartOverridePolicy.shouldAllowAutoVideoUpgrade(liveOverride)) {
+                        maybeUpgradePlayingVideoStream(
+                            activeItemId = item.id,
+                            discoveredVideoId = match?.videoId,
+                            expectedToken = newToken
+                        )
+                    }
                 }
             }
             persistCurrentSessionNow(positionOverrideMs = preloaded.startPositionMs)
@@ -5577,9 +5651,11 @@ class PlayerController(
                         localContentUri = Uri.parse(localUri)
                     )
                 } else {
-                    if (key.playbackMode == PlaybackMode.AUDIO &&
-                        CounterpartMatcher.needsAudioCounterpartResolution(normalizedNext)
-                    ) {
+                    val needsCastPreloadCounterpart = when (key.playbackMode) {
+                        PlaybackMode.AUDIO -> CounterpartMatcher.needsAudioCounterpartResolution(normalizedNext)
+                        PlaybackMode.VIDEO -> CounterpartMatcher.needsVideoCounterpartResolution(normalizedNext)
+                    }
+                    if (needsCastPreloadCounterpart) {
                         val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(
                             settings.googleCookieHeader,
                             settings.privateBrowsingEnabled

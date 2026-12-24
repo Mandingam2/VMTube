@@ -217,4 +217,23 @@ class CounterpartOverridePolicyTest {
         assertEquals("papaoutai stromae", q)
         assertFalse(q.contains("official music video", ignoreCase = true))
     }
+
+    @Test
+    fun shouldAllowAutoVideoUpgrade_respectsManualVideoOverride() {
+        assertTrue(CounterpartOverridePolicy.shouldAllowAutoVideoUpgrade(null))
+
+        val onlyAudioOverride = CounterpartOverride(
+            mediaId = "m1",
+            audioId = "customAudio",
+            audioThumbnailUrl = "https://lh3.googleusercontent.com/a=w544-h544-l90-rj"
+        )
+        assertTrue(CounterpartOverridePolicy.shouldAllowAutoVideoUpgrade(onlyAudioOverride))
+
+        val manualVideoOverride = CounterpartOverride(
+            mediaId = "m1",
+            videoId = "customVideo",
+            videoThumbnailUrl = "https://i.ytimg.com/vi/customVideo/hqdefault.jpg"
+        )
+        assertFalse(CounterpartOverridePolicy.shouldAllowAutoVideoUpgrade(manualVideoOverride))
+    }
 }
