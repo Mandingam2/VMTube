@@ -18,6 +18,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -72,6 +73,7 @@ import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
@@ -201,6 +203,8 @@ fun CustomVideoPlayer(
     onRefreshSuggestions: () -> Unit = {},
     onEnterPip: () -> Unit,
     onUndoSponsorSkip: () -> Unit,
+    onAcceptResumePrompt: () -> Unit = {},
+    onDismissResumePrompt: () -> Unit = {},
     onHorizontalSwipePreview: (direction: Int, armed: Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
@@ -943,6 +947,36 @@ fun CustomVideoPlayer(
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        // 7b. Deferred Video Resume Pill (bottom-left)
+        val resumePromptBottomPad by animateDpAsState(
+            targetValue = when {
+                isFullscreen && controlsVisible && !isScreenLocked && !showSuggestionsPanel -> 110.dp
+                isFullscreen -> 16.dp
+                controlsVisible -> 56.dp
+                else -> 10.dp
+            },
+            label = "resumePromptPad"
+        )
+        AnimatedVisibility(
+            visible = state.resumePromptPositionMs != null && !isScreenLocked && !(isFullscreen && showSuggestionsPanel),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(
+                    start = if (isFullscreen) 18.dp else 10.dp,
+                    bottom = resumePromptBottomPad
+                )
+        ) {
+            state.resumePromptPositionMs?.let { resumePos ->
+                VideoResumePromptPill(
+                    positionMs = resumePos,
+                    onResume = onAcceptResumePrompt,
+                    onDismiss = onDismissResumePrompt
                 )
             }
         }
@@ -2258,6 +2292,67 @@ private fun FullscreenSuggestionsDrawer(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun VideoResumePromptPill(
+    positionMs: Long,
+    onResume: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalAppStrings.current
+    val formatted = UrlParser.formatDuration((positionMs / 1000L).coerceAtLeast(0L))
+    Surface(
+        color = Color.Black.copy(alpha = 0.84f),
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+        modifier = modifier
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable(onClick = onResume)
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Replay,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = strings.resumeAtLabel(formatted),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = strings.cancelBtn,
+                    tint = Color.White.copy(alpha = 0.72f),
+                    modifier = Modifier.size(14.dp)
+                )
             }
         }
     }

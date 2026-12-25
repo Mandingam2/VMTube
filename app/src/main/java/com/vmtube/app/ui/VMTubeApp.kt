@@ -2894,6 +2894,8 @@ fun VMTubeApp(
                             },
                             onSelectSubtitle = { vm.playerController.selectSubtitleTrack(it) },
                             onEnterPip = onEnterPip,
+                            onAcceptResumePrompt = { vm.playerController.acceptResumePrompt() },
+                            onDismissResumePrompt = { vm.playerController.dismissResumePrompt() },
                             onCopyLink = { handleCopyLink(it) },
                             onShareExternal = { target, url -> handleShareUrl(target.title, url) },
                             onLoadCounterpartCandidates = { mode, query ->

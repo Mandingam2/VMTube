@@ -504,6 +504,7 @@ interface AppStrings {
     val settingsPlayerPlaybackSection: String
     val settingsDownloadSpeedSection: String
     val settingsUpdateBadge: String
+    val resumeAtLabel: (String) -> String
 
     fun sponsorCategoryLabel(category: SponsorBlockCategory): String
 }
@@ -1037,6 +1038,7 @@ object FrStrings : AppStrings {
     override val settingsPlayerPlaybackSection = "Lecture & Transitions"
     override val settingsDownloadSpeedSection = "Vitesse & Moteur de téléchargement"
     override val settingsUpdateBadge = "MàJ"
+    override val resumeAtLabel: (String) -> String = { time -> "Reprendre à $time" }
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
@@ -1577,6 +1579,7 @@ object EnStrings : AppStrings {
     override val settingsPlayerPlaybackSection = "Playback & Transitions"
     override val settingsDownloadSpeedSection = "Download Speed & Engine"
     override val settingsUpdateBadge = "Update"
+    override val resumeAtLabel: (String) -> String = { time -> "Resume at $time" }
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"

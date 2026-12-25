@@ -6,6 +6,11 @@ import com.vmtube.app.core.model.MediaKind
 import com.vmtube.app.core.model.PlaybackMode
 import com.vmtube.app.core.model.VideoWatchProgress
 
+data class VideoResumeDecision(
+    val startPositionMs: Long,
+    val resumePromptPositionMs: Long?
+)
+
 object WatchProgressPolicy {
 
     const val MIN_TRACK_POSITION_MS = 3_000L
@@ -80,6 +85,38 @@ object WatchProgressPolicy {
             return approxPos
         }
         return 0L
+    }
+
+    fun resolveStartAndPromptPosition(
+        local: VideoWatchProgress?,
+        remoteWatchedPercentHint: Int?,
+        itemDurationSeconds: Long?,
+        explicitStartPositionMs: Long,
+        isVideoEligible: Boolean,
+        useSavedProgress: Boolean,
+        deferSavedProgressToPrompt: Boolean
+    ): VideoResumeDecision {
+        if (explicitStartPositionMs > 0L) {
+            return VideoResumeDecision(explicitStartPositionMs, null)
+        }
+        if (!useSavedProgress) {
+            return VideoResumeDecision(0L, null)
+        }
+        val savedResumeMs = resolveResumePositionMs(
+            local = local,
+            remoteWatchedPercentHint = remoteWatchedPercentHint,
+            itemDurationSeconds = itemDurationSeconds,
+            explicitStartPositionMs = 0L,
+            isVideoEligible = isVideoEligible
+        )
+        if (savedResumeMs <= 0L) {
+            return VideoResumeDecision(0L, null)
+        }
+        return if (deferSavedProgressToPrompt) {
+            VideoResumeDecision(startPositionMs = 0L, resumePromptPositionMs = savedResumeMs)
+        } else {
+            VideoResumeDecision(startPositionMs = savedResumeMs, resumePromptPositionMs = null)
+        }
     }
 
     fun buildUpdatedRecord(

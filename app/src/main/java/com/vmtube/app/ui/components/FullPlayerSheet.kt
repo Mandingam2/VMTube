@@ -196,6 +196,8 @@ fun FullPlayerSheet(
     onRateVideo: (LikeRating) -> Unit,
     onSelectSubtitle: (String?) -> Unit,
     onEnterPip: () -> Unit,
+    onAcceptResumePrompt: () -> Unit = {},
+    onDismissResumePrompt: () -> Unit = {},
     onCopyLink: (String) -> Unit = {},
     onShareExternal: (MediaItem, String) -> Unit = { _, _ -> },
     onLoadCounterpartCandidates: (PlaybackMode, String?) -> Unit = { _, _ -> },
@@ -421,6 +423,8 @@ fun FullPlayerSheet(
                 onEnterPip()
             },
             onUndoSponsorSkip = onUndoSponsorSkip,
+            onAcceptResumePrompt = onAcceptResumePrompt,
+            onDismissResumePrompt = onDismissResumePrompt,
             modifier = Modifier.fillMaxSize()
         )
     } else {
@@ -776,6 +780,8 @@ fun FullPlayerSheet(
                             onRefreshSuggestions = onRefreshSuggestions,
                             onEnterPip = onEnterPip,
                             onUndoSponsorSkip = onUndoSponsorSkip,
+                            onAcceptResumePrompt = onAcceptResumePrompt,
+                            onDismissResumePrompt = onDismissResumePrompt,
                             onHorizontalSwipePreview = { dir, armed ->
                                 videoSwipePreviewDir = dir
                                 videoSwipePreviewArmed = armed
@@ -883,15 +889,27 @@ fun FullPlayerSheet(
                                 }
                             }
 
+                            val isCastVideoPreview = state.playbackMode == PlaybackMode.VIDEO && castConnectedDeviceName != null
+                            val artworkFrameModifier = if (isCastVideoPreview) {
+                                val maxW = (maxWidth - 24.dp).coerceAtLeast(180.dp)
+                                val maxH = (maxHeight - 8.dp).coerceAtLeast(110.dp)
+                                val targetW = minOf(maxW, maxH * (16f / 9f), 520.dp)
+                                Modifier
+                                    .width(targetW)
+                                    .aspectRatio(16f / 9f)
+                            } else {
+                                Modifier.size(artSizeDp)
+                            }
+                            val frameCornerDp = if (isCastVideoPreview) 16.dp else artCornerDp
+
                             Box(
-                                modifier = Modifier
-                                    .size(artSizeDp)
+                                modifier = artworkFrameModifier
                                     .graphicsLayer {
                                         translationX = displayedArtworkOffsetX
                                         rotationZ = (displayedArtworkOffsetX / 45f).coerceIn(-4f, 4f)
                                     }
-                                    .clip(RoundedCornerShape(artCornerDp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    .clip(RoundedCornerShape(frameCornerDp))
+                                    .background(if (isCastVideoPreview) Color.Black else MaterialTheme.colorScheme.surfaceVariant),
                                 contentAlignment = Alignment.Center
                             ) {
                                 AnimatedContent(
@@ -922,6 +940,24 @@ fun FullPlayerSheet(
                                             ) {
                                                 CircularProgressIndicator(color = Color.White)
                                             }
+                                        }
+                                    }
+                                }
+                                if (isCastVideoPreview) {
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = state.resumePromptPositionMs != null,
+                                        enter = fadeIn(tween(150)),
+                                        exit = fadeOut(tween(150)),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(start = 10.dp, bottom = 10.dp)
+                                    ) {
+                                        state.resumePromptPositionMs?.let { resumePos ->
+                                            VideoResumePromptPill(
+                                                positionMs = resumePos,
+                                                onResume = onAcceptResumePrompt,
+                                                onDismiss = onDismissResumePrompt
+                                            )
                                         }
                                     }
                                 }

@@ -142,6 +142,7 @@ data class PlayerUiState(
     val selectedAudioLanguage: String? = null,
     val sponsorSegments: List<SponsorBlockSegment> = emptyList(),
     val lastSkippedSponsor: SkippedSponsorNotice? = null,
+    val resumePromptPositionMs: Long? = null,
     val displayThumbnailUrl: String = "",
     val isResolvingCounterpart: Boolean = false,
     val counterpartCandidates: List<MediaItem> = emptyList(),
@@ -245,7 +246,8 @@ class PlayerController(
         val deck: ExoPlayer,
         val isPrepared: Boolean,
         val isReady: Boolean,
-        val loadedStreamId: String? = null
+        val loadedStreamId: String? = null,
+        val deferredResumePositionMs: Long? = null
     )
 
     private data class PreparedOnlineMedia(
@@ -295,7 +297,8 @@ class PlayerController(
         val startPositionMs: Long,
         val lyrics: SyncedLyrics? = null,
         val sponsorSegments: List<SponsorBlockSegment> = emptyList(),
-        val palette: CastPaletteColors? = null
+        val palette: CastPaletteColors? = null,
+        val deferredResumePositionMs: Long? = null
     )
 
     private val noisyReceiver = object : BroadcastReceiver() {
@@ -504,11 +507,15 @@ class PlayerController(
                     }
                     val subText = SubtitleParser.findActiveCueText(activeSubtitleCues, effectivePos)
                     _uiState.update {
+                        val clearPrompt = !it.isLoadingStream &&
+                            it.resumePromptPositionMs != null &&
+                            effectivePos >= it.resumePromptPositionMs
                         it.copy(
                             positionMs = effectivePos,
                             bufferedPositionMs = bufPos,
                             durationMs = dur,
-                            currentSubtitleText = subText
+                            currentSubtitleText = subText,
+                            resumePromptPositionMs = if (clearPrompt) null else it.resumePromptPositionMs
                         )
                     }
                     checkSponsorBlockAutoSkip(effectivePos)
@@ -966,7 +973,8 @@ class PlayerController(
         queueOrigins: List<QueueOrigin>? = null,
         transitionDirection: Int? = null,
         useSavedProgress: Boolean = true,
-        queueSourceTag: String? = null
+        queueSourceTag: String? = null,
+        deferSavedProgressToPrompt: Boolean = false
     ) {
         if (UrlParser.isPlaylistMediaItem(item)) {
             logger.warn("PlayerController", "Ignored direct playItem for playlist/mix id=${item.id}")
@@ -1047,17 +1055,16 @@ class PlayerController(
         } else {
             null
         }
-        val effectiveStartPositionMs = if (useSavedProgress) {
-            WatchProgressPolicy.resolveResumePositionMs(
-                local = savedProgress,
-                remoteWatchedPercentHint = normalizedItem.watchedPercentHint,
-                itemDurationSeconds = normalizedItem.durationSeconds,
-                explicitStartPositionMs = startPositionMs.coerceAtLeast(0L),
-                isVideoEligible = isVideoEligible
-            )
-        } else {
-            startPositionMs.coerceAtLeast(0L)
-        }
+        val resumeDecision = WatchProgressPolicy.resolveStartAndPromptPosition(
+            local = savedProgress,
+            remoteWatchedPercentHint = normalizedItem.watchedPercentHint,
+            itemDurationSeconds = normalizedItem.durationSeconds,
+            explicitStartPositionMs = startPositionMs.coerceAtLeast(0L),
+            isVideoEligible = isVideoEligible,
+            useSavedProgress = useSavedProgress,
+            deferSavedProgressToPrompt = deferSavedProgressToPrompt && resolvedInitialMode == PlaybackMode.VIDEO
+        )
+        val effectiveStartPositionMs = resumeDecision.startPositionMs
         val resolvedQueueIndex = startIndex.coerceIn(0, (normalizedQueue.size - 1).coerceAtLeast(0))
         val resolvedOrigins = QueueEditor.normalizeOrigins(normalizedQueue.size, queueOrigins ?: emptyList())
         val resolvedDirection = transitionDirection ?: run {
@@ -1095,6 +1102,7 @@ class PlayerController(
                 selectedAudioLanguage = null,
                 sponsorSegments = emptyList(),
                 lastSkippedSponsor = null,
+                resumePromptPositionMs = resumeDecision.resumePromptPositionMs,
                 displayThumbnailUrl = initialThumb,
                 isResolvingCounterpart = !normalizedItem.isPlaylist,
                 counterpartCandidates = emptyList(),
@@ -1385,6 +1393,7 @@ class PlayerController(
                 hasManualVideoCounterpart = liveOverride?.hasVideoOverride == true,
                 hasManualAudioCounterpart = liveOverride?.hasAudioOverride == true,
                 displayThumbnailUrl = previewThumb,
+                resumePromptPositionMs = null,
                 errorMessage = null
             )
         }
@@ -1701,7 +1710,8 @@ class PlayerController(
             queue = state.queue,
             startIndex = index,
             queueOrigins = state.queueOrigins,
-            transitionDirection = if (index < state.queueIndex) -1 else 1
+            transitionDirection = if (index < state.queueIndex) -1 else 1,
+            deferSavedProgressToPrompt = true
         )
     }
 
@@ -3599,9 +3609,21 @@ class PlayerController(
         } else {
             activeDeck.seekTo(clamped)
         }
-        _uiState.update { it.copy(positionMs = clamped) }
+        _uiState.update { it.copy(positionMs = clamped, resumePromptPositionMs = null) }
         persistCurrentSessionNow(positionOverrideMs = clamped)
         saveCurrentVideoWatchProgress(positionOverrideMs = clamped)
+    }
+
+    fun acceptResumePrompt() {
+        val targetPos = _uiState.value.resumePromptPositionMs ?: return
+        _uiState.update { it.copy(resumePromptPositionMs = null) }
+        seekTo(targetPos)
+    }
+
+    fun dismissResumePrompt() {
+        if (_uiState.value.resumePromptPositionMs != null) {
+            _uiState.update { it.copy(resumePromptPositionMs = null) }
+        }
     }
 
     fun setPlaybackSpeed(speed: Float) {
@@ -3675,7 +3697,8 @@ class PlayerController(
             queue = state.queue,
             startIndex = nextIdx,
             queueOrigins = state.queueOrigins,
-            transitionDirection = 1
+            transitionDirection = 1,
+            deferSavedProgressToPrompt = true
         )
     }
 
@@ -3695,7 +3718,8 @@ class PlayerController(
                 queue = state.queue,
                 startIndex = prevIdx,
                 queueOrigins = state.queueOrigins,
-                transitionDirection = -1
+                transitionDirection = -1,
+                deferSavedProgressToPrompt = true
             )
         }
     }
@@ -3971,7 +3995,7 @@ class PlayerController(
                     val source = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
                         .createMediaSource(mediaItem)
 
-                    val offlinePreloadStartMs = if (key.playbackMode == PlaybackMode.VIDEO) {
+                    val offlineDeferredResumeMs = if (key.playbackMode == PlaybackMode.VIDEO) {
                         val isElig = WatchProgressPolicy.isVideoProgressEligible(normalizedNext, key.playbackMode)
                         val saved = if (isElig) {
                             database.getWatchProgressSync(normalizedNext.id)
@@ -3983,8 +4007,8 @@ class PlayerController(
                             itemDurationSeconds = normalizedNext.durationSeconds,
                             explicitStartPositionMs = 0L,
                             isVideoEligible = isElig
-                        )
-                    } else 0L
+                        ).takeIf { it > 0L }
+                    } else null
 
                     withContext(Dispatchers.Main.immediate) {
                         if (key.sourcePlayToken != playGeneration.get() ||
@@ -3999,7 +4023,7 @@ class PlayerController(
                         targetDeck.setPlaybackSpeed(_uiState.value.playbackSpeed)
                         targetDeck.repeatMode = Player.REPEAT_MODE_OFF
                         targetDeck.playWhenReady = false
-                        targetDeck.setMediaSource(source, offlinePreloadStartMs)
+                        targetDeck.setMediaSource(source, 0L)
                         targetDeck.prepare()
 
                         preloadedTrack = PreloadedTrack(
@@ -4015,7 +4039,8 @@ class PlayerController(
                             displayThumbnailUrl = displayThumb,
                             deck = targetDeck,
                             isPrepared = true,
-                            isReady = targetDeck.playbackState == Player.STATE_READY
+                            isReady = targetDeck.playbackState == Player.STATE_READY,
+                            deferredResumePositionMs = offlineDeferredResumeMs
                         )
                         preloadingKey = null
                         logger.info("PlayerController", "Preloaded next ${normalizedNext.id} (mode=${key.playbackMode}, offline=true)")
@@ -4079,22 +4104,20 @@ class PlayerController(
                     launch(Dispatchers.IO) { fetchArtworkBytes(prepared.displayThumbnailUrl) }
                 }
 
-                val onlinePreloadStartMs = if (key.playbackMode == PlaybackMode.VIDEO) {
+                val onlineDeferredResumeMs = if (key.playbackMode == PlaybackMode.VIDEO) {
                     val isElig = WatchProgressPolicy.isVideoProgressEligible(prepared.updatedItem, key.playbackMode)
                     val saved = if (isElig) {
                         database.getWatchProgressSync(prepared.updatedItem.id)
                             ?: prepared.updatedItem.counterpartVideoId?.let { database.getWatchProgressSync(it) }
                     } else null
-                    val rawResume = WatchProgressPolicy.resolveResumePositionMs(
+                    WatchProgressPolicy.resolveResumePositionMs(
                         local = saved,
                         remoteWatchedPercentHint = prepared.updatedItem.watchedPercentHint,
                         itemDurationSeconds = prepared.info.durationSeconds ?: prepared.updatedItem.durationSeconds,
                         explicitStartPositionMs = 0L,
                         isVideoEligible = isElig
-                    )
-                    val durMs = (prepared.info.durationSeconds ?: prepared.updatedItem.durationSeconds ?: 0L) * 1000L
-                    if (durMs > 2500L && rawResume >= durMs - 1500L) (durMs - 2000L).coerceAtLeast(0L) else rawResume
-                } else 0L
+                    ).takeIf { it > 0L }
+                } else null
 
                 withContext(Dispatchers.Main.immediate) {
                     if (key.sourcePlayToken != playGeneration.get() ||
@@ -4119,7 +4142,7 @@ class PlayerController(
                     targetDeck.setPlaybackSpeed(_uiState.value.playbackSpeed)
                     targetDeck.repeatMode = Player.REPEAT_MODE_OFF
                     targetDeck.playWhenReady = false
-                    targetDeck.setMediaSource(prepared.mediaSource, onlinePreloadStartMs)
+                    targetDeck.setMediaSource(prepared.mediaSource, 0L)
                     targetDeck.prepare()
 
                     preloadedTrack = PreloadedTrack(
@@ -4136,7 +4159,8 @@ class PlayerController(
                         deck = targetDeck,
                         isPrepared = true,
                         isReady = targetDeck.playbackState == Player.STATE_READY,
-                        loadedStreamId = prepared.targetId
+                        loadedStreamId = prepared.targetId,
+                        deferredResumePositionMs = onlineDeferredResumeMs
                     )
                     preloadingKey = null
                     logger.info("PlayerController", "Preloaded next ${prepared.updatedItem.id} (mode=${key.playbackMode}, offline=false)")
@@ -4368,6 +4392,7 @@ class PlayerController(
                 selectedAudioLanguage = preloaded.selectedAudioLanguage,
                 sponsorSegments = emptyList(),
                 lastSkippedSponsor = null,
+                resumePromptPositionMs = preloaded.deferredResumePositionMs,
                 displayThumbnailUrl = preloaded.displayThumbnailUrl,
                 isResolvingCounterpart = !item.isPlaylist,
                 counterpartCandidates = emptyList(),
@@ -4925,14 +4950,20 @@ class PlayerController(
                 val subText = SubtitleParser.findActiveCueText(activeSubtitleCues, event.positionMs)
                 _uiState.update { cur ->
                     if (cur.currentItem?.id != item.id) cur
-                    else cur.copy(
-                        positionMs = event.positionMs,
-                        durationMs = effDur,
-                        isPlaying = event.isPlaying,
-                        isBuffering = event.isBuffering,
-                        isLoadingStream = if (event.isPlaying || event.durationMs > 0L) false else cur.isLoadingStream,
-                        currentSubtitleText = subText
-                    )
+                    else {
+                        val clearPrompt = (!cur.isLoadingStream || event.isPlaying) &&
+                            cur.resumePromptPositionMs != null &&
+                            event.positionMs >= cur.resumePromptPositionMs
+                        cur.copy(
+                            positionMs = event.positionMs,
+                            durationMs = effDur,
+                            isPlaying = event.isPlaying,
+                            isBuffering = event.isBuffering,
+                            isLoadingStream = if (event.isPlaying || event.durationMs > 0L) false else cur.isLoadingStream,
+                            currentSubtitleText = subText,
+                            resumePromptPositionMs = if (clearPrompt) null else cur.resumePromptPositionMs
+                        )
+                    }
                 }
                 val nowMs = System.currentTimeMillis()
                 if (event.isPlaying && nowMs - lastSessionSavedMs >= 5000L) {
@@ -5347,6 +5378,7 @@ class PlayerController(
                 selectedAudioLanguage = preloaded.stream.selectedAudioLanguage,
                 sponsorSegments = preloaded.sponsorSegments,
                 lastSkippedSponsor = null,
+                resumePromptPositionMs = preloaded.deferredResumePositionMs,
                 displayThumbnailUrl = preloaded.stream.displayThumbnailUrl,
                 isResolvingCounterpart = !item.isPlaylist,
                 counterpartCandidates = emptyList(),
@@ -5627,7 +5659,8 @@ class PlayerController(
                 val settings = settingsRepository.current()
                 var finalItem = normalizedNext
                 val streamSnapshot: CastStreamSnapshot
-                val startPosMs: Long
+                val startPosMs = 0L
+                val deferredResumeMs: Long?
 
                 if (!localUri.isNullOrBlank()) {
                     val localMediaId = if (key.playbackMode == PlaybackMode.VIDEO) localVideoId else localAudioId
@@ -5636,7 +5669,7 @@ class PlayerController(
                         castManager.exposeLocalUri(localKey, Uri.parse(localUri), isVideo = key.playbackMode == PlaybackMode.VIDEO)
                     } ?: throw IllegalStateException("Local Cast HTTP server unavailable")
                     val thumb = computeDisplayThumbnail(normalizedNext, key.playbackMode)
-                    startPosMs = computeResumePosForPreload(normalizedNext, key.playbackMode)
+                    deferredResumeMs = computeResumePosForPreload(normalizedNext, key.playbackMode).takeIf { it > 0L }
                     streamSnapshot = CastStreamSnapshot(
                         trackId = normalizedNext.id,
                         item = normalizedNext,
@@ -5677,7 +5710,7 @@ class PlayerController(
                         logStreamChoice = false
                     )
                     finalItem = prepared.updatedItem
-                    startPosMs = computeResumePosForPreload(finalItem, key.playbackMode)
+                    deferredResumeMs = computeResumePosForPreload(finalItem, key.playbackMode).takeIf { it > 0L }
                     streamSnapshot = CastStreamSnapshot(
                         trackId = finalItem.id,
                         item = finalItem,
@@ -5752,7 +5785,8 @@ class PlayerController(
                     startPositionMs = startPosMs,
                     lyrics = preLyrics,
                     sponsorSegments = preSponsors,
-                    palette = palette
+                    palette = palette,
+                    deferredResumePositionMs = deferredResumeMs
                 )
                 castPreloadingKey = null
                 castManager.sendCommand(CastCommand.PreloadNext(payload))
