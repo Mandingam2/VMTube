@@ -82,6 +82,16 @@ class CastSessionSyncMathTest {
                 isLoadingStream = false
             )
         )
+        assertTrue(
+            CastSessionSyncMath.computeCastPlayWhenReady(
+                hasItem = true,
+                isPlaying = false,
+                hasUserStartedPlayback = false,
+                isBuffering = false,
+                isLoadingStream = true,
+                isAutoPlayPending = true
+            )
+        )
     }
 
     @Test

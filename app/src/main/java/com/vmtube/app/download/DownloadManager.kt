@@ -84,6 +84,12 @@ class DownloadManager(
     private val _isWaitingForWifi = MutableStateFlow(false)
     val isWaitingForWifi: StateFlow<Boolean> = _isWaitingForWifi.asStateFlow()
 
+    fun hasActiveDownloads(): Boolean = _jobs.value.any {
+        it.status == DownloadStatus.DOWNLOADING ||
+            it.status == DownloadStatus.PROCESSING ||
+            it.status == DownloadStatus.QUEUED
+    }
+
     init {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         runCatching {

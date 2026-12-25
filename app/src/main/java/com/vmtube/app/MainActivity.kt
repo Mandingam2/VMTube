@@ -25,6 +25,8 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.vmtube.app.core.model.PlaybackMode
+import com.vmtube.app.download.DownloadService
+import com.vmtube.app.player.PlaybackBackgroundPolicy
 import com.vmtube.app.player.PlayerUiState
 import com.vmtube.app.ui.VMTubeApp
 import kotlinx.coroutines.flow.combine
@@ -103,8 +105,25 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         runCatching {
             val app = VMTubeApplication.from(this)
+            app.setAppInForeground(true)
+            app.playerController.ensureServiceConnected()
             app.discordRpcManager.setAppInForeground(true)
             app.castManager.onAppForegrounded()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        runCatching {
+            val app = VMTubeApplication.from(this)
+            app.setAppInForeground(false)
+            if (PlaybackBackgroundPolicy.shouldStartDataSyncOnBackgroundTransition(
+                    hasActiveDownloads = app.downloadManager.hasActiveDownloads(),
+                    hasActiveContentLoad = app.hasActiveBackgroundContentLoad()
+                )
+            ) {
+                DownloadService.startForBackgroundWork(this)
+            }
         }
     }
 

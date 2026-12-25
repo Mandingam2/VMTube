@@ -7,6 +7,7 @@ import kotlin.math.roundToLong
 
 data class CastSessionSnapshot(
     val isCastActive: Boolean,
+    val overrideMode: SessionOverrideMode = if (isCastActive) SessionOverrideMode.CAST else SessionOverrideMode.NONE,
     val trackId: String?,
     val playbackState: Int,
     val playWhenReady: Boolean,
@@ -35,10 +36,13 @@ object CastSessionSyncMath {
         isPlaying: Boolean,
         hasUserStartedPlayback: Boolean,
         isBuffering: Boolean,
-        isLoadingStream: Boolean
+        isLoadingStream: Boolean,
+        isAutoPlayPending: Boolean = false
     ): Boolean {
         if (!hasItem) return false
-        return isPlaying || (hasUserStartedPlayback && (isBuffering || isLoadingStream))
+        return isPlaying ||
+            (isAutoPlayPending && isLoadingStream) ||
+            (hasUserStartedPlayback && (isBuffering || isLoadingStream))
     }
 
     fun interpolatePositionMs(

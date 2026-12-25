@@ -506,6 +506,15 @@ interface AppStrings {
     val settingsUpdateBadge: String
     val resumeAtLabel: (String) -> String
 
+    val backgroundContentLoadingNotif: String
+    val backgroundPlaylistLoadingNotif: String
+    val backgroundLoadingTitle: String
+    val backgroundLoadingUnrestricted: String
+    val backgroundLoadingOptimized: String
+    val backgroundLoadingDesc: String
+    val backgroundLoadingAllowBtn: String
+    val backgroundLoadingSettingsBtn: String
+
     fun sponsorCategoryLabel(category: SponsorBlockCategory): String
 }
 
@@ -1039,6 +1048,15 @@ object FrStrings : AppStrings {
     override val settingsDownloadSpeedSection = "Vitesse & Moteur de téléchargement"
     override val settingsUpdateBadge = "MàJ"
     override val resumeAtLabel: (String) -> String = { time -> "Reprendre à $time" }
+
+    override val backgroundContentLoadingNotif = "Chargement du contenu en cours…"
+    override val backgroundPlaylistLoadingNotif = "Chargement de la playlist en cours…"
+    override val backgroundLoadingTitle = "Activité en arrière-plan"
+    override val backgroundLoadingUnrestricted = "Sans restriction"
+    override val backgroundLoadingOptimized = "Optimisée (peut couper le chargement)"
+    override val backgroundLoadingDesc = "Autorisez VMTube à fonctionner sans restriction de batterie pour éviter qu'Android / HyperOS coupe la lecture, le préchargement ou les playlists quand vous quittez l'application."
+    override val backgroundLoadingAllowBtn = "Autoriser en arrière-plan"
+    override val backgroundLoadingSettingsBtn = "Paramètres batterie"
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
@@ -1580,6 +1598,15 @@ object EnStrings : AppStrings {
     override val settingsDownloadSpeedSection = "Download Speed & Engine"
     override val settingsUpdateBadge = "Update"
     override val resumeAtLabel: (String) -> String = { time -> "Resume at $time" }
+
+    override val backgroundContentLoadingNotif = "Loading content in background…"
+    override val backgroundPlaylistLoadingNotif = "Loading playlist tracks…"
+    override val backgroundLoadingTitle = "Background activity"
+    override val backgroundLoadingUnrestricted = "Unrestricted"
+    override val backgroundLoadingOptimized = "Optimized (may pause loading)"
+    override val backgroundLoadingDesc = "Allow VMTube to run without battery restrictions so Android / OEM power savers don't stop playback, preloading, or playlists when you leave the app."
+    override val backgroundLoadingAllowBtn = "Allow in background"
+    override val backgroundLoadingSettingsBtn = "Battery settings"
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"

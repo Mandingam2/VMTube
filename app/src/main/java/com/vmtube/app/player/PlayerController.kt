@@ -129,6 +129,7 @@ data class PlayerUiState(
     val hasUserStartedPlayback: Boolean = false,
     val isBuffering: Boolean = false,
     val isLoadingStream: Boolean = false,
+    val isAutoPlayPending: Boolean = false,
     val positionMs: Long = 0L,
     val bufferedPositionMs: Long = 0L,
     val durationMs: Long = 0L,
@@ -194,6 +195,7 @@ class PlayerController(
     private fun createDeck(): ExoPlayer = ExoPlayer.Builder(context)
         .setAudioAttributes(mediaAudioAttributes, false)
         .setHandleAudioBecomingNoisy(false)
+        .setWakeMode(C.WAKE_MODE_NETWORK)
         .build()
 
     private val deckA: ExoPlayer = createDeck()
@@ -444,6 +446,7 @@ class PlayerController(
                     playbackMode = rollbackMode,
                     displayThumbnailUrl = computeDisplayThumbnail(active, rollbackMode),
                     isLoadingStream = false,
+                    isAutoPlayPending = false,
                     isBuffering = false,
                     isResolvingCounterpart = false,
                     errorMessage = message
@@ -451,6 +454,7 @@ class PlayerController(
             } else {
                 cur.copy(
                     isLoadingStream = false,
+                    isAutoPlayPending = false,
                     isBuffering = false,
                     isResolvingCounterpart = false,
                     errorMessage = message
@@ -662,7 +666,14 @@ class PlayerController(
                     loadJob?.cancel()
                     cachedAudioInfo = null
                     cachedVideoInfo = null
-                    _uiState.update { it.copy(isLoadingStream = true, isBuffering = false, errorMessage = null) }
+                    _uiState.update {
+                        it.copy(
+                            isLoadingStream = true,
+                            isAutoPlayPending = shouldPlay,
+                            isBuffering = false,
+                            errorMessage = null
+                        )
+                    }
                     loadJob = scope.launch {
                         try {
                             loadOnlineAndPlay(
@@ -683,6 +694,7 @@ class PlayerController(
                             _uiState.update {
                                 it.copy(
                                     isLoadingStream = false,
+                                    isAutoPlayPending = false,
                                     isBuffering = false,
                                     errorMessage = t.message ?: error.localizedMessage ?: "Playback error"
                                 )
@@ -697,6 +709,7 @@ class PlayerController(
                     it.copy(
                         isBuffering = false,
                         isLoadingStream = false,
+                        isAutoPlayPending = false,
                         errorMessage = error.localizedMessage ?: "Playback error"
                     )
                 }
@@ -761,7 +774,7 @@ class PlayerController(
         }
     }
 
-    private fun ensureServiceConnected() {
+    fun ensureServiceConnected() {
         if (mediaController != null || mediaControllerFutureStarted) return
         mediaControllerFutureStarted = true
         runCatching {
@@ -1094,6 +1107,8 @@ class PlayerController(
                 hasLocalVideo = hasLocalVideo,
                 hasLocalAudio = hasLocalAudio,
                 isLoadingStream = true,
+                isAutoPlayPending = autoPlay,
+                hasUserStartedPlayback = it.hasUserStartedPlayback || autoPlay,
                 positionMs = effectiveStartPositionMs,
                 durationMs = (normalizedItem.durationSeconds ?: 0L) * 1000L,
                 availableVideoQualities = emptyList(),
@@ -1250,7 +1265,7 @@ class PlayerController(
                         )
                         _uiState.update { cur ->
                             if (token != playGeneration.get() || cur.currentItem?.id != normalizedItem.id) cur
-                            else cur.copy(isOffline = true, isLoadingStream = false)
+                            else cur.copy(isOffline = true, isLoadingStream = false, isAutoPlayPending = false)
                         }
                     }
                     persistCurrentSessionNow(positionOverrideMs = effectiveStartPositionMs)
@@ -1285,6 +1300,7 @@ class PlayerController(
                 _uiState.update {
                     it.copy(
                         isLoadingStream = false,
+                        isAutoPlayPending = false,
                         isBuffering = false,
                         errorMessage = t.message ?: "Unable to extract media stream"
                     )
@@ -1375,6 +1391,7 @@ class PlayerController(
         }
 
         loadJob?.cancel()
+        ensureServiceConnected()
         finishOutgoingFadeImmediately()
         clearPreload(stopStandbyDeck = true)
         activeCastStream = null
@@ -1402,7 +1419,7 @@ class PlayerController(
         if (!localUri.isNullOrBlank()) {
             val localMediaId = if (targetMode == PlaybackMode.VIDEO) localVideoMediaId else localAudioMediaId
             if (castManager.isConnected) {
-                _uiState.update { it.copy(isOffline = true, isLoadingStream = true) }
+                _uiState.update { it.copy(isOffline = true, isLoadingStream = true, isAutoPlayPending = shouldPlay) }
                 loadJob = scope.launch {
                     try {
                         loadLocalForCast(
@@ -1434,7 +1451,7 @@ class PlayerController(
                     autoPlay = shouldPlay,
                     displayThumb = previewThumb
                 )
-                _uiState.update { it.copy(isOffline = true, isLoadingStream = false) }
+                _uiState.update { it.copy(isOffline = true, isLoadingStream = false, isAutoPlayPending = false) }
             }
             return
         }
@@ -1446,6 +1463,7 @@ class PlayerController(
         _uiState.update {
             it.copy(
                 isLoadingStream = true,
+                isAutoPlayPending = shouldPlay,
                 isResolvingCounterpart = needsCounterpartResolve,
                 isOffline = false
             )
@@ -1552,12 +1570,20 @@ class PlayerController(
         val shouldPlay = isPlayingForControl()
 
         loadJob?.cancel()
+        ensureServiceConnected()
         finishOutgoingFadeImmediately()
         clearPreload(stopStandbyDeck = true)
         failedPreloadKey = null
         pendingShuffleNextIndex = null
         streamRetryCount = 0
-        _uiState.update { it.copy(selectedVideoHeight = height, isLoadingStream = true, errorMessage = null) }
+        _uiState.update {
+            it.copy(
+                selectedVideoHeight = height,
+                isLoadingStream = true,
+                isAutoPlayPending = shouldPlay,
+                errorMessage = null
+            )
+        }
         loadJob = scope.launch {
             try {
                 loadOnlineAndPlay(
@@ -1570,7 +1596,7 @@ class PlayerController(
                 )
             } catch (_: CancellationException) {
             } catch (t: Throwable) {
-                _uiState.update { it.copy(isLoadingStream = false, errorMessage = t.message) }
+                _uiState.update { it.copy(isLoadingStream = false, isAutoPlayPending = false, errorMessage = t.message) }
             }
         }
     }
@@ -1599,12 +1625,20 @@ class PlayerController(
         val shouldPlay = isPlayingForControl()
 
         loadJob?.cancel()
+        ensureServiceConnected()
         finishOutgoingFadeImmediately()
         clearPreload(stopStandbyDeck = true)
         failedPreloadKey = null
         pendingShuffleNextIndex = null
         streamRetryCount = 0
-        _uiState.update { it.copy(selectedAudioLanguage = language, isLoadingStream = true, errorMessage = null) }
+        _uiState.update {
+            it.copy(
+                selectedAudioLanguage = language,
+                isLoadingStream = true,
+                isAutoPlayPending = shouldPlay,
+                errorMessage = null
+            )
+        }
         loadJob = scope.launch {
             try {
                 loadOnlineAndPlay(
@@ -1617,7 +1651,7 @@ class PlayerController(
                 )
             } catch (_: CancellationException) {
             } catch (t: Throwable) {
-                _uiState.update { it.copy(isLoadingStream = false, errorMessage = t.message) }
+                _uiState.update { it.copy(isLoadingStream = false, isAutoPlayPending = false, errorMessage = t.message) }
             }
         }
     }
@@ -1870,6 +1904,7 @@ class PlayerController(
 
         loadJob?.cancel()
         counterpartJob?.cancel()
+        ensureServiceConnected()
         finishOutgoingFadeImmediately()
         clearPreload(stopStandbyDeck = true)
         activeCastStream = null
@@ -1880,7 +1915,12 @@ class PlayerController(
 
         _uiState.update { cur ->
             if (cur.currentItem?.id != item.id) cur
-            else cur.copy(isLoadingStream = true, isResolvingCounterpart = false, errorMessage = null)
+            else cur.copy(
+                isLoadingStream = true,
+                isAutoPlayPending = shouldPlay,
+                isResolvingCounterpart = false,
+                errorMessage = null
+            )
         }
 
         loadJob = scope.launch {
@@ -1944,6 +1984,7 @@ class PlayerController(
                         } else {
                             cur.queue
                         }
+                        val nextLoading = castManager.isConnected || localUri.isNullOrBlank()
                         cur.copy(
                             currentItem = updatedItem,
                             queue = updatedQueue,
@@ -1956,7 +1997,8 @@ class PlayerController(
                             isResolvingCounterpart = false,
                             isOffline = !localUri.isNullOrBlank(),
                             isBuffering = if (castManager.isConnected) true else cur.isBuffering,
-                            isLoadingStream = castManager.isConnected || localUri.isNullOrBlank(),
+                            isLoadingStream = nextLoading,
+                            isAutoPlayPending = if (nextLoading) shouldPlay else false,
                             errorMessage = null
                         )
                     }
@@ -1990,7 +2032,7 @@ class PlayerController(
                         )
                         _uiState.update { cur ->
                             if (token != playGeneration.get() || cur.currentItem?.id != item.id) cur
-                            else cur.copy(isOffline = true, isLoadingStream = false)
+                            else cur.copy(isOffline = true, isLoadingStream = false, isAutoPlayPending = false)
                         }
                     }
                 } else {
@@ -2034,6 +2076,7 @@ class PlayerController(
         }
         val castNonce = if (reloadActiveStream && castManager.isConnected) beginPendingCastLoad() else 0L
         if (reloadActiveStream) {
+            ensureServiceConnected()
             finishOutgoingFadeImmediately()
             clearPreload(stopStandbyDeck = true)
             failedPreloadKey = null
@@ -2046,6 +2089,7 @@ class PlayerController(
             else cur.copy(
                 isResolvingCounterpart = true,
                 isLoadingStream = reloadActiveStream || cur.isLoadingStream,
+                isAutoPlayPending = if (reloadActiveStream) shouldPlay else cur.isAutoPlayPending,
                 errorMessage = null
             )
         }
@@ -2166,7 +2210,7 @@ class PlayerController(
                             )
                             _uiState.update { cur ->
                                 if (token != playGeneration.get() || cur.currentItem?.id != item.id) cur
-                                else cur.copy(isOffline = true, isLoadingStream = false)
+                                else cur.copy(isOffline = true, isLoadingStream = false, isAutoPlayPending = false)
                             }
                         }
                     } else {
@@ -3091,6 +3135,7 @@ class PlayerController(
                 resolvedInfo = info,
                 isOffline = false,
                 isLoadingStream = false,
+                isAutoPlayPending = false,
                 isBuffering = if (castConnected) true else cur.isBuffering,
                 isPlaying = if (castConnected) autoPlay else cur.isPlaying,
                 hasUserStartedPlayback = cur.hasUserStartedPlayback || (castConnected && autoPlay),
@@ -3527,13 +3572,23 @@ class PlayerController(
     private fun playInternal() {
         val state = _uiState.value
         if (state.currentItem == null) return
+        ensureServiceConnected()
         if (castManager.isConnected) {
             if (state.durationMs > 0L && state.positionMs >= state.durationMs - 300L) {
                 castManager.sendCommand(CastCommand.Seek(0L))
             }
             castManager.sendCommand(CastCommand.Play)
-            _uiState.update { it.copy(isPlaying = true, hasUserStartedPlayback = true) }
+            _uiState.update {
+                it.copy(
+                    isPlaying = true,
+                    hasUserStartedPlayback = true,
+                    isAutoPlayPending = if (it.isLoadingStream) true else it.isAutoPlayPending
+                )
+            }
             return
+        }
+        if (state.isLoadingStream) {
+            _uiState.update { it.copy(isAutoPlayPending = true, hasUserStartedPlayback = true) }
         }
         if (activeDeck.playbackState == Player.STATE_ENDED) {
             activeDeck.seekTo(0L)
@@ -3549,7 +3604,9 @@ class PlayerController(
     private fun pauseInternal(abandonFocus: Boolean) {
         if (castManager.isConnected) {
             castManager.sendCommand(CastCommand.Pause)
-            _uiState.update { if (it.isPlaying) it.copy(isPlaying = false) else it }
+            _uiState.update {
+                if (it.isPlaying || it.isAutoPlayPending) it.copy(isPlaying = false, isAutoPlayPending = false) else it
+            }
             return
         }
         activeDeck.pause()
@@ -3558,7 +3615,9 @@ class PlayerController(
         if (abandonFocus) {
             abandonAudioFocus()
         }
-        _uiState.update { if (it.isPlaying) it.copy(isPlaying = false) else it }
+        _uiState.update {
+            if (it.isPlaying || it.isAutoPlayPending) it.copy(isPlaying = false, isAutoPlayPending = false) else it
+        }
     }
 
     fun play() {
@@ -3593,12 +3652,13 @@ class PlayerController(
         clearPreload(stopStandbyDeck = true)
         if (castManager.isConnected) {
             castManager.sendCommand(CastCommand.Stop)
-            _uiState.update { it.copy(isPlaying = false, isBuffering = false) }
+            _uiState.update { it.copy(isPlaying = false, isBuffering = false, isAutoPlayPending = false) }
             return
         }
         activeDeck.stop()
         unregisterNoisyReceiver()
         abandonAudioFocus()
+        _uiState.update { it.copy(isPlaying = false, isBuffering = false, isAutoPlayPending = false) }
     }
 
     fun seekTo(positionMs: Long) {
@@ -4383,6 +4443,7 @@ class PlayerController(
                 hasUserStartedPlayback = true,
                 isBuffering = activeDeck.playbackState == Player.STATE_BUFFERING,
                 isLoadingStream = false,
+                isAutoPlayPending = false,
                 positionMs = activeDeck.currentPosition.coerceAtLeast(0L),
                 bufferedPositionMs = activeDeck.bufferedPosition.coerceAtLeast(0L),
                 durationMs = durMs,
@@ -4686,7 +4747,8 @@ class PlayerController(
             it.copy(
                 isPlaying = false,
                 isBuffering = false,
-                isLoadingStream = false
+                isLoadingStream = false,
+                isAutoPlayPending = false
             )
         }
         if (item == null || item.isPlaylist) return
@@ -4710,7 +4772,12 @@ class PlayerController(
                         )
                         _uiState.update { cur ->
                             if (cur.currentItem?.id == item.id) {
-                                cur.copy(isOffline = true, isLoadingStream = false, isPlaying = false)
+                                cur.copy(
+                                    isOffline = true,
+                                    isLoadingStream = false,
+                                    isAutoPlayPending = false,
+                                    isPlaying = false
+                                )
                             } else cur
                         }
                     }
@@ -4782,6 +4849,7 @@ class PlayerController(
                             isPlaying = hello.activeIsPlaying,
                             isBuffering = hello.activeIsBuffering,
                             isLoadingStream = false,
+                            isAutoPlayPending = false,
                             playbackSpeed = speed,
                             showRomaji = hello.activeShowRomaji,
                             errorMessage = null
@@ -4817,7 +4885,13 @@ class PlayerController(
                 castResumePositionOnConnect = 0L
                 castResumeShouldPlayOnConnect = false
                 clearPendingCastLoad()
-                _uiState.update { it.copy(isBuffering = false, isLoadingStream = false) }
+                _uiState.update {
+                    it.copy(
+                        isBuffering = false,
+                        isLoadingStream = false,
+                        isAutoPlayPending = false
+                    )
+                }
                 return
             }
             CastConnectAction.PUSH_PHONE_TRACK -> Unit
@@ -4897,7 +4971,14 @@ class PlayerController(
             } catch (t: Throwable) {
                 clearPendingCastLoad(pushNonce)
                 logger.warn("PlayerController", "Failed to transfer playback to Cast device", t)
-                _uiState.update { it.copy(isLoadingStream = false, isBuffering = false, errorMessage = t.message) }
+                _uiState.update {
+                    it.copy(
+                        isLoadingStream = false,
+                        isAutoPlayPending = false,
+                        isBuffering = false,
+                        errorMessage = t.message
+                    )
+                }
             }
         }
     }
@@ -4915,7 +4996,7 @@ class PlayerController(
                 if (event.isIdle) {
                     clearConfirmedTvTrack()
                     if (pendingCastLoadNonce == 0L && item != null && state.isPlaying) {
-                        _uiState.update { it.copy(isPlaying = false, isBuffering = false) }
+                        _uiState.update { it.copy(isPlaying = false, isBuffering = false, isAutoPlayPending = false) }
                     }
                     return
                 }
@@ -4954,12 +5035,14 @@ class PlayerController(
                         val clearPrompt = (!cur.isLoadingStream || event.isPlaying) &&
                             cur.resumePromptPositionMs != null &&
                             event.positionMs >= cur.resumePromptPositionMs
+                        val nextLoading = if (event.isPlaying || event.durationMs > 0L) false else cur.isLoadingStream
                         cur.copy(
                             positionMs = event.positionMs,
                             durationMs = effDur,
                             isPlaying = event.isPlaying,
                             isBuffering = event.isBuffering,
-                            isLoadingStream = if (event.isPlaying || event.durationMs > 0L) false else cur.isLoadingStream,
+                            isLoadingStream = nextLoading,
+                            isAutoPlayPending = if (nextLoading) cur.isAutoPlayPending else false,
                             currentSubtitleText = subText,
                             resumePromptPositionMs = if (clearPrompt) null else cur.resumePromptPositionMs
                         )
@@ -5042,7 +5125,14 @@ class PlayerController(
                     cachedVideoInfo = null
                     activeCastStream = null
                     val retryNonce = beginPendingCastLoad()
-                    _uiState.update { it.copy(isLoadingStream = true, isBuffering = false, errorMessage = null) }
+                    _uiState.update {
+                        it.copy(
+                            isLoadingStream = true,
+                            isAutoPlayPending = shouldPlay,
+                            isBuffering = false,
+                            errorMessage = null
+                        )
+                    }
                     loadJob = scope.launch {
                         try {
                             val liveOverride = withContext(Dispatchers.IO) {
@@ -5077,6 +5167,7 @@ class PlayerController(
                     it.copy(
                         isBuffering = false,
                         isLoadingStream = false,
+                        isAutoPlayPending = false,
                         errorMessage = event.message
                     )
                 }
@@ -5219,6 +5310,7 @@ class PlayerController(
                 isBuffering = hello.activeIsBuffering,
                 hasUserStartedPlayback = true,
                 isLoadingStream = false,
+                isAutoPlayPending = false,
                 playbackSpeed = speed,
                 showRomaji = hello.activeShowRomaji,
                 availableVideoQualities = if (sameTrack) cur.availableVideoQualities else emptyList(),
@@ -5369,6 +5461,7 @@ class PlayerController(
                 hasUserStartedPlayback = true,
                 isBuffering = false,
                 isLoadingStream = false,
+                isAutoPlayPending = false,
                 positionMs = preloaded.startPositionMs,
                 bufferedPositionMs = 0L,
                 durationMs = durMs,
@@ -5522,6 +5615,7 @@ class PlayerController(
                 else cur.copy(
                     isOffline = true,
                     isLoadingStream = false,
+                    isAutoPlayPending = false,
                     isBuffering = false,
                     errorMessage = "Impossible d'exposer le média local sur le réseau Wi-Fi"
                 )
@@ -5552,6 +5646,7 @@ class PlayerController(
             else cur.copy(
                 isOffline = true,
                 isLoadingStream = false,
+                isAutoPlayPending = false,
                 isBuffering = true,
                 isPlaying = autoPlay,
                 hasUserStartedPlayback = cur.hasUserStartedPlayback || autoPlay,

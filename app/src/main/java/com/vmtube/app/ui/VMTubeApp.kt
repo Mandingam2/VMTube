@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -38,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,6 +61,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -79,6 +84,7 @@ import com.vmtube.app.core.model.LikeRating
 import com.vmtube.app.core.model.LocalPlaylist
 import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.model.MediaKind
+import com.vmtube.app.core.model.MediaSearchPage
 import com.vmtube.app.core.model.MusicSearchFilter
 import com.vmtube.app.core.model.PlaybackMode
 import com.vmtube.app.core.model.PlaylistDetails
@@ -296,6 +302,33 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private inline fun <T> withBackgroundLoadTracking(label: String, block: () -> T): T {
+        val token = app.beginBackgroundContentLoad(label)
+        return try {
+            block()
+        } finally {
+            app.endBackgroundContentLoad(token)
+        }
+    }
+
+    fun resumeInterruptedContentLoads() {
+        val curPlaylist = _playlistState.value
+        val openDetails = curPlaylist.details
+        if (curPlaylist.isOpen &&
+            !curPlaylist.isLoading &&
+            !curPlaylist.isLoadingMore &&
+            openDetails != null &&
+            !openDetails.isLocal &&
+            !openDetails.continuationToken.isNullOrBlank()
+        ) {
+            loadMorePlaylistItems()
+        }
+        val curHome = _homeState.value
+        if (curHome.shelves.isEmpty() && !curHome.isLoading && !curHome.errorMessage.isNullOrBlank()) {
+            loadHomeFeed(force = true, userInitiated = false)
+        }
+    }
+
     /**
      * Automatically repairs sessions captured by earlier builds that mixed `.google.com`
      * / `accounts.google.com` cookies into YouTube's cookie header by extracting clean
@@ -485,6 +518,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
         homeLoadJob = viewModelScope.launch {
             val curSettings = settingsRepo.current()
             val strs = stringsForLanguage(curSettings.language)
+            withBackgroundLoadTracking(strs.backgroundContentLoadingNotif) {
             val isPrivate = curSettings.privateBrowsingEnabled
             val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(curSettings.googleCookieHeader, isPrivate)
             val recoMode = curSettings.recommendationMode
@@ -782,6 +816,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }
+            }
         }
     }
 
@@ -794,9 +829,10 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
         _homeState.update { it.copy(isLoadingMore = true) }
         homeMoreJob?.cancel()
         homeMoreJob = viewModelScope.launch {
+            val curSettings = settingsRepo.current()
+            val strs = stringsForLanguage(curSettings.language)
+            withBackgroundLoadTracking(strs.backgroundContentLoadingNotif) {
             try {
-                val curSettings = settingsRepo.current()
-                val strs = stringsForLanguage(curSettings.language)
                 val isPrivate = curSettings.privateBrowsingEnabled
                 val recoMode = curSettings.recommendationMode
                 val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(curSettings.googleCookieHeader, isPrivate)
@@ -902,6 +938,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                     if (token != homeLoadGeneration.get()) state
                     else state.copy(isLoadingMore = false, canLoadMore = false)
                 }
+            }
             }
         }
     }
@@ -1154,6 +1191,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 val curSettings = settings.value
                 searchJob = viewModelScope.launch {
+                    withBackgroundLoadTracking(stringsForLanguage(curSettings.language).backgroundContentLoadingNotif) {
                     _searchState.update {
                         it.copy(
                             query = trimmed,
@@ -1205,6 +1243,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         }
                     }
+                    }
                 }
             }
         }
@@ -1221,6 +1260,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
         searchMoreJob?.cancel()
         searchMoreJob = viewModelScope.launch {
             val curSettings = settingsRepo.current()
+            withBackgroundLoadTracking(stringsForLanguage(curSettings.language).backgroundContentLoadingNotif) {
             val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(
                 curSettings.googleCookieHeader,
                 curSettings.privateBrowsingEnabled
@@ -1284,6 +1324,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                     isLoadingMore = false
                 )
             }
+            }
         }
     }
 
@@ -1317,6 +1358,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
         val generation = playlistGeneration.incrementAndGet()
         val curSettings = settings.value
         playlistJob = viewModelScope.launch {
+            withBackgroundLoadTracking(stringsForLanguage(curSettings.language).backgroundPlaylistLoadingNotif) {
             _playlistState.value = PlaylistUiState(isOpen = true, isLoading = true, contentMode = mode)
             val effectiveCookie = PrivacyPolicy.effectiveGoogleCookie(
                 curSettings.googleCookieHeader,
@@ -1362,6 +1404,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                     errorMessage = err.message ?: "Playlist error"
                 )
             }
+            }
         }
     }
 
@@ -1373,6 +1416,8 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
         val initialToken = initialDetails.continuationToken?.takeIf { it.isNotBlank() } ?: return
         playlistMoreJob?.cancel()
         playlistMoreJob = viewModelScope.launch {
+            val notifLabel = stringsForLanguage(settingsRepo.current().language).backgroundPlaylistLoadingNotif
+            withBackgroundLoadTracking(notifLabel) {
             val tagForThisPlaylist = "playlist:${initialDetails.id}:$generation"
             val seenIds = initialDetails.items.mapTo(HashSet()) { it.id }
             val seenTokens = hashSetOf<String>()
@@ -1391,19 +1436,36 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                         curSettings.googleCookieHeader,
                         curSettings.privateBrowsingEnabled
                     )
-                    val page = runCatching {
-                        app.innertubeClient.fetchPlaylistContinuation(
-                            continuationToken = nextToken!!,
-                            mode = mode,
-                            language = curSettings.language,
-                            cookieHeader = effectiveCookie
-                        )
-                    }.getOrElse { err ->
+                    var page: MediaSearchPage? = null
+                    var lastErr: Throwable? = null
+                    for (attempt in 0..2) {
+                        if (generation != playlistGeneration.get()) return@launch
+                        if (attempt > 0) {
+                            delay(if (attempt == 1) 1_200L else 2_500L)
+                            if (generation != playlistGeneration.get()) return@launch
+                        }
+                        val res = runCatching {
+                            app.innertubeClient.fetchPlaylistContinuation(
+                                continuationToken = nextToken!!,
+                                mode = mode,
+                                language = curSettings.language,
+                                cookieHeader = effectiveCookie
+                            )
+                        }
+                        if (res.isSuccess) {
+                            page = res.getOrThrow()
+                            lastErr = null
+                            break
+                        }
+                        val err = res.exceptionOrNull()
                         if (err is CancellationException) throw err
+                        lastErr = err
+                    }
+                    if (page == null) {
                         logger.warn(
                             "Playlist",
                             "Auto-pagination paused at page $pageCount for ${initialDetails.id}",
-                            err
+                            lastErr
                         )
                         if (generation == playlistGeneration.get()) {
                             _playlistState.update { state ->
@@ -1467,6 +1529,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                         if (state.isLoadingMore) state.copy(isLoadingMore = false) else state
                     }
                 }
+            }
             }
         }
     }
@@ -1878,6 +1941,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val curSettings = settingsRepo.current()
             val cookie = curSettings.googleCookieHeader ?: return@launch
+            withBackgroundLoadTracking(stringsForLanguage(curSettings.language).backgroundContentLoadingNotif) {
             _googleSync.update { it.copy(isSyncing = true) }
             var sawAuthError = false
             val histDeferred = async {
@@ -1914,6 +1978,7 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
                 syncedHistory = syncedHistory,
                 syncedPlaylists = syncedPlaylists
             )
+            }
         }
     }
 
@@ -1972,6 +2037,37 @@ fun VMTubeApp(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    var isIgnoringBatteryOptimizations by remember {
+        mutableStateOf(
+            context.getSystemService(PowerManager::class.java)
+                ?.isIgnoringBatteryOptimizations(context.packageName) == true
+        )
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var handledInitialLifecycleStart by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    if (handledInitialLifecycleStart) {
+                        vm.resumeInterruptedContentLoads()
+                    } else {
+                        handledInitialLifecycleStart = true
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    isIgnoringBatteryOptimizations = context.getSystemService(PowerManager::class.java)
+                        ?.isIgnoringBatteryOptimizations(context.packageName) == true
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     var activeTab by remember { mutableIntStateOf(0) } // 0=Home, 1=Search, 2=Library, 3=Settings
     val playerExpandProgress = remember { Animatable(0f) }
@@ -2783,6 +2879,33 @@ fun VMTubeApp(
                                                 context.startActivity(
                                                     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
                                                 )
+                                            }
+                                        }
+                                    },
+                                    isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+                                    onOpenBatteryOptimizationSettings = {
+                                        val pkgUri = Uri.parse("package:${context.packageName}")
+                                        val opened = if (!isIgnoringBatteryOptimizations) {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, pkgUri)
+                                                )
+                                            }.isSuccess
+                                        } else {
+                                            false
+                                        }
+                                        if (!opened) {
+                                            val fallback = runCatching {
+                                                context.startActivity(
+                                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                                )
+                                            }.isSuccess
+                                            if (!fallback) {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+                                                    )
+                                                }
                                             }
                                         }
                                     }

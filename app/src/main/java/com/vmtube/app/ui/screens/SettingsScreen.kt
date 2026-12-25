@@ -331,6 +331,12 @@ internal fun buildSettingsSearchEntries(strings: AppStrings): List<SettingsSearc
         title = strings.defaultLinksTitle,
         subtitle = strings.defaultLinksDesc,
         keywords = "liens par defaut default links ouvrir youtube youtu.be"
+    ),
+    SettingsSearchEntry(
+        category = SettingsCategory.SYSTEM,
+        title = strings.backgroundLoadingTitle,
+        subtitle = strings.backgroundLoadingDesc,
+        keywords = "arriere-plan background batterie battery miui hyperos optimisation chargement veille"
     )
 )
 
@@ -419,7 +425,9 @@ fun SettingsScreen(
     onOpenUpdateDialog: () -> Unit,
     onUpdateYtDlp: () -> Unit,
     onOpenLogs: () -> Unit,
-    onOpenDefaultLinksSettings: () -> Unit = {}
+    onOpenDefaultLinksSettings: () -> Unit = {},
+    isIgnoringBatteryOptimizations: Boolean = false,
+    onOpenBatteryOptimizationSettings: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     var activeCategory by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
@@ -721,7 +729,9 @@ fun SettingsScreen(
                                         engineState = engineState,
                                         onUpdateYtDlp = onUpdateYtDlp,
                                         onOpenLogs = onOpenLogs,
-                                        onOpenDefaultLinksSettings = onOpenDefaultLinksSettings
+                                        onOpenDefaultLinksSettings = onOpenDefaultLinksSettings,
+                                        isIgnoringBatteryOptimizations = isIgnoringBatteryOptimizations,
+                                        onOpenBatteryOptimizationSettings = onOpenBatteryOptimizationSettings
                                     )
                                 }
                             }
@@ -2063,7 +2073,9 @@ private fun MaintenanceSettingsCard(
     engineState: EngineState,
     onUpdateYtDlp: () -> Unit,
     onOpenLogs: () -> Unit,
-    onOpenDefaultLinksSettings: () -> Unit
+    onOpenDefaultLinksSettings: () -> Unit,
+    isIgnoringBatteryOptimizations: Boolean,
+    onOpenBatteryOptimizationSettings: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     SettingsCard(title = strings.settingsMaintenanceSection) {
@@ -2145,6 +2157,47 @@ private fun MaintenanceSettingsCard(
             Icon(Icons.Rounded.OpenInNew, null, Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text(strings.defaultLinksBtn)
+        }
+
+        HorizontalDivider()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = strings.backgroundLoadingTitle,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp)
+            )
+            Text(
+                text = if (isIgnoringBatteryOptimizations) {
+                    strings.backgroundLoadingUnrestricted
+                } else {
+                    strings.backgroundLoadingOptimized
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (isIgnoringBatteryOptimizations) SuccessGreen else MaterialTheme.colorScheme.error
+            )
+        }
+        Text(
+            text = strings.backgroundLoadingDesc,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedButton(onClick = onOpenBatteryOptimizationSettings) {
+            Icon(Icons.Rounded.OpenInNew, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = if (isIgnoringBatteryOptimizations) {
+                    strings.backgroundLoadingSettingsBtn
+                } else {
+                    strings.backgroundLoadingAllowBtn
+                }
+            )
         }
     }
 }

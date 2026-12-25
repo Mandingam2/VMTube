@@ -28,6 +28,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -36,10 +39,20 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class VMTubeApplication : Application(), SingletonImageLoader.Factory {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val contentLoadLock = Any()
+    private val contentLoadSeq = AtomicLong(0L)
+    private val activeContentLoads = LinkedHashMap<Long, String>()
+
+    private val _isAppInForeground = MutableStateFlow(true)
+    val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+
+    private val _backgroundContentLoadLabel = MutableStateFlow<String?>(null)
+    val backgroundContentLoadLabel: StateFlow<String?> = _backgroundContentLoadLabel.asStateFlow()
 
     lateinit var appLogger: AppLogger
         private set
@@ -171,6 +184,32 @@ class VMTubeApplication : Application(), SingletonImageLoader.Factory {
             .networkCachePolicy(CachePolicy.ENABLED)
             .crossfade(120)
             .build()
+    }
+
+    fun setAppInForeground(foreground: Boolean) {
+        _isAppInForeground.value = foreground
+    }
+
+    fun beginBackgroundContentLoad(label: String): Long {
+        val token = contentLoadSeq.incrementAndGet()
+        val latestLabel = synchronized(contentLoadLock) {
+            activeContentLoads[token] = label
+            activeContentLoads.values.lastOrNull()
+        }
+        _backgroundContentLoadLabel.value = latestLabel
+        return token
+    }
+
+    fun endBackgroundContentLoad(token: Long) {
+        val nextLabel = synchronized(contentLoadLock) {
+            activeContentLoads.remove(token)
+            activeContentLoads.values.lastOrNull()
+        }
+        _backgroundContentLoadLabel.value = nextLabel
+    }
+
+    fun hasActiveBackgroundContentLoad(): Boolean = synchronized(contentLoadLock) {
+        activeContentLoads.isNotEmpty()
     }
 
     companion object {
