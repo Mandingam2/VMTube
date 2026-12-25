@@ -6,7 +6,6 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -68,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -76,6 +76,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -86,6 +87,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -707,15 +709,13 @@ private fun TvMusicStage(
 
     val lyricsLines = state.lyrics?.lines.orEmpty()
     val hasDisplayableLyrics = state.showLyricsOnTv && lyricsLines.isNotEmpty()
-    val artworkSize by animateDpAsState(
-        targetValue = if (hasDisplayableLyrics) 256.dp else 320.dp,
-        animationSpec = tween(durationMillis = 420),
-        label = "tv_artwork_size"
-    )
 
     BoxWithConstraints(
         modifier = Modifier.fillMaxSize()
     ) {
+        val screenWidth = maxWidth
+        val screenHeight = maxHeight
+
         TvAppleMusicMeshBackground(
             palette = state.palette,
             isPlaying = state.isPlaying,
@@ -733,172 +733,276 @@ private fun TvMusicStage(
                 .padding(top = 32.dp, end = 48.dp)
         )
 
-        // Main center stage: Rounded artwork (left/center) + Synced Lyrics/Romaji (right)
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(start = 52.dp, end = 52.dp, top = 42.dp, bottom = 118.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = if (hasDisplayableLyrics) Arrangement.spacedBy(44.dp) else Arrangement.Center
-        ) {
-            AnimatedContent(
-                targetState = track.artworkUrl,
-                transitionSpec = {
-                    (fadeIn(tween(340)) + slideInHorizontally(tween(340)) { it / 8 }) togetherWith
-                        (fadeOut(tween(240)) + slideOutHorizontally(tween(240)) { -it / 8 })
-                },
-                label = "tv_music_cover"
-            ) { artUrl ->
-                Surface(
-                    shape = RoundedCornerShape(26.dp),
-                    color = Color.Black.copy(alpha = 0.35f),
+        AnimatedContent(
+            targetState = hasDisplayableLyrics,
+            transitionSpec = {
+                fadeIn(tween(320)) togetherWith fadeOut(tween(240))
+            },
+            label = "tv_music_layout",
+            modifier = Modifier.fillMaxSize()
+        ) { withLyrics ->
+            if (withLyrics) {
+                val leftColWidth = (screenWidth * 0.32f).coerceIn(248.dp, 340.dp)
+                val coverSize = (screenHeight * 0.44f)
+                    .coerceIn(196.dp, 268.dp)
+                    .coerceAtMost(leftColWidth)
+
+                Row(
                     modifier = Modifier
-                        .size(artworkSize)
-                        .shadow(22.dp, RoundedCornerShape(26.dp))
-                        .clip(RoundedCornerShape(26.dp))
-                        .border(
-                            width = 1.dp,
-                            color = Color.White.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(26.dp)
-                        )
+                        .fillMaxSize()
+                        .padding(horizontal = 52.dp, vertical = 34.dp),
+                    horizontalArrangement = Arrangement.spacedBy(48.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (artUrl.isNotBlank()) {
-                        AsyncImage(
-                            model = artUrl,
-                            contentDescription = track.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = null,
-                                tint = accent,
-                                modifier = Modifier.size(84.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            AnimatedVisibility(
-                visible = hasDisplayableLyrics,
-                enter = fadeIn(tween(350)),
-                exit = fadeOut(tween(250)),
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-            ) {
-                state.lyrics?.let { lyr ->
-                    TvLyricsColumn(
-                        lyrics = lyr,
-                        activeIndex = state.activeLyricIndex,
-                        showRomaji = state.showRomaji,
-                        accent = accent
-                    )
-                }
-            }
-        }
-
-        // Bottom-left: status + timeline + progress bar
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 52.dp, bottom = 36.dp)
-                .widthIn(min = 260.dp, max = 380.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (state.isBuffering) {
-                    CircularProgressIndicator(
-                        color = accent,
-                        strokeWidth = 2.5.dp,
-                        modifier = Modifier.size(18.dp)
-                    )
-                } else if (!state.isPlaying) {
-                    Surface(
-                        color = Color.White.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(50)
+                    Column(
+                        modifier = Modifier.width(leftColWidth),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.Start
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Pause,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(14.dp)
-                            )
+                        TvArtworkCard(
+                            artworkUrl = track.artworkUrl,
+                            title = track.title,
+                            size = coverSize,
+                            accent = accent,
+                            cornerRadius = 22.dp
+                        )
+                        Spacer(Modifier.height(18.dp))
+                        Text(
+                            text = track.title,
+                            color = Color.White,
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            lineHeight = 26.sp,
+                            textAlign = TextAlign.Start,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (track.author.isNotBlank()) {
                             Text(
-                                text = "En pause",
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                text = track.author,
+                                color = Color.White.copy(alpha = 0.86f),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Start,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        track.album?.takeIf { it.isNotBlank() }?.let { albumName ->
+                            Text(
+                                text = albumName,
+                                color = Color.White.copy(alpha = 0.64f),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Normal,
+                                textAlign = TextAlign.Start,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        TvPlaybackProgressBlock(
+                            state = state,
+                            accent = accent,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        state.lyrics?.let { lyr ->
+                            TvLyricsColumn(
+                                lyrics = lyr,
+                                activeIndex = state.activeLyricIndex,
+                                showRomaji = state.showRomaji,
+                                accent = accent
                             )
                         }
                     }
                 }
-                Text(
-                    text = "${formatTvTime(state.positionMs)} / ${formatTvTime(state.durationMs)}",
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-            TvProgressBar(
-                positionMs = state.positionMs,
-                durationMs = state.durationMs,
-                accent = accent
-            )
-        }
+            } else {
+                val coverSize = (screenHeight * 0.56f).coerceIn(260.dp, 320.dp)
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 52.dp, end = 52.dp, top = 42.dp, bottom = 118.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        TvArtworkCard(
+                            artworkUrl = track.artworkUrl,
+                            title = track.title,
+                            size = coverSize,
+                            accent = accent,
+                            cornerRadius = 26.dp
+                        )
+                    }
 
-        // Bottom-right: Title, Author, Album (requested bottom-right placement)
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 52.dp, bottom = 34.dp)
-                .widthIn(max = 540.dp),
-            horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = track.title,
-                color = Color.White,
-                fontSize = 26.sp,
-                fontWeight = FontWeight.ExtraBold,
-                textAlign = TextAlign.End,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (track.author.isNotBlank()) {
-                Text(
-                    text = track.author,
-                    color = Color.White.copy(alpha = 0.86f),
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Medium,
-                    textAlign = TextAlign.End,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            track.album?.takeIf { it.isNotBlank() }?.let { albumName ->
-                Text(
-                    text = albumName,
-                    color = Color.White.copy(alpha = 0.64f),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Normal,
-                    textAlign = TextAlign.End,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                    TvPlaybackProgressBlock(
+                        state = state,
+                        accent = accent,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 52.dp, bottom = 36.dp)
+                            .widthIn(min = 260.dp, max = 380.dp)
+                    )
+
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 52.dp, bottom = 34.dp)
+                            .widthIn(max = 540.dp),
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = track.title,
+                            color = Color.White,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            textAlign = TextAlign.End,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (track.author.isNotBlank()) {
+                            Text(
+                                text = track.author,
+                                color = Color.White.copy(alpha = 0.86f),
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        track.album?.takeIf { it.isNotBlank() }?.let { albumName ->
+                            Text(
+                                text = albumName,
+                                color = Color.White.copy(alpha = 0.64f),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Normal,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun TvArtworkCard(
+    artworkUrl: String,
+    title: String,
+    size: Dp,
+    accent: Color,
+    cornerRadius: Dp = 26.dp
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    AnimatedContent(
+        targetState = artworkUrl,
+        transitionSpec = {
+            (fadeIn(tween(340)) + slideInHorizontally(tween(340)) { it / 8 }) togetherWith
+                (fadeOut(tween(240)) + slideOutHorizontally(tween(240)) { -it / 8 })
+        },
+        label = "tv_music_cover"
+    ) { artUrl ->
+        Surface(
+            shape = shape,
+            color = Color.Black.copy(alpha = 0.35f),
+            modifier = Modifier
+                .size(size)
+                .shadow(22.dp, shape)
+                .clip(shape)
+                .border(
+                    width = 1.dp,
+                    color = Color.White.copy(alpha = 0.14f),
+                    shape = shape
+                )
+        ) {
+            if (artUrl.isNotBlank()) {
+                AsyncImage(
+                    model = artUrl,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.MusicNote,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(84.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvPlaybackProgressBlock(
+    state: TvReceiverUiState,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (state.isBuffering) {
+                CircularProgressIndicator(
+                    color = accent,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(18.dp)
+                )
+            } else if (!state.isPlaying) {
+                Surface(
+                    color = Color.White.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(50)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Pause,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "En pause",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+            Text(
+                text = "${formatTvTime(state.positionMs)} / ${formatTvTime(state.durationMs)}",
+                color = Color.White.copy(alpha = 0.72f),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        TvProgressBar(
+            positionMs = state.positionMs,
+            durationMs = state.durationMs,
+            accent = accent
+        )
     }
 }
 
@@ -937,9 +1041,23 @@ private fun TvLyricsColumn(
 
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(vertical = 28.dp),
+            contentPadding = PaddingValues(top = 36.dp, bottom = 52.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                .drawWithContent {
+                    drawContent()
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.00f to Color.Transparent,
+                            0.11f to Color.Black,
+                            0.86f to Color.Black,
+                            1.00f to Color.Transparent
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                }
         ) {
             itemsIndexed(lyrics.lines) { idx, line ->
                 val isActive = idx == activeIndex
