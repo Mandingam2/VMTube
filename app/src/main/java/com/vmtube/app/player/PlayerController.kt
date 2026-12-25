@@ -977,6 +977,32 @@ class PlayerController(
         }
     }
 
+    suspend fun adoptSyncedPlaybackSessionIfIdle(
+        session: SavedPlaybackSession,
+        force: Boolean = false
+    ): Boolean {
+        if (session.currentItem.id.isBlank()) return false
+        return withContext(Dispatchers.Main.immediate) {
+            val cur = _uiState.value
+            if (!force && (cur.isPlaying || cur.hasUserStartedPlayback || castManager.isConnected)) {
+                return@withContext false
+            }
+            val queue = session.queue.ifEmpty { listOf(session.currentItem) }
+            val safeIdx = session.queueIndex.coerceIn(0, (queue.size - 1).coerceAtLeast(0))
+            playItem(
+                item = session.currentItem,
+                preferredMode = session.playbackMode,
+                queue = queue,
+                startIndex = safeIdx,
+                startPositionMs = session.positionMs.coerceAtLeast(0L),
+                autoPlay = false,
+                queueOrigins = session.queueOrigins,
+                useSavedProgress = false
+            )
+            true
+        }
+    }
+
     fun playItem(
         item: MediaItem,
         preferredMode: PlaybackMode? = null,

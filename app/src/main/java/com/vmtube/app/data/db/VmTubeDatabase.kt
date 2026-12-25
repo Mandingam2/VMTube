@@ -8,15 +8,20 @@ import com.vmtube.app.core.model.ContentMode
 import com.vmtube.app.core.model.CounterpartOverride
 import com.vmtube.app.core.model.DownloadedMedia
 import com.vmtube.app.core.model.LocalPlaylist
+import com.vmtube.app.core.model.LocalPlaylistItemRecord
+import com.vmtube.app.core.model.LocalPlaylistRecord
 import com.vmtube.app.core.model.MediaItem
 import com.vmtube.app.core.model.PlaybackMode
 import com.vmtube.app.core.model.SubtitleCue
 import com.vmtube.app.core.model.SubtitleTrackOption
+import com.vmtube.app.core.model.SyncTombstone
 import com.vmtube.app.core.model.SyncedLyrics
+import com.vmtube.app.core.model.VMTubeSyncConfig
 import com.vmtube.app.core.model.VideoWatchProgress
 import com.vmtube.app.core.model.WatchHistoryEntry
 import com.vmtube.app.core.util.CounterpartMatcher
 import com.vmtube.app.core.util.CounterpartOverridePolicy
+import com.vmtube.app.core.util.VMTubeSyncMerger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +51,9 @@ class VmTubeDatabase(context: Context) :
 
     private val _counterpartOverrides = MutableStateFlow<Map<String, CounterpartOverride>>(emptyMap())
     val counterpartOverrides: StateFlow<Map<String, CounterpartOverride>> = _counterpartOverrides.asStateFlow()
+
+    private val _syncMutationTick = MutableStateFlow(0L)
+    val syncMutationTick: StateFlow<Long> = _syncMutationTick.asStateFlow()
 
     init {
         refreshAllSync()
@@ -91,7 +99,8 @@ class VmTubeDatabase(context: Context) :
             CREATE TABLE local_playlists (
                 id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
@@ -115,6 +124,7 @@ class VmTubeDatabase(context: Context) :
         createLyricsAndSubtitlesTables(db)
         createWatchProgressTable(db)
         createCounterpartOverridesTable(db)
+        createSyncTables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -127,6 +137,40 @@ class VmTubeDatabase(context: Context) :
         if (oldVersion < 4) {
             createCounterpartOverridesTable(db)
         }
+        if (oldVersion < 5) {
+            upgradeToV5Sync(db)
+        }
+    }
+
+    private fun createSyncTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS sync_tombstones (
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                deleted_at INTEGER NOT NULL,
+                PRIMARY KEY (entity_type, entity_id)
+            )
+            """.trimIndent()
+        )
+    }
+
+    private fun upgradeToV5Sync(db: SQLiteDatabase) {
+        var hasUpdatedAt = false
+        db.rawQuery("PRAGMA table_info(local_playlists)", null).use { c ->
+            val nameIdx = c.getColumnIndex("name")
+            while (c.moveToNext()) {
+                if (nameIdx >= 0 && c.getString(nameIdx) == "updated_at") {
+                    hasUpdatedAt = true
+                    break
+                }
+            }
+        }
+        if (!hasUpdatedAt) {
+            db.execSQL("ALTER TABLE local_playlists ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE local_playlists SET updated_at = created_at WHERE updated_at = 0")
+        }
+        createSyncTables(db)
     }
 
     private fun createCounterpartOverridesTable(db: SQLiteDatabase) {
@@ -285,8 +329,54 @@ class VmTubeDatabase(context: Context) :
         }
     }
 
+    private fun bumpSyncMutationTick() {
+        _syncMutationTick.value = _syncMutationTick.value + 1L
+    }
+
+    private fun recordTombstoneLocked(
+        db: SQLiteDatabase,
+        type: String,
+        id: String,
+        deletedAt: Long
+    ) {
+        val values = ContentValues().apply {
+            put("entity_type", type)
+            put("entity_id", id)
+            put("deleted_at", deletedAt)
+        }
+        db.insertWithOnConflict("sync_tombstones", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    private fun deleteTombstoneLocked(
+        db: SQLiteDatabase,
+        type: String,
+        id: String
+    ) {
+        db.delete("sync_tombstones", "entity_type = ? AND entity_id = ?", arrayOf(type, id))
+    }
+
+    private fun maxTimestampAboveTombstone(
+        db: SQLiteDatabase,
+        type: String,
+        id: String,
+        candidateNow: Long
+    ): Long {
+        val existingDel = db.rawQuery(
+            "SELECT deleted_at FROM sync_tombstones WHERE entity_type = ? AND entity_id = ?",
+            arrayOf(type, id)
+        ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+        return maxOf(candidateNow, existingDel + 1L)
+    }
+
     suspend fun recordWatch(item: MediaItem) = withContext(Dispatchers.IO) {
         synchronized(writeLock) {
+            val db = writableDatabase
+            val now = maxTimestampAboveTombstone(
+                db,
+                VMTubeSyncConfig.TOMBSTONE_WATCH_HISTORY,
+                item.id,
+                System.currentTimeMillis()
+            )
             val values = ContentValues().apply {
                 put("media_id", item.id)
                 put("title", item.title)
@@ -297,31 +387,48 @@ class VmTubeDatabase(context: Context) :
                 }
                 put("thumbnail_url", item.thumbnailUrl)
                 put("content_mode", item.contentMode.name)
-                put("watched_at", System.currentTimeMillis())
+                put("watched_at", now)
             }
-            writableDatabase.insertWithOnConflict(
+            db.insertWithOnConflict(
                 "watch_history",
                 null,
                 values,
                 SQLiteDatabase.CONFLICT_REPLACE
             )
+            deleteTombstoneLocked(db, VMTubeSyncConfig.TOMBSTONE_WATCH_HISTORY, item.id)
             _history.value = queryHistorySync()
+            bumpSyncMutationTick()
         }
     }
 
     suspend fun removeWatchHistoryItem(mediaId: String) = withContext(Dispatchers.IO) {
         synchronized(writeLock) {
-            writableDatabase.delete("watch_history", "media_id = ?", arrayOf(mediaId))
+            val db = writableDatabase
+            db.delete("watch_history", "media_id = ?", arrayOf(mediaId))
+            recordTombstoneLocked(
+                db,
+                VMTubeSyncConfig.TOMBSTONE_WATCH_HISTORY,
+                mediaId,
+                System.currentTimeMillis()
+            )
             _history.value = queryHistorySync()
+            bumpSyncMutationTick()
         }
     }
 
     suspend fun clearWatchHistory() = withContext(Dispatchers.IO) {
         synchronized(writeLock) {
-            writableDatabase.delete("watch_history", null, null)
-            writableDatabase.delete("video_watch_progress", null, null)
+            val db = writableDatabase
+            db.delete("watch_history", null, null)
+            db.delete("video_watch_progress", null, null)
+            db.delete(
+                "sync_tombstones",
+                "entity_type = ?",
+                arrayOf(VMTubeSyncConfig.TOMBSTONE_WATCH_HISTORY)
+            )
             _history.value = emptyList()
             _watchProgress.value = emptyMap()
+            bumpSyncMutationTick()
         }
     }
 
@@ -347,6 +454,7 @@ class VmTubeDatabase(context: Context) :
                 SQLiteDatabase.CONFLICT_REPLACE
             )
             _watchProgress.value = queryWatchProgressSync()
+            bumpSyncMutationTick()
         }
     }
 
@@ -354,6 +462,7 @@ class VmTubeDatabase(context: Context) :
         synchronized(writeLock) {
             writableDatabase.delete("video_watch_progress", null, null)
             _watchProgress.value = emptyMap()
+            bumpSyncMutationTick()
         }
     }
 
@@ -391,9 +500,12 @@ class VmTubeDatabase(context: Context) :
                 put("id", id)
                 put("title", clean)
                 put("created_at", now)
+                put("updated_at", now)
             }
             writableDatabase.insertOrThrow("local_playlists", null, values)
+            deleteTombstoneLocked(writableDatabase, VMTubeSyncConfig.TOMBSTONE_PLAYLIST, id)
             _playlists.value = queryPlaylistsSync()
+            bumpSyncMutationTick()
             LocalPlaylist(id = id, title = clean, itemCount = 0, thumbnailUrl = "", createdAt = now)
         }
     }
@@ -402,27 +514,48 @@ class VmTubeDatabase(context: Context) :
         synchronized(writeLock) {
             val clean = newTitle.trim()
             if (clean.isEmpty()) return@withContext
-            val values = ContentValues().apply { put("title", clean) }
+            val values = ContentValues().apply {
+                put("title", clean)
+                put("updated_at", System.currentTimeMillis())
+            }
             writableDatabase.update("local_playlists", values, "id = ?", arrayOf(playlistId))
             _playlists.value = queryPlaylistsSync()
+            bumpSyncMutationTick()
         }
     }
 
     suspend fun deletePlaylist(playlistId: String) = withContext(Dispatchers.IO) {
         synchronized(writeLock) {
-            writableDatabase.delete("local_playlist_items", "playlist_id = ?", arrayOf(playlistId))
-            writableDatabase.delete("local_playlists", "id = ?", arrayOf(playlistId))
+            val db = writableDatabase
+            val now = System.currentTimeMillis()
+            db.delete("local_playlist_items", "playlist_id = ?", arrayOf(playlistId))
+            db.delete("local_playlists", "id = ?", arrayOf(playlistId))
+            db.delete(
+                "sync_tombstones",
+                "entity_type = ? AND entity_id LIKE ?",
+                arrayOf(VMTubeSyncConfig.TOMBSTONE_PLAYLIST_ITEM, "${playlistId}::%")
+            )
+            recordTombstoneLocked(db, VMTubeSyncConfig.TOMBSTONE_PLAYLIST, playlistId, now)
             _playlists.value = queryPlaylistsSync()
+            bumpSyncMutationTick()
         }
     }
 
     suspend fun addTrackToPlaylist(playlistId: String, item: MediaItem) = withContext(Dispatchers.IO) {
         synchronized(writeLock) {
+            val db = writableDatabase
             val nextPos = readableDatabase.rawQuery(
                 "SELECT COALESCE(MAX(position), -1) + 1 FROM local_playlist_items WHERE playlist_id = ?",
                 arrayOf(playlistId)
             ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
 
+            val itemKey = VMTubeSyncConfig.playlistItemTombstoneKey(playlistId, item.id)
+            val now = maxTimestampAboveTombstone(
+                db,
+                VMTubeSyncConfig.TOMBSTONE_PLAYLIST_ITEM,
+                itemKey,
+                System.currentTimeMillis()
+            )
             val values = ContentValues().apply {
                 put("playlist_id", playlistId)
                 put("media_id", item.id)
@@ -435,15 +568,21 @@ class VmTubeDatabase(context: Context) :
                 put("thumbnail_url", item.thumbnailUrl)
                 put("content_mode", item.contentMode.name)
                 put("position", nextPos)
-                put("added_at", System.currentTimeMillis())
+                put("added_at", now)
             }
-            writableDatabase.insertWithOnConflict(
+            db.insertWithOnConflict(
                 "local_playlist_items",
                 null,
                 values,
                 SQLiteDatabase.CONFLICT_REPLACE
             )
+            deleteTombstoneLocked(db, VMTubeSyncConfig.TOMBSTONE_PLAYLIST_ITEM, itemKey)
+            db.execSQL(
+                "UPDATE local_playlists SET updated_at = MAX(updated_at, ?) WHERE id = ?",
+                arrayOf<Any>(now, playlistId)
+            )
             _playlists.value = queryPlaylistsSync()
+            bumpSyncMutationTick()
         }
     }
 
@@ -456,11 +595,15 @@ class VmTubeDatabase(context: Context) :
                 "SELECT COALESCE(MAX(position), -1) + 1 FROM local_playlist_items WHERE playlist_id = ?",
                 arrayOf(playlistId)
             ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
-            val now = System.currentTimeMillis()
+            val baseNow = System.currentTimeMillis()
+            var maxTs = baseNow
             var added = 0
             db.beginTransaction()
             try {
                 for (item in valid) {
+                    val itemKey = VMTubeSyncConfig.playlistItemTombstoneKey(playlistId, item.id)
+                    val ts = maxTimestampAboveTombstone(db, VMTubeSyncConfig.TOMBSTONE_PLAYLIST_ITEM, itemKey, baseNow)
+                    if (ts > maxTs) maxTs = ts
                     val values = ContentValues().apply {
                         put("playlist_id", playlistId)
                         put("media_id", item.id)
@@ -473,7 +616,7 @@ class VmTubeDatabase(context: Context) :
                         put("thumbnail_url", item.thumbnailUrl)
                         put("content_mode", item.contentMode.name)
                         put("position", nextPos++)
-                        put("added_at", now)
+                        put("added_at", ts)
                     }
                     db.insertWithOnConflict(
                         "local_playlist_items",
@@ -481,25 +624,44 @@ class VmTubeDatabase(context: Context) :
                         values,
                         SQLiteDatabase.CONFLICT_REPLACE
                     )
+                    deleteTombstoneLocked(db, VMTubeSyncConfig.TOMBSTONE_PLAYLIST_ITEM, itemKey)
                     added++
                 }
+                db.execSQL(
+                    "UPDATE local_playlists SET updated_at = MAX(updated_at, ?) WHERE id = ?",
+                    arrayOf<Any>(maxTs, playlistId)
+                )
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
             }
             _playlists.value = queryPlaylistsSync()
+            bumpSyncMutationTick()
             added
         }
     }
 
     suspend fun removeTrackFromPlaylist(playlistId: String, mediaId: String) = withContext(Dispatchers.IO) {
         synchronized(writeLock) {
-            writableDatabase.delete(
+            val db = writableDatabase
+            val now = System.currentTimeMillis()
+            db.delete(
                 "local_playlist_items",
                 "playlist_id = ? AND media_id = ?",
                 arrayOf(playlistId, mediaId)
             )
+            recordTombstoneLocked(
+                db,
+                VMTubeSyncConfig.TOMBSTONE_PLAYLIST_ITEM,
+                VMTubeSyncConfig.playlistItemTombstoneKey(playlistId, mediaId),
+                now
+            )
+            db.execSQL(
+                "UPDATE local_playlists SET updated_at = MAX(updated_at, ?) WHERE id = ?",
+                arrayOf<Any>(now, playlistId)
+            )
             _playlists.value = queryPlaylistsSync()
+            bumpSyncMutationTick()
         }
     }
 
@@ -746,9 +908,22 @@ class VmTubeDatabase(context: Context) :
     suspend fun upsertCounterpartOverride(override: CounterpartOverride) = withContext(Dispatchers.IO) {
         if (override.mediaId.isBlank()) return@withContext
         synchronized(writeLock) {
+            val db = writableDatabase
             if (override.isEmpty) {
-                writableDatabase.delete("counterpart_overrides", "media_id = ?", arrayOf(override.mediaId))
+                db.delete("counterpart_overrides", "media_id = ?", arrayOf(override.mediaId))
+                recordTombstoneLocked(
+                    db,
+                    VMTubeSyncConfig.TOMBSTONE_COUNTERPART_OVERRIDE,
+                    override.mediaId,
+                    maxOf(override.updatedAt, System.currentTimeMillis())
+                )
             } else {
+                val ts = maxTimestampAboveTombstone(
+                    db,
+                    VMTubeSyncConfig.TOMBSTONE_COUNTERPART_OVERRIDE,
+                    override.mediaId,
+                    override.updatedAt
+                )
                 val values = ContentValues().apply {
                     put("media_id", override.mediaId)
                     put("audio_id", override.audioId?.takeIf { it.isNotBlank() })
@@ -756,16 +931,18 @@ class VmTubeDatabase(context: Context) :
                     put("video_id", override.videoId?.takeIf { it.isNotBlank() })
                     put("video_thumbnail_url", override.videoThumbnailUrl?.takeIf { it.isNotBlank() })
                     put("album", CounterpartMatcher.sanitizeAlbumName(override.album))
-                    put("updated_at", override.updatedAt)
+                    put("updated_at", ts)
                 }
-                writableDatabase.insertWithOnConflict(
+                db.insertWithOnConflict(
                     "counterpart_overrides",
                     null,
                     values,
                     SQLiteDatabase.CONFLICT_REPLACE
                 )
+                deleteTombstoneLocked(db, VMTubeSyncConfig.TOMBSTONE_COUNTERPART_OVERRIDE, override.mediaId)
             }
             _counterpartOverrides.value = queryCounterpartOverridesSync()
+            bumpSyncMutationTick()
         }
     }
 
@@ -775,10 +952,17 @@ class VmTubeDatabase(context: Context) :
     ) = withContext(Dispatchers.IO) {
         if (mediaId.isBlank()) return@withContext
         synchronized(writeLock) {
+            val db = writableDatabase
             val existing = _counterpartOverrides.value[mediaId]
             val remaining = CounterpartOverridePolicy.clearOverrideSide(existing, targetMode)
             if (remaining == null) {
-                writableDatabase.delete("counterpart_overrides", "media_id = ?", arrayOf(mediaId))
+                db.delete("counterpart_overrides", "media_id = ?", arrayOf(mediaId))
+                recordTombstoneLocked(
+                    db,
+                    VMTubeSyncConfig.TOMBSTONE_COUNTERPART_OVERRIDE,
+                    mediaId,
+                    System.currentTimeMillis()
+                )
             } else {
                 val values = ContentValues().apply {
                     put("media_id", remaining.mediaId)
@@ -789,12 +973,308 @@ class VmTubeDatabase(context: Context) :
                     put("album", CounterpartMatcher.sanitizeAlbumName(remaining.album))
                     put("updated_at", remaining.updatedAt)
                 }
-                writableDatabase.insertWithOnConflict(
+                db.insertWithOnConflict(
                     "counterpart_overrides",
                     null,
                     values,
                     SQLiteDatabase.CONFLICT_REPLACE
                 )
+                deleteTombstoneLocked(db, VMTubeSyncConfig.TOMBSTONE_COUNTERPART_OVERRIDE, mediaId)
+            }
+            _counterpartOverrides.value = queryCounterpartOverridesSync()
+            bumpSyncMutationTick()
+        }
+    }
+
+    suspend fun getWatchHistoryForSync(limit: Int = 500): List<WatchHistoryEntry> = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            val out = mutableListOf<WatchHistoryEntry>()
+            readableDatabase.rawQuery(
+                "SELECT * FROM watch_history ORDER BY watched_at DESC LIMIT ?",
+                arrayOf(limit.toString())
+            ).use { c ->
+                val durIdx = c.getColumnIndexOrThrow("duration_seconds")
+                val idIdx = c.getColumnIndexOrThrow("media_id")
+                val titleIdx = c.getColumnIndexOrThrow("title")
+                val authorIdx = c.getColumnIndexOrThrow("author")
+                val albumIdx = c.getColumnIndexOrThrow("album")
+                val thumbIdx = c.getColumnIndexOrThrow("thumbnail_url")
+                val modeIdx = c.getColumnIndexOrThrow("content_mode")
+                val watchedIdx = c.getColumnIndexOrThrow("watched_at")
+                while (c.moveToNext()) {
+                    val mode = runCatching { ContentMode.valueOf(c.getString(modeIdx)) }
+                        .getOrDefault(ContentMode.YOUTUBE)
+                    out += WatchHistoryEntry(
+                        mediaId = c.getString(idIdx),
+                        title = c.getString(titleIdx),
+                        author = c.getString(authorIdx),
+                        album = CounterpartMatcher.sanitizeAlbumName(c.getString(albumIdx)),
+                        durationSeconds = if (c.isNull(durIdx)) null else c.getLong(durIdx),
+                        thumbnailUrl = c.getString(thumbIdx),
+                        contentMode = mode,
+                        watchedAt = c.getLong(watchedIdx)
+                    )
+                }
+            }
+            out
+        }
+    }
+
+    suspend fun getWatchProgressForSync(): List<VideoWatchProgress> = withContext(Dispatchers.IO) {
+        synchronized(writeLock) { queryWatchProgressSync().values.toList() }
+    }
+
+    suspend fun getPlaylistsForSync(): List<LocalPlaylistRecord> = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            val out = mutableListOf<LocalPlaylistRecord>()
+            readableDatabase.rawQuery(
+                "SELECT id, title, created_at, updated_at FROM local_playlists ORDER BY created_at DESC",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val created = c.getLong(2)
+                    val updated = c.getLong(3)
+                    out += LocalPlaylistRecord(
+                        id = c.getString(0),
+                        title = c.getString(1),
+                        createdAt = created,
+                        updatedAt = if (updated > 0L) updated else created
+                    )
+                }
+            }
+            out
+        }
+    }
+
+    suspend fun getPlaylistItemsForSync(): List<LocalPlaylistItemRecord> = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            val out = mutableListOf<LocalPlaylistItemRecord>()
+            readableDatabase.rawQuery(
+                "SELECT playlist_id, media_id, position, title, author, album, duration_seconds, thumbnail_url, content_mode, added_at FROM local_playlist_items ORDER BY playlist_id ASC, position ASC, added_at ASC",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val duration = if (c.isNull(6)) null else c.getLong(6)
+                    val mode = runCatching { ContentMode.valueOf(c.getString(8)) }
+                        .getOrDefault(ContentMode.YOUTUBE)
+                    out += LocalPlaylistItemRecord(
+                        playlistId = c.getString(0),
+                        mediaId = c.getString(1),
+                        position = c.getInt(2),
+                        title = c.getString(3),
+                        author = c.getString(4),
+                        album = CounterpartMatcher.sanitizeAlbumName(c.getString(5)),
+                        durationSeconds = duration,
+                        thumbnailUrl = c.getString(7),
+                        contentMode = mode,
+                        addedAt = c.getLong(9)
+                    )
+                }
+            }
+            out
+        }
+    }
+
+    suspend fun getCounterpartOverridesForSync(): List<CounterpartOverride> = withContext(Dispatchers.IO) {
+        synchronized(writeLock) { queryCounterpartOverridesSync().values.toList() }
+    }
+
+    suspend fun getTombstonesForType(entityType: String): Map<String, Long> = withContext(Dispatchers.IO) {
+        synchronized(writeLock) {
+            val out = LinkedHashMap<String, Long>()
+            readableDatabase.rawQuery(
+                "SELECT entity_id, deleted_at FROM sync_tombstones WHERE entity_type = ?",
+                arrayOf(entityType)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out[c.getString(0)] = c.getLong(1)
+                }
+            }
+            out
+        }
+    }
+
+    suspend fun applyWatchHistoryMergePlan(plan: VMTubeSyncMerger.WatchHistoryMergePlan) = withContext(Dispatchers.IO) {
+        if (plan.upsertLocal.isEmpty() && plan.deleteLocalMediaIds.isEmpty() &&
+            plan.upsertTombstonesLocal.isEmpty() && plan.deleteTombstonesLocal.isEmpty()
+        ) return@withContext
+        synchronized(writeLock) {
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                for (mediaId in plan.deleteLocalMediaIds) {
+                    db.delete("watch_history", "media_id = ?", arrayOf(mediaId))
+                }
+                for (entry in plan.upsertLocal) {
+                    val values = ContentValues().apply {
+                        put("media_id", entry.mediaId)
+                        put("title", entry.title)
+                        put("author", entry.author)
+                        put("album", CounterpartMatcher.sanitizeAlbumName(entry.album))
+                        if (entry.durationSeconds != null) {
+                            put("duration_seconds", entry.durationSeconds)
+                        } else {
+                            putNull("duration_seconds")
+                        }
+                        put("thumbnail_url", entry.thumbnailUrl)
+                        put("content_mode", entry.contentMode.name)
+                        put("watched_at", entry.watchedAt)
+                    }
+                    db.insertWithOnConflict("watch_history", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                for (id in plan.deleteTombstonesLocal) {
+                    deleteTombstoneLocked(db, VMTubeSyncConfig.TOMBSTONE_WATCH_HISTORY, id)
+                }
+                for (tomb in plan.upsertTombstonesLocal) {
+                    recordTombstoneLocked(db, tomb.entityType, tomb.entityId, tomb.deletedAt)
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            _history.value = queryHistorySync()
+        }
+    }
+
+    suspend fun applyVideoProgressMergePlan(plan: VMTubeSyncMerger.VideoProgressMergePlan) = withContext(Dispatchers.IO) {
+        if (plan.upsertLocal.isEmpty()) return@withContext
+        synchronized(writeLock) {
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                for (progress in plan.upsertLocal) {
+                    val values = ContentValues().apply {
+                        put("media_id", progress.mediaId)
+                        put("position_ms", progress.positionMs)
+                        put("duration_ms", progress.durationMs)
+                        put("completed", if (progress.completed) 1 else 0)
+                        put("updated_at", progress.updatedAt)
+                    }
+                    db.insertWithOnConflict("video_watch_progress", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            _watchProgress.value = queryWatchProgressSync()
+        }
+    }
+
+    suspend fun applyPlaylistsMergePlan(plan: VMTubeSyncMerger.PlaylistMergePlan) = withContext(Dispatchers.IO) {
+        if (plan.upsertLocal.isEmpty() && plan.deleteLocalPlaylistIds.isEmpty() &&
+            plan.upsertTombstonesLocal.isEmpty() && plan.deleteTombstonesLocal.isEmpty()
+        ) return@withContext
+        synchronized(writeLock) {
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                for (playlistId in plan.deleteLocalPlaylistIds) {
+                    db.delete("local_playlist_items", "playlist_id = ?", arrayOf(playlistId))
+                    db.delete("local_playlists", "id = ?", arrayOf(playlistId))
+                }
+                for (pl in plan.upsertLocal) {
+                    val values = ContentValues().apply {
+                        put("id", pl.id)
+                        put("title", pl.title)
+                        put("created_at", pl.createdAt)
+                        put("updated_at", pl.updatedAt)
+                    }
+                    db.insertWithOnConflict("local_playlists", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                for (id in plan.deleteTombstonesLocal) {
+                    deleteTombstoneLocked(db, VMTubeSyncConfig.TOMBSTONE_PLAYLIST, id)
+                }
+                for (tomb in plan.upsertTombstonesLocal) {
+                    recordTombstoneLocked(db, tomb.entityType, tomb.entityId, tomb.deletedAt)
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            _playlists.value = queryPlaylistsSync()
+        }
+    }
+
+    suspend fun applyPlaylistItemsMergePlan(plan: VMTubeSyncMerger.PlaylistItemMergePlan) = withContext(Dispatchers.IO) {
+        if (plan.upsertLocal.isEmpty() && plan.deleteLocalKeys.isEmpty() &&
+            plan.upsertTombstonesLocal.isEmpty() && plan.deleteTombstonesLocal.isEmpty()
+        ) return@withContext
+        synchronized(writeLock) {
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                for ((playlistId, mediaId) in plan.deleteLocalKeys) {
+                    db.delete(
+                        "local_playlist_items",
+                        "playlist_id = ? AND media_id = ?",
+                        arrayOf(playlistId, mediaId)
+                    )
+                }
+                for (item in plan.upsertLocal) {
+                    val values = ContentValues().apply {
+                        put("playlist_id", item.playlistId)
+                        put("media_id", item.mediaId)
+                        put("position", item.position)
+                        put("title", item.title)
+                        put("author", item.author)
+                        put("album", CounterpartMatcher.sanitizeAlbumName(item.album))
+                        if (item.durationSeconds != null) {
+                            put("duration_seconds", item.durationSeconds)
+                        } else {
+                            putNull("duration_seconds")
+                        }
+                        put("thumbnail_url", item.thumbnailUrl)
+                        put("content_mode", item.contentMode.name)
+                        put("added_at", item.addedAt)
+                    }
+                    db.insertWithOnConflict("local_playlist_items", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                for (key in plan.deleteTombstonesLocal) {
+                    deleteTombstoneLocked(db, VMTubeSyncConfig.TOMBSTONE_PLAYLIST_ITEM, key)
+                }
+                for (tomb in plan.upsertTombstonesLocal) {
+                    recordTombstoneLocked(db, tomb.entityType, tomb.entityId, tomb.deletedAt)
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            _playlists.value = queryPlaylistsSync()
+        }
+    }
+
+    suspend fun applyCounterpartMergePlan(plan: VMTubeSyncMerger.CounterpartMergePlan) = withContext(Dispatchers.IO) {
+        if (plan.upsertLocal.isEmpty() && plan.deleteLocalMediaIds.isEmpty() &&
+            plan.upsertTombstonesLocal.isEmpty() && plan.deleteTombstonesLocal.isEmpty()
+        ) return@withContext
+        synchronized(writeLock) {
+            val db = writableDatabase
+            db.beginTransaction()
+            try {
+                for (mediaId in plan.deleteLocalMediaIds) {
+                    db.delete("counterpart_overrides", "media_id = ?", arrayOf(mediaId))
+                }
+                for (ov in plan.upsertLocal) {
+                    val values = ContentValues().apply {
+                        put("media_id", ov.mediaId)
+                        put("audio_id", ov.audioId?.takeIf { it.isNotBlank() })
+                        put("audio_thumbnail_url", ov.audioThumbnailUrl?.takeIf { it.isNotBlank() })
+                        put("video_id", ov.videoId?.takeIf { it.isNotBlank() })
+                        put("video_thumbnail_url", ov.videoThumbnailUrl?.takeIf { it.isNotBlank() })
+                        put("album", CounterpartMatcher.sanitizeAlbumName(ov.album))
+                        put("updated_at", ov.updatedAt)
+                    }
+                    db.insertWithOnConflict("counterpart_overrides", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                for (id in plan.deleteTombstonesLocal) {
+                    deleteTombstoneLocked(db, VMTubeSyncConfig.TOMBSTONE_COUNTERPART_OVERRIDE, id)
+                }
+                for (tomb in plan.upsertTombstonesLocal) {
+                    recordTombstoneLocked(db, tomb.entityType, tomb.entityId, tomb.deletedAt)
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
             }
             _counterpartOverrides.value = queryCounterpartOverridesSync()
         }
@@ -826,6 +1306,6 @@ class VmTubeDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "vmtube.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
     }
 }

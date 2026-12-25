@@ -17,6 +17,9 @@ android {
         versionCode = 17
         versionName = "1.2.5"
 
+        buildConfigField("String", "SUPABASE_URL", "\"https://kzuxcyrcynqnhgngiozp.supabase.co\"")
+        buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"sb_publishable_QLFSSWr3fwH6CwNzXd-ZmQ_qOPF-MPZ\"")
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

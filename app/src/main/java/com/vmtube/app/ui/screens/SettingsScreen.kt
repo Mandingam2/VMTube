@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountCircle
@@ -58,7 +59,11 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -96,6 +101,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -113,6 +122,7 @@ import com.vmtube.app.core.model.HistorySyncMode
 import com.vmtube.app.core.model.RecommendationMode
 import com.vmtube.app.core.model.SponsorBlockCategory
 import com.vmtube.app.core.model.ThemePreference
+import com.vmtube.app.core.model.VMTubeSyncUiState
 import com.vmtube.app.core.model.VideoContainer
 import com.vmtube.app.data.network.AppUpdateStatus
 import com.vmtube.app.data.network.AppUpdateUiState
@@ -120,7 +130,9 @@ import com.vmtube.app.ui.components.TvCastInstallGuide
 import com.vmtube.app.ui.theme.LocalThemePalette
 import com.vmtube.app.ui.theme.SuccessGreen
 import com.vmtube.app.ui.theme.paletteFor
+import java.text.DateFormat
 import java.text.Normalizer
+import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -280,6 +292,12 @@ internal fun buildSettingsSearchEntries(strings: AppStrings): List<SettingsSearc
     ),
     SettingsSearchEntry(
         category = SettingsCategory.ACCOUNTS,
+        title = strings.settingsVMTubeAccountSection,
+        subtitle = strings.vmtubeAccountSubtitleDisconnected,
+        keywords = "vmtube compte cloud sync supabase tv appareils handoff"
+    ),
+    SettingsSearchEntry(
+        category = SettingsCategory.ACCOUNTS,
         title = strings.settingsGoogleSection,
         subtitle = strings.googleLocalModeDesc,
         keywords = "google compte account connexion sync playlists"
@@ -373,7 +391,15 @@ fun SettingsScreen(
     engineState: EngineState,
     updateState: AppUpdateUiState,
     discordState: DiscordRpcUiState = DiscordRpcUiState(),
+    vmtubeSyncState: VMTubeSyncUiState = VMTubeSyncUiState(),
     bottomPadding: Dp,
+    onVMTubeSignIn: (String, String) -> Unit = { _, _ -> },
+    onVMTubeSignUp: (String, String) -> Unit = { _, _ -> },
+    onVMTubeSignOut: () -> Unit = {},
+    onVMTubeSyncNow: () -> Unit = {},
+    onVMTubeSessionSyncEnabledChange: (Boolean) -> Unit = {},
+    onVMTubeAdoptCloudSession: () -> Unit = {},
+    onVMTubeOpenTvApproveDialog: () -> Unit = {},
     onSignInGoogle: () -> Unit,
     onSignOutGoogle: () -> Unit,
     onSyncGoogleNow: () -> Unit,
@@ -684,6 +710,18 @@ fun SettingsScreen(
                                 }
                             }
                             SettingsCategory.ACCOUNTS -> {
+                                item {
+                                    VMTubeAccountSettingsCard(
+                                        syncState = vmtubeSyncState,
+                                        onSignIn = onVMTubeSignIn,
+                                        onSignUp = onVMTubeSignUp,
+                                        onSignOut = onVMTubeSignOut,
+                                        onSyncNow = onVMTubeSyncNow,
+                                        onSessionSyncEnabledChange = onVMTubeSessionSyncEnabledChange,
+                                        onAdoptCloudSession = onVMTubeAdoptCloudSession,
+                                        onOpenTvApproveDialog = onVMTubeOpenTvApproveDialog
+                                    )
+                                }
                                 item {
                                     GoogleAccountSettingsCard(
                                         settings = settings,
@@ -1656,6 +1694,270 @@ private fun DownloadsSpeedSettingsCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
+}
+
+@Composable
+private fun VMTubeAccountSettingsCard(
+    syncState: VMTubeSyncUiState,
+    onSignIn: (String, String) -> Unit,
+    onSignUp: (String, String) -> Unit,
+    onSignOut: () -> Unit,
+    onSyncNow: () -> Unit,
+    onSessionSyncEnabledChange: (Boolean) -> Unit,
+    onAdoptCloudSession: () -> Unit,
+    onOpenTvApproveDialog: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    var emailInput by rememberSaveable { mutableStateOf("") }
+    var passwordInput by rememberSaveable { mutableStateOf("") }
+    var showPassword by rememberSaveable { mutableStateOf(false) }
+
+    SettingsCard(title = strings.settingsVMTubeAccountSection) {
+        if (syncState.isConnected) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.AccountCircle,
+                    contentDescription = null,
+                    modifier = Modifier.size(44.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = strings.vmtubeAccountSignedInAs(syncState.email ?: "VMTube"),
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    val formattedSync = remember(syncState.lastSyncedAtMs) {
+                        if (syncState.lastSyncedAtMs > 0L) {
+                            DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                                .format(Date(syncState.lastSyncedAtMs))
+                        } else {
+                            null
+                        }
+                    }
+                    Text(
+                        text = strings.vmtubeAccountLastSyncLabel(
+                            formattedSync ?: strings.vmtubeAccountNeverSynced
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (!syncState.lastError.isNullOrBlank()) {
+                Text(
+                    text = syncState.lastError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onSyncNow,
+                    enabled = !syncState.isSyncing
+                ) {
+                    if (syncState.isSyncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(Icons.Rounded.Sync, null, Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (syncState.isSyncing) strings.vmtubeAccountSyncingLabel
+                        else strings.vmtubeAccountSyncNowBtn
+                    )
+                }
+                OutlinedButton(onClick = onOpenTvApproveDialog) {
+                    Icon(Icons.Rounded.Tv, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings.vmtubeAccountLinkTvBtn)
+                }
+                OutlinedButton(onClick = onSignOut) {
+                    Icon(Icons.Rounded.Logout, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings.vmtubeAccountSignOutBtn)
+                }
+            }
+
+            if (syncState.hasRemotePlaybackSessionAvailable) {
+                OutlinedButton(onClick = onAdoptCloudSession) {
+                    Icon(Icons.Rounded.PlayCircleOutline, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings.vmtubeAccountResumeCloudSessionBtn)
+                }
+            }
+
+            HorizontalDivider()
+            SettingsSwitchRow(
+                label = strings.vmtubeAccountSessionSyncLabel,
+                checked = syncState.syncPlaybackSessionEnabled,
+                onCheckedChange = onSessionSyncEnabledChange
+            )
+            Text(
+                text = strings.vmtubeAccountSessionSyncDesc,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            Text(
+                text = strings.vmtubeAccountSubtitleDisconnected,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedTextField(
+                value = emailInput,
+                onValueChange = { emailInput = it },
+                label = { Text(strings.vmtubeAccountEmailLabel) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = passwordInput,
+                onValueChange = { passwordInput = it },
+                label = { Text(strings.vmtubeAccountPasswordLabel) },
+                singleLine = true,
+                visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                trailingIcon = {
+                    IconButton(onClick = { showPassword = !showPassword }) {
+                        Icon(
+                            if (showPassword) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = null
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (!syncState.lastError.isNullOrBlank()) {
+                Text(
+                    text = syncState.lastError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            } else if (!syncState.lastSuccessMessage.isNullOrBlank()) {
+                Text(
+                    text = syncState.lastSuccessMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SuccessGreen
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { onSignIn(emailInput, passwordInput) },
+                    enabled = !syncState.isAuthenticating && emailInput.isNotBlank() && passwordInput.isNotBlank()
+                ) {
+                    if (syncState.isAuthenticating) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(Icons.Rounded.Login, null, Modifier.size(16.dp))
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings.vmtubeAccountSignInBtn)
+                }
+                OutlinedButton(
+                    onClick = { onSignUp(emailInput, passwordInput) },
+                    enabled = !syncState.isAuthenticating && emailInput.isNotBlank() && passwordInput.length >= 6
+                ) {
+                    Text(strings.vmtubeAccountSignUpBtn)
+                }
+            }
+        }
+        Text(
+            text = strings.vmtubeAccountLocalOnlyNote,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+internal fun TvDeviceApproveDialog(
+    initialCode: String,
+    isSignedIn: Boolean,
+    isSubmitting: Boolean,
+    errorMessage: String?,
+    onConfirmCode: (String) -> Unit,
+    onGoToAccountsSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    var codeText by rememberSaveable(initialCode) { mutableStateOf(initialCode.uppercase()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(strings.vmtubeTvApproveDialogTitle) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (isSignedIn) strings.vmtubeTvApproveDialogDesc else strings.vmtubeTvApproveNeedSignInMsg,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (isSignedIn) {
+                    OutlinedTextField(
+                        value = codeText,
+                        onValueChange = { raw ->
+                            codeText = raw.uppercase().filter { it.isLetterOrDigit() }.take(6)
+                        },
+                        label = { Text(strings.vmtubeTvApproveCodeLabel) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (!errorMessage.isNullOrBlank()) {
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (isSignedIn) {
+                Button(
+                    onClick = { onConfirmCode(codeText) },
+                    enabled = !isSubmitting && codeText.length == 6
+                ) {
+                    if (isSubmitting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(strings.vmtubeTvApproveConfirmBtn)
+                }
+            } else {
+                Button(onClick = onGoToAccountsSettings) {
+                    Text(strings.vmtubeAccountSignInBtn)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(strings.cancelBtn)
+            }
+        }
+    )
 }
 
 @Composable

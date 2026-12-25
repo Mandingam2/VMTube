@@ -232,6 +232,8 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
     val engineState = ytDlpEngine.state
     val updateState = appUpdateManager.state
     val discordState = discordRpcManager.state
+    val vmTubeAccountManager = app.vmTubeAccountManager
+    val vmtubeSyncState = vmTubeAccountManager.uiState
     val castState = castManager.state
 
     private val _contentMode = MutableStateFlow(ContentMode.YOUTUBE)
@@ -2000,6 +2002,12 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
             settingsRepo.setDownloadLocation(null, defaultName)
         }
     }
+
+    fun clearLocalWatchHistory() {
+        viewModelScope.launch {
+            vmTubeAccountManager.clearLocalWatchHistoryAndSync()
+        }
+    }
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -2007,6 +2015,8 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
 fun VMTubeApp(
     incomingSharedText: String?,
     onSharedTextConsumed: () -> Unit,
+    incomingTvLoginCode: String? = null,
+    onTvLoginCodeConsumed: () -> Unit = {},
     isInPipMode: Boolean = false,
     onEnterPip: () -> Unit = {},
     vm: VMTubeViewModel = viewModel()
@@ -2030,6 +2040,7 @@ fun VMTubeApp(
     val engineState by vm.engineState.collectAsStateWithLifecycle()
     val updateState by vm.updateState.collectAsStateWithLifecycle()
     val discordState by vm.discordState.collectAsStateWithLifecycle()
+    val vmtubeSyncState by vm.vmtubeSyncState.collectAsStateWithLifecycle()
     val castState by vm.castState.collectAsStateWithLifecycle()
 
     val downloadedMap = remember(downloads) { downloads.associateBy { it.mediaId } }
@@ -2103,6 +2114,9 @@ fun VMTubeApp(
     var pendingDownloadSheet by remember { mutableStateOf<PendingDownloadSheet?>(null) }
     var pendingPlaylistPickerTarget by remember { mutableStateOf<PlaylistPickerTarget?>(null) }
     var pendingActionItem by remember { mutableStateOf<MediaItem?>(null) }
+    var pendingTvApproveInitialCode by remember { mutableStateOf<String?>(null) }
+    var isSubmittingTvApprove by remember { mutableStateOf(false) }
+    var tvApproveError by remember { mutableStateOf<String?>(null) }
     var lastNotifiedDiscordAuth by remember { mutableStateOf(discordState.isAuthenticating) }
 
     LaunchedEffect(discordState.isAuthenticating, discordState.isConnected, discordState.lastError) {
@@ -2123,6 +2137,15 @@ fun VMTubeApp(
         if (uri != null) {
             vm.onFolderPicked(uri)
         }
+    }
+
+    // Handle incoming vmtube://tv-login?code=XXXXXX deep link
+    LaunchedEffect(incomingTvLoginCode) {
+        val code = incomingTvLoginCode?.trim().orEmpty()
+        if (code.isEmpty()) return@LaunchedEffect
+        onTvLoginCodeConsumed()
+        tvApproveError = null
+        pendingTvApproveInitialCode = code
     }
 
     // Handle external shared YouTube / YT Music link
@@ -2698,7 +2721,7 @@ fun VMTubeApp(
                                     onDownloadItem = { triggerDownloadRequest(it) },
                                     onAddToPlaylist = { openPlaylistPickerForMediaItem(it) },
                                     onClearLocalHistory = {
-                                        scope.launch { vm.database.clearWatchHistory() }
+                                        vm.clearLocalWatchHistory()
                                     },
                                     onRefreshGoogleSync = { vm.refreshGoogleSync() },
                                     onCreateLocalPlaylist = { name ->
@@ -2734,7 +2757,49 @@ fun VMTubeApp(
                                     engineState = engineState,
                                     updateState = updateState,
                                     discordState = discordState,
+                                    vmtubeSyncState = vmtubeSyncState,
                                     bottomPadding = bottomPad,
+                                    onVMTubeSignIn = { email, password ->
+                                        scope.launch {
+                                            val res = vm.vmTubeAccountManager.signIn(email, password)
+                                            if (res.isSuccess) {
+                                                showFeedback(strings.vmtubeAccountSyncSuccessToast)
+                                            }
+                                        }
+                                    },
+                                    onVMTubeSignUp = { email, password ->
+                                        scope.launch {
+                                            val res = vm.vmTubeAccountManager.signUp(email, password)
+                                            res.onSuccess { outcome ->
+                                                if (outcome == com.vmtube.app.data.network.VMTubeAccountManager.SignUpOutcome.EmailConfirmationRequired) {
+                                                    showFeedback(strings.vmtubeAccountEmailConfirmSent)
+                                                } else {
+                                                    showFeedback(strings.vmtubeAccountSyncSuccessToast)
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onVMTubeSignOut = {
+                                        scope.launch { vm.vmTubeAccountManager.signOut() }
+                                    },
+                                    onVMTubeSyncNow = {
+                                        scope.launch {
+                                            val ok = vm.vmTubeAccountManager.syncNow(reason = "manual", includePlaybackHandoff = true)
+                                            if (ok) showFeedback(strings.vmtubeAccountSyncSuccessToast)
+                                        }
+                                    },
+                                    onVMTubeSessionSyncEnabledChange = { enabled ->
+                                        vm.vmTubeAccountManager.setSyncPlaybackSessionEnabled(enabled)
+                                    },
+                                    onVMTubeAdoptCloudSession = {
+                                        scope.launch {
+                                            vm.vmTubeAccountManager.adoptPendingRemotePlaybackSessionNow()
+                                        }
+                                    },
+                                    onVMTubeOpenTvApproveDialog = {
+                                        tvApproveError = null
+                                        pendingTvApproveInitialCode = ""
+                                    },
                                     onSignInGoogle = { showGoogleLogin = true },
                                     onSignOutGoogle = { vm.signOutGoogle() },
                                     onSyncGoogleNow = { vm.refreshGoogleSync() },
@@ -3292,6 +3357,38 @@ fun VMTubeApp(
                         onVolumeChange = { vol -> vm.castManager.setTvVolume(vol) },
                         onToggleShowLyricsOnTv = { enabled ->
                             vm.playerController.setCastShowLyricsOnTv(enabled)
+                        }
+                    )
+                }
+
+                pendingTvApproveInitialCode?.let { initialCode ->
+                    com.vmtube.app.ui.screens.TvDeviceApproveDialog(
+                        initialCode = initialCode,
+                        isSignedIn = vmtubeSyncState.isConnected,
+                        isSubmitting = isSubmittingTvApprove,
+                        errorMessage = tvApproveError,
+                        onConfirmCode = { code ->
+                            isSubmittingTvApprove = true
+                            tvApproveError = null
+                            scope.launch {
+                                val res = vm.vmTubeAccountManager.approveTvDeviceCode(code)
+                                isSubmittingTvApprove = false
+                                res.onSuccess { deviceName ->
+                                    pendingTvApproveInitialCode = null
+                                    showFeedback(strings.vmtubeTvApproveSuccessToast(deviceName))
+                                }.onFailure { err ->
+                                    tvApproveError = err.message ?: "Error"
+                                }
+                            }
+                        },
+                        onGoToAccountsSettings = {
+                            pendingTvApproveInitialCode = null
+                            activeTab = 3
+                        },
+                        onDismiss = {
+                            if (!isSubmittingTvApprove) {
+                                pendingTvApproveInitialCode = null
+                            }
                         }
                     )
                 }

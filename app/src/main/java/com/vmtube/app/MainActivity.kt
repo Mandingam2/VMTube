@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     private var sharedTextState by mutableStateOf<String?>(null)
+    private var tvLoginCodeState by mutableStateOf<String?>(null)
     private var isInPipModeState by mutableStateOf(false)
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -90,6 +91,8 @@ class MainActivity : ComponentActivity() {
             VMTubeApp(
                 incomingSharedText = sharedTextState,
                 onSharedTextConsumed = { sharedTextState = null },
+                incomingTvLoginCode = tvLoginCodeState,
+                onTvLoginCodeConsumed = { tvLoginCodeState = null },
                 isInPipMode = isInPipModeState,
                 onEnterPip = { enterVideoPipMode() }
             )
@@ -109,6 +112,7 @@ class MainActivity : ComponentActivity() {
             app.playerController.ensureServiceConnected()
             app.discordRpcManager.setAppInForeground(true)
             app.castManager.onAppForegrounded()
+            app.vmTubeAccountManager.onAppForegrounded()
         }
     }
 
@@ -130,8 +134,10 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         runCatching {
-            VMTubeApplication.from(this).playerController.persistCurrentSessionNow()
-            VMTubeApplication.from(this).discordRpcManager.setAppInForeground(false)
+            val app = VMTubeApplication.from(this)
+            app.playerController.persistCurrentSessionNow()
+            app.discordRpcManager.setAppInForeground(false)
+            app.vmTubeAccountManager.onAppBackgrounded()
         }
     }
 
@@ -246,6 +252,13 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
+        if (intent.action == Intent.ACTION_VIEW && isTvLoginCallback(dataUri)) {
+            val code = dataUri?.getQueryParameter("code")?.trim()?.uppercase()
+            if (!code.isNullOrBlank()) {
+                tvLoginCodeState = code
+            }
+            return
+        }
         extractSharedText(intent)?.let {
             sharedTextState = it
         }
@@ -256,6 +269,12 @@ class MainActivity : ComponentActivity() {
         val scheme = uri.scheme.orEmpty()
         return scheme.equals("discord-1583180092463513854", ignoreCase = true) ||
             (scheme.equals("vmtube", ignoreCase = true) && uri.host.equals("discord-auth", ignoreCase = true))
+    }
+
+    private fun isTvLoginCallback(uri: Uri?): Boolean {
+        if (uri == null) return false
+        return uri.scheme.equals("vmtube", ignoreCase = true) &&
+            uri.host.equals("tv-login", ignoreCase = true)
     }
 
     private fun extractSharedText(intent: Intent?): String? {

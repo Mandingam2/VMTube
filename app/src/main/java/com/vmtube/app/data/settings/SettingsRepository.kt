@@ -2,6 +2,7 @@ package com.vmtube.app.data.settings
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -20,21 +21,38 @@ import com.vmtube.app.core.model.RecommendationMode
 import com.vmtube.app.core.model.SavedPlaybackSession
 import com.vmtube.app.core.model.SponsorBlockCategory
 import com.vmtube.app.core.model.ThemePreference
+import com.vmtube.app.core.model.VMTubeAccountSession
+import com.vmtube.app.core.model.VMTubePortableSettingsPayload
 import com.vmtube.app.core.model.VideoContainer
 import com.vmtube.app.core.util.PlaybackTransitionEngine
 import com.vmtube.app.core.util.YouTubeCookieSanitizer
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.UUID
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "vmtube_settings")
 
 class SettingsRepository(private val context: Context) {
 
     private val json = Json { ignoreUnknownKeys = true }
+
+    private val _portableSettingsDirtyTick = MutableStateFlow(0L)
+    val portableSettingsDirtyTick: StateFlow<Long> = _portableSettingsDirtyTick.asStateFlow()
+
+    private val _playbackSessionDirtyTick = MutableStateFlow(0L)
+    val playbackSessionDirtyTick: StateFlow<Long> = _playbackSessionDirtyTick.asStateFlow()
+
+    private fun touchPortableSettings(prefs: MutablePreferences, now: Long = System.currentTimeMillis()) {
+        prefs[Keys.VMTUBE_SETTINGS_UPDATED_AT] = now
+        _portableSettingsDirtyTick.value = _portableSettingsDirtyTick.value + 1L
+    }
 
     private object Keys {
         val LANGUAGE = stringPreferencesKey("language")
@@ -102,6 +120,14 @@ class SettingsRepository(private val context: Context) {
         val DISCORD_PENDING_PKCE_VERIFIER = stringPreferencesKey("discord_pending_pkce_verifier")
         val DISCORD_PENDING_OAUTH_STATE = stringPreferencesKey("discord_pending_oauth_state")
         val DISCORD_HEADLESS_SESSION_TOKEN = stringPreferencesKey("discord_headless_session_token")
+
+        val VMTUBE_ACCOUNT_SESSION = stringPreferencesKey("vmtube_account_session")
+        val VMTUBE_DEVICE_ID = stringPreferencesKey("vmtube_device_id")
+        val VMTUBE_SYNC_PLAYBACK_SESSION_ENABLED = booleanPreferencesKey("vmtube_sync_playback_session_enabled")
+        val VMTUBE_LAST_SYNCED_AT = longPreferencesKey("vmtube_last_synced_at")
+        val VMTUBE_SETTINGS_UPDATED_AT = longPreferencesKey("vmtube_settings_updated_at")
+        val VMTUBE_RECENT_SEARCHES_UPDATED_AT = longPreferencesKey("vmtube_recent_searches_updated_at")
+        val VMTUBE_HISTORY_CLEARED_AT = longPreferencesKey("vmtube_history_cleared_at")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -193,11 +219,17 @@ class SettingsRepository(private val context: Context) {
     suspend fun current(): AppSettings = settingsFlow.first()
 
     suspend fun setLanguage(language: String) {
-        context.dataStore.edit { it[Keys.LANGUAGE] = language }
+        context.dataStore.edit {
+            it[Keys.LANGUAGE] = language
+            touchPortableSettings(it)
+        }
     }
 
     suspend fun setTheme(theme: ThemePreference) {
-        context.dataStore.edit { it[Keys.THEME] = theme.name }
+        context.dataStore.edit {
+            it[Keys.THEME] = theme.name
+            touchPortableSettings(it)
+        }
     }
 
     suspend fun setColorTheme(theme: AppColorTheme) {
@@ -205,6 +237,7 @@ class SettingsRepository(private val context: Context) {
             it[Keys.COLOR_THEME] = theme.name
             it[Keys.DYNAMIC_COLOR] = false
             it[Keys.ADAPTIVE_THEME_ENABLED] = false
+            touchPortableSettings(it)
         }
     }
 
@@ -214,6 +247,7 @@ class SettingsRepository(private val context: Context) {
             if (enabled) {
                 it[Keys.ADAPTIVE_THEME_ENABLED] = false
             }
+            touchPortableSettings(it)
         }
     }
 
@@ -223,11 +257,15 @@ class SettingsRepository(private val context: Context) {
             if (enabled) {
                 it[Keys.DYNAMIC_COLOR] = false
             }
+            touchPortableSettings(it)
         }
     }
 
     suspend fun setAnimatedPlayerBackground(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.ANIMATED_PLAYER_BACKGROUND] = enabled }
+        context.dataStore.edit {
+            it[Keys.ANIMATED_PLAYER_BACKGROUND] = enabled
+            touchPortableSettings(it)
+        }
     }
 
     suspend fun setProtectedAudioDownloads(enabled: Boolean) {
@@ -298,29 +336,47 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setPreviewVideoQuality(value: String) {
-        context.dataStore.edit { it[Keys.PREVIEW_VIDEO_QUALITY] = value }
+        context.dataStore.edit {
+            it[Keys.PREVIEW_VIDEO_QUALITY] = value
+            touchPortableSettings(it)
+        }
     }
 
     suspend fun setPreviewAudioQuality(value: String) {
-        context.dataStore.edit { it[Keys.PREVIEW_AUDIO_QUALITY] = value }
+        context.dataStore.edit {
+            it[Keys.PREVIEW_AUDIO_QUALITY] = value
+            touchPortableSettings(it)
+        }
     }
 
     suspend fun setPreloadNextSeconds(seconds: Int) {
         val normalized = PlaybackTransitionEngine.normalizePreloadSeconds(seconds)
-        context.dataStore.edit { it[Keys.PRELOAD_NEXT_SECONDS] = normalized }
+        context.dataStore.edit {
+            it[Keys.PRELOAD_NEXT_SECONDS] = normalized
+            touchPortableSettings(it)
+        }
     }
 
     suspend fun setCrossfadeSeconds(seconds: Int) {
         val normalized = PlaybackTransitionEngine.normalizeCrossfadeSeconds(seconds)
-        context.dataStore.edit { it[Keys.CROSSFADE_SECONDS] = normalized }
+        context.dataStore.edit {
+            it[Keys.CROSSFADE_SECONDS] = normalized
+            touchPortableSettings(it)
+        }
     }
 
     suspend fun setSponsorBlockEnabled(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.SPONSORBLOCK_ENABLED] = enabled }
+        context.dataStore.edit {
+            it[Keys.SPONSORBLOCK_ENABLED] = enabled
+            touchPortableSettings(it)
+        }
     }
 
     suspend fun setSponsorBlockAccurateCut(accurate: Boolean) {
-        context.dataStore.edit { it[Keys.SPONSORBLOCK_ACCURATE_CUT] = accurate }
+        context.dataStore.edit {
+            it[Keys.SPONSORBLOCK_ACCURATE_CUT] = accurate
+            touchPortableSettings(it)
+        }
     }
 
     suspend fun toggleSponsorBlockCategory(category: SponsorBlockCategory) {
@@ -335,6 +391,7 @@ class SettingsRepository(private val context: Context) {
                 current.remove(category)
             }
             prefs[Keys.SPONSORBLOCK_CATEGORIES] = current.joinToString(",") { it.wireKey }
+            touchPortableSettings(prefs)
         }
     }
 
@@ -377,12 +434,14 @@ class SettingsRepository(private val context: Context) {
     suspend fun setRecommendationMode(mode: RecommendationMode) {
         context.dataStore.edit {
             it[Keys.RECOMMENDATION_MODE] = mode.name
+            touchPortableSettings(it)
         }
     }
 
     suspend fun setAutoplayEnabled(enabled: Boolean) {
         context.dataStore.edit {
             it[Keys.AUTOPLAY_ENABLED] = enabled
+            touchPortableSettings(it)
         }
     }
 
@@ -395,11 +454,17 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setDiscordRpcEnabled(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.DISCORD_RPC_ENABLED] = enabled }
+        context.dataStore.edit {
+            it[Keys.DISCORD_RPC_ENABLED] = enabled
+            touchPortableSettings(it)
+        }
     }
 
     suspend fun setDiscordRpcInPrivateMode(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.DISCORD_RPC_IN_PRIVATE_MODE] = enabled }
+        context.dataStore.edit {
+            it[Keys.DISCORD_RPC_IN_PRIVATE_MODE] = enabled
+            touchPortableSettings(it)
+        }
     }
 
     suspend fun saveDiscordPendingOAuth(verifier: String, state: String) {
@@ -513,7 +578,10 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setAutoCheckUpdates(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+        context.dataStore.edit {
+            it[Keys.AUTO_CHECK_UPDATES] = enabled
+            touchPortableSettings(it)
+        }
     }
 
     suspend fun setUpdateSourceUrl(url: String?) {
@@ -548,14 +616,20 @@ class SettingsRepository(private val context: Context) {
             val updated = (listOf(clean) + existing.filterNot { it.equals(clean, ignoreCase = true) })
                 .take(15)
             prefs[Keys.RECENT_SEARCHES] = json.encodeToString(updated)
+            prefs[Keys.VMTUBE_RECENT_SEARCHES_UPDATED_AT] = System.currentTimeMillis()
+            _portableSettingsDirtyTick.value = _portableSettingsDirtyTick.value + 1L
         }
     }
 
     suspend fun clearRecentSearches() {
-        context.dataStore.edit { it.remove(Keys.RECENT_SEARCHES) }
+        context.dataStore.edit {
+            it.remove(Keys.RECENT_SEARCHES)
+            it[Keys.VMTUBE_RECENT_SEARCHES_UPDATED_AT] = System.currentTimeMillis()
+            _portableSettingsDirtyTick.value = _portableSettingsDirtyTick.value + 1L
+        }
     }
 
-    suspend fun saveLastPlaybackSession(session: SavedPlaybackSession?) {
+    suspend fun saveLastPlaybackSession(session: SavedPlaybackSession?, notifySync: Boolean = true) {
         context.dataStore.edit { prefs ->
             if (session == null) {
                 prefs.remove(Keys.LAST_PLAYBACK_SESSION)
@@ -595,11 +669,145 @@ class SettingsRepository(private val context: Context) {
                 prefs[Keys.LAST_PLAYBACK_SESSION] = json.encodeToString(compact)
             }
         }
+        if (notifySync && session != null) {
+            _playbackSessionDirtyTick.value = _playbackSessionDirtyTick.value + 1L
+        }
     }
 
     suspend fun getLastPlaybackSession(): SavedPlaybackSession? {
         val raw = context.dataStore.data.first()[Keys.LAST_PLAYBACK_SESSION] ?: return null
         return runCatching { json.decodeFromString<SavedPlaybackSession>(raw) }.getOrNull()
+    }
+
+    val syncPlaybackSessionEnabledFlow: Flow<Boolean> =
+        context.dataStore.data.map { it[Keys.VMTUBE_SYNC_PLAYBACK_SESSION_ENABLED] ?: true }
+
+    val lastSyncedAtFlow: Flow<Long> =
+        context.dataStore.data.map { it[Keys.VMTUBE_LAST_SYNCED_AT] ?: 0L }
+
+    suspend fun getOrCreateDeviceId(): String {
+        val existing = context.dataStore.data.first()[Keys.VMTUBE_DEVICE_ID]?.takeIf { it.isNotBlank() }
+        if (existing != null) return existing
+        val created = "android_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        context.dataStore.edit { prefs ->
+            if (prefs[Keys.VMTUBE_DEVICE_ID].isNullOrBlank()) {
+                prefs[Keys.VMTUBE_DEVICE_ID] = created
+            }
+        }
+        return context.dataStore.data.first()[Keys.VMTUBE_DEVICE_ID] ?: created
+    }
+
+    suspend fun getVMTubeSession(): VMTubeAccountSession? {
+        val raw = context.dataStore.data.first()[Keys.VMTUBE_ACCOUNT_SESSION] ?: return null
+        return runCatching { json.decodeFromString<VMTubeAccountSession>(raw) }.getOrNull()
+    }
+
+    suspend fun saveVMTubeSession(session: VMTubeAccountSession?) {
+        context.dataStore.edit { prefs ->
+            if (session == null) {
+                prefs.remove(Keys.VMTUBE_ACCOUNT_SESSION)
+            } else {
+                prefs[Keys.VMTUBE_ACCOUNT_SESSION] = json.encodeToString(session)
+            }
+        }
+    }
+
+    suspend fun clearVMTubeSyncMetadata() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.VMTUBE_ACCOUNT_SESSION)
+            prefs.remove(Keys.VMTUBE_LAST_SYNCED_AT)
+            prefs.remove(Keys.VMTUBE_SETTINGS_UPDATED_AT)
+            prefs.remove(Keys.VMTUBE_RECENT_SEARCHES_UPDATED_AT)
+            prefs.remove(Keys.VMTUBE_HISTORY_CLEARED_AT)
+        }
+    }
+
+    suspend fun setSyncPlaybackSessionEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.VMTUBE_SYNC_PLAYBACK_SESSION_ENABLED] = enabled }
+    }
+
+    suspend fun setLastSyncedAt(ts: Long) {
+        context.dataStore.edit { it[Keys.VMTUBE_LAST_SYNCED_AT] = ts }
+    }
+
+    suspend fun markHistoryCleared(clearedAt: Long = System.currentTimeMillis()) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.VMTUBE_HISTORY_CLEARED_AT] ?: 0L
+            if (clearedAt > current) {
+                prefs[Keys.VMTUBE_HISTORY_CLEARED_AT] = clearedAt
+            }
+        }
+    }
+
+    suspend fun setHistoryClearedAtFromSync(clearedAt: Long) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.VMTUBE_HISTORY_CLEARED_AT] ?: 0L
+            if (clearedAt > current) {
+                prefs[Keys.VMTUBE_HISTORY_CLEARED_AT] = clearedAt
+            }
+        }
+    }
+
+    suspend fun getSyncTimestamps(): Triple<Long, Long, Long> {
+        val prefs = context.dataStore.data.first()
+        return Triple(
+            prefs[Keys.VMTUBE_SETTINGS_UPDATED_AT] ?: 0L,
+            prefs[Keys.VMTUBE_RECENT_SEARCHES_UPDATED_AT] ?: 0L,
+            prefs[Keys.VMTUBE_HISTORY_CLEARED_AT] ?: 0L
+        )
+    }
+
+    suspend fun applyPortableSettingsFromSync(
+        payload: VMTubePortableSettingsPayload,
+        remoteUpdatedAt: Long
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.LANGUAGE] = payload.language.ifBlank { "fr" }
+            runCatching { ThemePreference.valueOf(payload.theme) }.getOrNull()?.let {
+                prefs[Keys.THEME] = it.name
+            }
+            runCatching { AppColorTheme.valueOf(payload.colorTheme) }.getOrNull()?.let {
+                prefs[Keys.COLOR_THEME] = it.name
+            }
+            prefs[Keys.DYNAMIC_COLOR] = payload.dynamicColor
+            prefs[Keys.ADAPTIVE_THEME_ENABLED] = payload.adaptiveThemeEnabled
+            prefs[Keys.ANIMATED_PLAYER_BACKGROUND] = payload.animatedPlayerBackground
+            prefs[Keys.PREVIEW_VIDEO_QUALITY] = payload.previewVideoQuality.ifBlank { "best" }
+            prefs[Keys.PREVIEW_AUDIO_QUALITY] = payload.previewAudioQuality.ifBlank { "best" }
+            prefs[Keys.PRELOAD_NEXT_SECONDS] =
+                PlaybackTransitionEngine.normalizePreloadSeconds(payload.preloadNextSeconds)
+            prefs[Keys.CROSSFADE_SECONDS] =
+                PlaybackTransitionEngine.normalizeCrossfadeSeconds(payload.crossfadeSeconds)
+            prefs[Keys.SPONSORBLOCK_ENABLED] = payload.sponsorBlockEnabled
+            val cats = payload.sponsorBlockCategories
+                .mapNotNull { SponsorBlockCategory.fromWireKey(it) }
+                .distinct()
+            prefs[Keys.SPONSORBLOCK_CATEGORIES] = cats.joinToString(",") { it.wireKey }
+            prefs[Keys.SPONSORBLOCK_ACCURATE_CUT] = payload.sponsorBlockAccurateCut
+            runCatching { RecommendationMode.valueOf(payload.recommendationMode) }.getOrNull()?.let {
+                prefs[Keys.RECOMMENDATION_MODE] = it.name
+            }
+            prefs[Keys.AUTOPLAY_ENABLED] = payload.autoplayEnabled
+            prefs[Keys.AUTO_CHECK_UPDATES] = payload.autoCheckUpdates
+            prefs[Keys.DISCORD_RPC_ENABLED] = payload.discordRpcEnabled
+            prefs[Keys.DISCORD_RPC_IN_PRIVATE_MODE] = payload.discordRpcInPrivateMode
+            prefs[Keys.VMTUBE_SETTINGS_UPDATED_AT] = remoteUpdatedAt
+        }
+    }
+
+    suspend fun applyRecentSearchesFromSync(
+        searches: List<String>,
+        remoteUpdatedAt: Long
+    ) {
+        val clean = searches.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(15)
+        context.dataStore.edit { prefs ->
+            if (clean.isEmpty()) {
+                prefs.remove(Keys.RECENT_SEARCHES)
+            } else {
+                prefs[Keys.RECENT_SEARCHES] = json.encodeToString(clean)
+            }
+            prefs[Keys.VMTUBE_RECENT_SEARCHES_UPDATED_AT] = remoteUpdatedAt
+        }
     }
 
     fun getCookieFile(): File = File(context.filesDir, "google_session_cookies.txt")

@@ -515,6 +515,32 @@ interface AppStrings {
     val backgroundLoadingAllowBtn: String
     val backgroundLoadingSettingsBtn: String
 
+    val settingsVMTubeAccountSection: String
+    val vmtubeAccountSubtitleDisconnected: String
+    val vmtubeAccountSignedInAs: (String) -> String
+    val vmtubeAccountLastSyncLabel: (String) -> String
+    val vmtubeAccountNeverSynced: String
+    val vmtubeAccountEmailLabel: String
+    val vmtubeAccountPasswordLabel: String
+    val vmtubeAccountSignInBtn: String
+    val vmtubeAccountSignUpBtn: String
+    val vmtubeAccountSignOutBtn: String
+    val vmtubeAccountSyncNowBtn: String
+    val vmtubeAccountSyncingLabel: String
+    val vmtubeAccountLinkTvBtn: String
+    val vmtubeAccountSessionSyncLabel: String
+    val vmtubeAccountSessionSyncDesc: String
+    val vmtubeAccountResumeCloudSessionBtn: String
+    val vmtubeAccountLocalOnlyNote: String
+    val vmtubeAccountEmailConfirmSent: String
+    val vmtubeAccountSyncSuccessToast: String
+    val vmtubeTvApproveDialogTitle: String
+    val vmtubeTvApproveDialogDesc: String
+    val vmtubeTvApproveCodeLabel: String
+    val vmtubeTvApproveConfirmBtn: String
+    val vmtubeTvApproveSuccessToast: (String) -> String
+    val vmtubeTvApproveNeedSignInMsg: String
+
     fun sponsorCategoryLabel(category: SponsorBlockCategory): String
 }
 
@@ -1057,6 +1083,32 @@ object FrStrings : AppStrings {
     override val backgroundLoadingDesc = "Autorisez VMTube à fonctionner sans restriction de batterie pour éviter qu'Android / HyperOS coupe la lecture, le préchargement ou les playlists quand vous quittez l'application."
     override val backgroundLoadingAllowBtn = "Autoriser en arrière-plan"
     override val backgroundLoadingSettingsBtn = "Paramètres batterie"
+
+    override val settingsVMTubeAccountSection = "Compte VMTube (Sync Cloud)"
+    override val vmtubeAccountSubtitleDisconnected = "Synchronisez votre historique, playlists, progression et préférences entre vos appareils (Téléphone, TV, PC)."
+    override val vmtubeAccountSignedInAs: (String) -> String = { email -> "Connecté : $email" }
+    override val vmtubeAccountLastSyncLabel: (String) -> String = { value -> "Dernière synchro : $value" }
+    override val vmtubeAccountNeverSynced = "Pas encore synchronisé"
+    override val vmtubeAccountEmailLabel = "Adresse e-mail"
+    override val vmtubeAccountPasswordLabel = "Mot de passe (min. 6 caractères)"
+    override val vmtubeAccountSignInBtn = "Se connecter"
+    override val vmtubeAccountSignUpBtn = "Créer un compte"
+    override val vmtubeAccountSignOutBtn = "Déconnexion"
+    override val vmtubeAccountSyncNowBtn = "Synchroniser"
+    override val vmtubeAccountSyncingLabel = "Synchronisation en cours…"
+    override val vmtubeAccountLinkTvBtn = "Connecter une TV"
+    override val vmtubeAccountSessionSyncLabel = "Handoff de lecture entre appareils"
+    override val vmtubeAccountSessionSyncDesc = "Partage la piste en cours et la file d'attente entre votre téléphone, votre TV et votre PC."
+    override val vmtubeAccountResumeCloudSessionBtn = "Charger la session distante"
+    override val vmtubeAccountLocalOnlyNote = "Vos cookies Google, tokens Discord, clé Musixmatch et fichiers téléchargés restent strictement sur cet appareil."
+    override val vmtubeAccountEmailConfirmSent = "Compte créé ! Vérifiez votre boîte e-mail pour confirmer votre adresse, puis connectez-vous."
+    override val vmtubeAccountSyncSuccessToast = "Synchronisation VMTube terminée"
+    override val vmtubeTvApproveDialogTitle = "Connecter un appareil TV"
+    override val vmtubeTvApproveDialogDesc = "Saisissez le code à 6 caractères affiché sur votre TV ou Fire TV pour autoriser la connexion à votre compte VMTube."
+    override val vmtubeTvApproveCodeLabel = "Code TV (6 caractères)"
+    override val vmtubeTvApproveConfirmBtn = "Autoriser cet appareil"
+    override val vmtubeTvApproveSuccessToast: (String) -> String = { device -> "$device connecté au compte VMTube" }
+    override val vmtubeTvApproveNeedSignInMsg = "Connectez-vous d'abord à votre compte VMTube dans Paramètres > Comptes pour autoriser une TV."
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
@@ -1607,6 +1659,32 @@ object EnStrings : AppStrings {
     override val backgroundLoadingDesc = "Allow VMTube to run without battery restrictions so Android / OEM power savers don't stop playback, preloading, or playlists when you leave the app."
     override val backgroundLoadingAllowBtn = "Allow in background"
     override val backgroundLoadingSettingsBtn = "Battery settings"
+
+    override val settingsVMTubeAccountSection = "VMTube Account (Cloud Sync)"
+    override val vmtubeAccountSubtitleDisconnected = "Sync your history, playlists, watch progress, and preferences across devices (Phone, TV, PC)."
+    override val vmtubeAccountSignedInAs: (String) -> String = { email -> "Signed in: $email" }
+    override val vmtubeAccountLastSyncLabel: (String) -> String = { value -> "Last sync: $value" }
+    override val vmtubeAccountNeverSynced = "Not synced yet"
+    override val vmtubeAccountEmailLabel = "Email address"
+    override val vmtubeAccountPasswordLabel = "Password (min. 6 characters)"
+    override val vmtubeAccountSignInBtn = "Sign in"
+    override val vmtubeAccountSignUpBtn = "Create account"
+    override val vmtubeAccountSignOutBtn = "Sign out"
+    override val vmtubeAccountSyncNowBtn = "Sync now"
+    override val vmtubeAccountSyncingLabel = "Syncing…"
+    override val vmtubeAccountLinkTvBtn = "Connect a TV"
+    override val vmtubeAccountSessionSyncLabel = "Cross-device playback handoff"
+    override val vmtubeAccountSessionSyncDesc = "Shares the active track and queue between your phone, TV, and PC."
+    override val vmtubeAccountResumeCloudSessionBtn = "Load cloud session"
+    override val vmtubeAccountLocalOnlyNote = "Google cookies, Discord tokens, Musixmatch API key, and downloads always stay strictly on this device."
+    override val vmtubeAccountEmailConfirmSent = "Account created! Check your email to confirm your address, then sign in."
+    override val vmtubeAccountSyncSuccessToast = "VMTube sync complete"
+    override val vmtubeTvApproveDialogTitle = "Connect a TV device"
+    override val vmtubeTvApproveDialogDesc = "Enter the 6-character code displayed on your TV or Fire TV to authorize access to your VMTube account."
+    override val vmtubeTvApproveCodeLabel = "TV code (6 characters)"
+    override val vmtubeTvApproveConfirmBtn = "Authorize device"
+    override val vmtubeTvApproveSuccessToast: (String) -> String = { device -> "$device connected to VMTube account" }
+    override val vmtubeTvApproveNeedSignInMsg = "Sign in to your VMTube account in Settings > Accounts first to authorize a TV."
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
