@@ -101,6 +101,7 @@ import com.vmtube.cast.protocol.CastLyricsPayload
 import com.vmtube.cast.protocol.CastPaletteColors
 import com.vmtube.cast.protocol.CastPaletteExtractor
 import com.vmtube.cast.protocol.CastTrackPayload
+import com.vmtube.cast.protocol.CastTransitionMath
 import com.vmtube.tvreceiver.BuildConfig
 import com.vmtube.tvreceiver.R
 import com.vmtube.tvreceiver.TvReceiverUiState
@@ -814,6 +815,7 @@ private fun TvMusicStage(
                     ) {
                         state.lyrics?.let { lyr ->
                             TvLyricsColumn(
+                                trackId = track.trackId,
                                 lyrics = lyr,
                                 activeIndex = state.activeLyricIndex,
                                 showRomaji = state.showRomaji,
@@ -1008,16 +1010,46 @@ private fun TvPlaybackProgressBlock(
 
 @Composable
 private fun TvLyricsColumn(
+    trackId: String,
     lyrics: CastLyricsPayload,
     activeIndex: Int,
     showRomaji: Boolean,
     accent: Color
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(activeIndex) {
-        if (activeIndex >= 0 && activeIndex < lyrics.lines.size) {
-            runCatching {
-                listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
+    var lastScrolledLyricsKey by remember { mutableStateOf<Any?>(null) }
+    val isPlain = lyrics.syncType.equals("PLAIN", ignoreCase = true) ||
+        (lyrics.lines.size > 1 && lyrics.lines.all { it.startMs <= 0L })
+    val firstLineText = lyrics.lines.firstOrNull()?.text
+    val lyricsKey = remember(
+        trackId,
+        lyrics.mediaId,
+        lyrics.source,
+        lyrics.syncType,
+        lyrics.lines.size,
+        firstLineText
+    ) {
+        listOf(
+            trackId,
+            lyrics.mediaId,
+            lyrics.source,
+            lyrics.syncType,
+            lyrics.lines.size,
+            firstLineText
+        )
+    }
+
+    LaunchedEffect(lyricsKey, activeIndex) {
+        val lyricsChanged = lastScrolledLyricsKey != lyricsKey
+        lastScrolledLyricsKey = lyricsKey
+        val target = CastTransitionMath.computeLyricScrollTargetIndex(activeIndex, isPlain)
+        runCatching {
+            if (isPlain) {
+                if (lyricsChanged) listState.scrollToItem(0)
+            } else if (lyricsChanged) {
+                listState.scrollToItem(target)
+            } else {
+                listState.animateScrollToItem(target)
             }
         }
     }
@@ -1060,9 +1092,10 @@ private fun TvLyricsColumn(
                 }
         ) {
             itemsIndexed(lyrics.lines) { idx, line ->
-                val isActive = idx == activeIndex
-                val isPast = activeIndex >= 0 && idx < activeIndex
+                val isActive = !isPlain && idx == activeIndex
+                val isPast = !isPlain && activeIndex >= 0 && idx < activeIndex
                 val mainAlpha = when {
+                    isPlain -> 0.90f
                     isActive -> 1.0f
                     isPast -> 0.42f
                     else -> 0.56f

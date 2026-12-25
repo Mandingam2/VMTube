@@ -151,6 +151,27 @@ class CastProtocolTest {
         assertEquals(-1, CastTransitionMath.findActiveLyricLineIndex(lines, 500L))
         assertEquals(0, CastTransitionMath.findActiveLyricLineIndex(lines, 2_500L))
         assertEquals(1, CastTransitionMath.findActiveLyricLineIndex(lines, 6_000L))
+
+        val plainZeroLines = listOf(
+            CastLyricLine(0L, 0L, "Plain 1"),
+            CastLyricLine(0L, 0L, "Plain 2"),
+            CastLyricLine(0L, 0L, "Plain 3")
+        )
+        assertEquals(-1, CastTransitionMath.findActiveLyricLineIndex(plainZeroLines, 0L, "PLAIN"))
+        assertEquals(-1, CastTransitionMath.findActiveLyricLineIndex(plainZeroLines, 60_000L, "PLAIN"))
+        assertEquals(-1, CastTransitionMath.findActiveLyricLineIndex(plainZeroLines, 0L))
+
+        val plainPayload = CastLyricsPayload(mediaId = "m1", syncType = "PLAIN", lines = lines)
+        val syncedPayload = CastLyricsPayload(mediaId = "m2", syncType = "LINE", lines = lines)
+        assertEquals(-1, CastTransitionMath.findActiveLyricLineIndex(plainPayload, 2_500L))
+        assertEquals(0, CastTransitionMath.findActiveLyricLineIndex(syncedPayload, 2_500L))
+        assertEquals(-1, CastTransitionMath.findActiveLyricLineIndex(null, 2_500L))
+
+        assertEquals(0, CastTransitionMath.computeLyricScrollTargetIndex(-1, isPlain = false))
+        assertEquals(0, CastTransitionMath.computeLyricScrollTargetIndex(0, isPlain = false))
+        assertEquals(0, CastTransitionMath.computeLyricScrollTargetIndex(1, isPlain = false))
+        assertEquals(3, CastTransitionMath.computeLyricScrollTargetIndex(5, isPlain = false))
+        assertEquals(0, CastTransitionMath.computeLyricScrollTargetIndex(10, isPlain = true))
     }
 
     @Test

@@ -72,9 +72,11 @@ import com.vmtube.app.core.model.LyricsSyncType
 import com.vmtube.app.core.model.SyncedLyrics
 import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.ui.theme.SuccessGreen
+import com.vmtube.cast.protocol.CastTransitionMath
 
 @Composable
 fun LyricsPanel(
+    trackId: String = "",
     trackTitle: String,
     trackAuthor: String,
     lyrics: SyncedLyrics?,
@@ -94,6 +96,7 @@ fun LyricsPanel(
 ) {
     val strings = LocalAppStrings.current
     val listState = rememberLazyListState()
+    var lastScrolledLyricsKey by remember { mutableStateOf<Any?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showSourceSheet by remember { mutableStateOf(false) }
 
@@ -261,8 +264,10 @@ fun LyricsPanel(
                     }
                 }
                 else -> {
-                    val activeIndex = remember(lyrics, positionMs) {
-                        if (lyrics.syncType == LyricsSyncType.PLAIN) {
+                    val isPlain = lyrics.syncType == LyricsSyncType.PLAIN ||
+                        (lyrics.lines.size > 1 && lyrics.lines.all { it.startMs <= 0L })
+                    val activeIndex = remember(lyrics, isPlain, positionMs) {
+                        if (isPlain) {
                             -1
                         } else {
                             lyrics.lines.indexOfFirst { positionMs in it.startMs..it.endMs }
@@ -270,10 +275,37 @@ fun LyricsPanel(
                                 ?: lyrics.lines.indexOfLast { it.startMs <= positionMs }
                         }
                     }
+                    val firstLineText = lyrics.lines.firstOrNull()?.text
+                    val lyricsKey = remember(
+                        trackId,
+                        lyrics.mediaId,
+                        lyrics.source,
+                        lyrics.syncType,
+                        lyrics.lines.size,
+                        firstLineText
+                    ) {
+                        listOf(
+                            trackId,
+                            lyrics.mediaId,
+                            lyrics.source,
+                            lyrics.syncType,
+                            lyrics.lines.size,
+                            firstLineText
+                        )
+                    }
 
-                    LaunchedEffect(lyrics.mediaId, lyrics.source, activeIndex) {
-                        if (activeIndex >= 0 && lyrics.syncType != LyricsSyncType.PLAIN) {
-                            listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
+                    LaunchedEffect(lyricsKey, activeIndex) {
+                        val lyricsChanged = lastScrolledLyricsKey != lyricsKey
+                        lastScrolledLyricsKey = lyricsKey
+                        val target = CastTransitionMath.computeLyricScrollTargetIndex(activeIndex, isPlain)
+                        if (isPlain) {
+                            if (lyricsChanged) {
+                                listState.scrollToItem(0)
+                            }
+                        } else if (lyricsChanged) {
+                            listState.scrollToItem(target)
+                        } else {
+                            listState.animateScrollToItem(target)
                         }
                     }
 
@@ -284,18 +316,20 @@ fun LyricsPanel(
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         itemsIndexed(lyrics.lines) { idx, line ->
-                            val isActive = idx == activeIndex && lyrics.syncType != LyricsSyncType.PLAIN
-                            val isPast = activeIndex > idx && lyrics.syncType != LyricsSyncType.PLAIN
+                            val isActive = !isPlain && idx == activeIndex
+                            val isPast = !isPlain && activeIndex > idx
                             KaraokeLyricLineRow(
                                 line = line,
                                 isActive = isActive,
                                 isPast = isPast,
-                                showSyllableTiming = lyrics.syncType == LyricsSyncType.SYLLABLE ||
-                                    lyrics.syncType == LyricsSyncType.WORD,
+                                showSyllableTiming = !isPlain && (
+                                    lyrics.syncType == LyricsSyncType.SYLLABLE ||
+                                        lyrics.syncType == LyricsSyncType.WORD
+                                    ),
                                 showRomaji = showRomaji && lyrics.hasJapanese,
                                 positionMs = positionMs,
                                 onClick = {
-                                    if (lyrics.syncType != LyricsSyncType.PLAIN && line.startMs >= 0L) {
+                                    if (!isPlain && line.startMs >= 0L) {
                                         onSeekTo(line.startMs)
                                     }
                                 }

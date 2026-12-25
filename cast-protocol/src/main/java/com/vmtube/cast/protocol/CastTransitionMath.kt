@@ -96,8 +96,14 @@ object CastTransitionMath {
         return match?.text?.takeIf { it.isNotBlank() }
     }
 
-    fun findActiveLyricLineIndex(lines: List<CastLyricLine>, positionMs: Long): Int {
+    fun findActiveLyricLineIndex(
+        lines: List<CastLyricLine>,
+        positionMs: Long,
+        syncType: String = "LINE"
+    ): Int {
         if (lines.isEmpty()) return -1
+        if (syncType.equals("PLAIN", ignoreCase = true)) return -1
+        if (lines.size > 1 && lines.all { it.startMs <= 0L }) return -1
         var candidate = -1
         for (i in lines.indices) {
             if (positionMs >= lines[i].startMs) {
@@ -108,4 +114,14 @@ object CastTransitionMath {
         }
         return candidate
     }
+
+    fun findActiveLyricLineIndex(lyrics: CastLyricsPayload?, positionMs: Long): Int =
+        findActiveLyricLineIndex(
+            lines = lyrics?.lines.orEmpty(),
+            positionMs = positionMs,
+            syncType = lyrics?.syncType ?: "LINE"
+        )
+
+    fun computeLyricScrollTargetIndex(activeIndex: Int, isPlain: Boolean): Int =
+        if (isPlain || activeIndex < 0) 0 else (activeIndex - 2).coerceAtLeast(0)
 }

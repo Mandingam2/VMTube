@@ -726,6 +726,7 @@ fun FullPlayerSheet(
                 ) {
                     if (showLyrics) {
                         LyricsPanel(
+                            trackId = item.id,
                             trackTitle = item.title,
                             trackAuthor = item.author,
                             lyrics = state.lyrics,

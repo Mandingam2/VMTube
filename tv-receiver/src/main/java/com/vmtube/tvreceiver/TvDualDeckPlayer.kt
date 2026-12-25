@@ -353,7 +353,7 @@ class TvDualDeckPlayer(
                         cur.copy(
                             positionMs = clamped,
                             activeLyricIndex = CastTransitionMath.findActiveLyricLineIndex(
-                                cur.lyrics?.lines.orEmpty(),
+                                cur.lyrics,
                                 clamped
                             ),
                             currentSubtitleText = if (cur.subtitlesEnabled) {
@@ -394,7 +394,7 @@ class TvDualDeckPlayer(
                             showRomaji = cmd.showRomaji,
                             lyrics = cmd.lyrics,
                             activeLyricIndex = CastTransitionMath.findActiveLyricLineIndex(
-                                cmd.lyrics?.lines.orEmpty(),
+                                cmd.lyrics,
                                 pos
                             ),
                             currentTrack = cur.currentTrack.copy(
@@ -594,7 +594,7 @@ class TvDualDeckPlayer(
                 showRomaji = track.showRomaji,
                 lyrics = track.lyrics,
                 activeLyricIndex = CastTransitionMath.findActiveLyricLineIndex(
-                    track.lyrics?.lines.orEmpty(),
+                    track.lyrics,
                     track.startPositionMs
                 ),
                 subtitlesEnabled = track.subtitlesEnabled,
@@ -767,7 +767,7 @@ class TvDualDeckPlayer(
         val isPlaying = activeDeck.isPlaying
         val isBuffering = activeDeck.playbackState == Player.STATE_BUFFERING
 
-        val lyricIdx = CastTransitionMath.findActiveLyricLineIndex(cur.lyrics?.lines.orEmpty(), pos)
+        val lyricIdx = CastTransitionMath.findActiveLyricLineIndex(cur.lyrics, pos)
         val subText = if (cur.subtitlesEnabled) {
             CastTransitionMath.findActiveSubtitleText(track.subtitles, pos)
         } else {
@@ -930,7 +930,7 @@ class TvDualDeckPlayer(
                 showRomaji = next.showRomaji,
                 lyrics = next.lyrics,
                 activeLyricIndex = CastTransitionMath.findActiveLyricLineIndex(
-                    next.lyrics?.lines.orEmpty(),
+                    next.lyrics,
                     activeDeck.currentPosition.coerceAtLeast(0L)
                 ),
                 subtitlesEnabled = next.subtitlesEnabled,

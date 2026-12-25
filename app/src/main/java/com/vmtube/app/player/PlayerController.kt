@@ -463,9 +463,14 @@ class PlayerController(
         }
     }
 
-    private fun currentPositionMsForControl(): Long =
-        if (castManager.isConnected) _uiState.value.positionMs.coerceAtLeast(0L)
-        else activeDeck.currentPosition.coerceAtLeast(0L)
+    private fun currentPositionMsForControl(): Long {
+        val state = _uiState.value
+        return if (castManager.isConnected || state.isLoadingStream) {
+            state.positionMs.coerceAtLeast(0L)
+        } else {
+            activeDeck.currentPosition.coerceAtLeast(0L)
+        }
+    }
 
     private fun isPlayingForControl(): Boolean =
         if (castManager.isConnected) _uiState.value.isPlaying
@@ -504,11 +509,9 @@ class PlayerController(
                     val bufPos = deck.bufferedPosition.coerceAtLeast(0L)
                     val dur = deck.duration.takeIf { it > 0 && it != C.TIME_UNSET }
                         ?: state.durationMs
-                    val effectivePos = if (state.isLoadingStream && pos == 0L && state.positionMs > 0L) {
-                        state.positionMs
-                    } else {
-                        pos
-                    }
+                    val effectivePos = if (state.isLoadingStream) state.positionMs else pos
+                    val effectiveBuf = if (state.isLoadingStream) 0L else bufPos
+                    val effectiveDur = if (state.isLoadingStream) state.durationMs else dur
                     val subText = SubtitleParser.findActiveCueText(activeSubtitleCues, effectivePos)
                     _uiState.update {
                         val clearPrompt = !it.isLoadingStream &&
@@ -516,8 +519,8 @@ class PlayerController(
                             effectivePos >= it.resumePromptPositionMs
                         it.copy(
                             positionMs = effectivePos,
-                            bufferedPositionMs = bufPos,
-                            durationMs = dur,
+                            bufferedPositionMs = effectiveBuf,
+                            durationMs = effectiveDur,
                             currentSubtitleText = subText,
                             resumePromptPositionMs = if (clearPrompt) null else it.resumePromptPositionMs
                         )
@@ -531,7 +534,7 @@ class PlayerController(
                     }
                     val latestState = _uiState.value
                     if (latestState.isPlaying && !latestState.isLoadingStream && !item.isPlaylist) {
-                        evaluatePreloadAndCrossfade(latestState, effectivePos, dur)
+                        evaluatePreloadAndCrossfade(latestState, effectivePos, effectiveDur)
                     }
                 }
                 delay(if (_uiState.value.isPlaying) 80L else 350L)
@@ -891,14 +894,13 @@ class PlayerController(
         val item = state.currentItem ?: return
         if (!WatchProgressPolicy.isVideoProgressEligible(item, state.playbackMode)) return
         val livePos = positionOverrideMs ?: run {
-            if (castManager.isConnected) {
-                state.positionMs
+            if (castManager.isConnected || state.isLoadingStream) {
+                state.positionMs.coerceAtLeast(0L)
             } else {
-                val exoPos = activeDeck.currentPosition.coerceAtLeast(0L)
-                if (state.isLoadingStream && exoPos == 0L) state.positionMs else exoPos
+                activeDeck.currentPosition.coerceAtLeast(0L)
             }
         }
-        val liveDur = (if (castManager.isConnected) null else activeDeck.duration.takeIf { it > 0L && it != C.TIME_UNSET })
+        val liveDur = (if (castManager.isConnected || state.isLoadingStream) null else activeDeck.duration.takeIf { it > 0L && it != C.TIME_UNSET })
             ?: state.durationMs.takeIf { it > 0L }
             ?: ((item.durationSeconds ?: 0L) * 1000L)
         val record = WatchProgressPolicy.buildUpdatedRecord(
@@ -927,11 +929,10 @@ class PlayerController(
         val item = state.currentItem ?: return
         if (item.isPlaylist) return
         val livePos = positionOverrideMs ?: run {
-            if (castManager.isConnected) {
-                state.positionMs
+            if (castManager.isConnected || state.isLoadingStream) {
+                state.positionMs.coerceAtLeast(0L)
             } else {
-                val exoPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                if (state.isLoadingStream && exoPos == 0L) state.positionMs else exoPos
+                exoPlayer.currentPosition.coerceAtLeast(0L)
             }
         }
         val savedQueue = state.queue.ifEmpty { listOf(item) }
