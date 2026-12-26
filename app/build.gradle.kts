@@ -14,8 +14,8 @@ android {
         applicationId = "com.vmtube.app"
         minSdk = 31
         targetSdk = 37
-        versionCode = 17
-        versionName = "1.2.5"
+        versionCode = 18
+        versionName = "1.2.6"
 
         buildConfigField("String", "SUPABASE_URL", "\"https://kzuxcyrcynqnhgngiozp.supabase.co\"")
         buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"sb_publishable_QLFSSWr3fwH6CwNzXd-ZmQ_qOPF-MPZ\"")
