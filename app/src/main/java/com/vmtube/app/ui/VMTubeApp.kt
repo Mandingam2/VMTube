@@ -2881,6 +2881,9 @@ fun VMTubeApp(
                                     onSponsorBlockEnabledChange = { en ->
                                         scope.launch { vm.settingsRepo.setSponsorBlockEnabled(en) }
                                     },
+                                    onSponsorBlockSkipModeChange = { mode ->
+                                        scope.launch { vm.settingsRepo.setSponsorBlockSkipMode(mode) }
+                                    },
                                     onSponsorBlockAccurateCutChange = { acc ->
                                         scope.launch { vm.settingsRepo.setSponsorBlockAccurateCut(acc) }
                                     },
@@ -3052,6 +3055,8 @@ fun VMTubeApp(
                             onMoveQueueItem = { from, to -> vm.playerController.moveQueueItem(from, to) },
                             onRemoveQueueItem = { idx -> vm.playerController.removeQueueItem(idx) },
                             onUndoSponsorSkip = { vm.playerController.undoLastSponsorSkip() },
+                            onConfirmSponsorSkip = { vm.playerController.confirmActiveSponsorSkip() },
+                            onDismissSponsorPrompt = { vm.playerController.dismissActiveSponsorPrompt() },
                             onDownloadClick = { triggerDownloadRequest(it) },
                             onAddToPlaylistClick = { openPlaylistPickerForMediaItem(it) },
                             onPlaySuggestion = { target ->

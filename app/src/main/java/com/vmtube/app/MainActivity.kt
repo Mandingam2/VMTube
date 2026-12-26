@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
+import android.app.UiModeManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -58,6 +59,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val uiModeMgr = getSystemService(UiModeManager::class.java)
+        if (uiModeMgr?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
+            val tvIntent = Intent(intent).apply {
+                setClass(this@MainActivity, com.vmtube.app.tv.TvMainActivity::class.java)
+            }
+            startActivity(tvIntent)
+            finish()
+            return
+        }
         enableEdgeToEdge()
         requestNotificationPermissionIfNeeded()
         handleIncomingIntent(intent)
@@ -211,8 +221,11 @@ class MainActivity : ComponentActivity() {
         val builder = PictureInPictureParams.Builder()
             .setAspectRatio(Rational(16, 9))
             .setActions(actions)
-            .setAutoEnterEnabled(canAutoEnter)
-            .setSeamlessResizeEnabled(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder
+                .setAutoEnterEnabled(canAutoEnter)
+                .setSeamlessResizeEnabled(true)
+        }
         return builder.build()
     }
 

@@ -203,6 +203,8 @@ fun CustomVideoPlayer(
     onRefreshSuggestions: () -> Unit = {},
     onEnterPip: () -> Unit,
     onUndoSponsorSkip: () -> Unit,
+    onConfirmSponsorSkip: () -> Unit = {},
+    onDismissSponsorPrompt: () -> Unit = {},
     onAcceptResumePrompt: () -> Unit = {},
     onDismissResumePrompt: () -> Unit = {},
     onHorizontalSwipePreview: (direction: Int, armed: Boolean) -> Unit = { _, _ -> },
@@ -1360,6 +1362,43 @@ fun CustomVideoPlayer(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     if (isFullscreen) {
+                        state.activeSponsorPrompt?.let { prompt ->
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.78f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            interactionNonce++
+                                            onConfirmSponsorSkip()
+                                        }
+                                    ) {
+                                        Text(
+                                            strings.sponsorBlockSkipNowBtn(strings.sponsorCategoryLabel(prompt.category)),
+                                            color = YouTubeAccentRed,
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            interactionNonce++
+                                            onDismissSponsorPrompt()
+                                        }
+                                    ) {
+                                        Text(
+                                            strings.sponsorBlockDismissPromptBtn,
+                                            color = Color.White.copy(alpha = 0.8f),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         state.lastSkippedSponsor?.let { skipped ->
                             Surface(
                                 color = Color.Black.copy(alpha = 0.72f),

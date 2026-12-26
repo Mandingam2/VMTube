@@ -1,6 +1,7 @@
 package com.vmtube.app.core.model
 
 import com.vmtube.app.core.util.DownloadStoragePolicy
+import com.vmtube.app.core.util.StoryboardSpec
 import kotlinx.serialization.Serializable
 
 enum class ContentMode {
@@ -119,6 +120,11 @@ enum class SponsorBlockCategory(val wireKey: String) {
         fun fromWireKey(key: String?): SponsorBlockCategory? =
             entries.firstOrNull { it.wireKey.equals(key?.trim(), ignoreCase = true) }
     }
+}
+
+enum class SponsorBlockSkipMode {
+    AUTO,
+    MANUAL_PROMPT
 }
 
 @Serializable
@@ -261,7 +267,8 @@ data class ResolvedMediaInfo(
     val mediaKind: MediaKind = MediaKind.UNKNOWN,
     val hlsManifestUrl: String? = null,
     val hlsHeaders: Map<String, String> = emptyMap(),
-    val subtitleTracks: List<SubtitleTrackOption> = emptyList()
+    val subtitleTracks: List<SubtitleTrackOption> = emptyList(),
+    val storyboardSpec: StoryboardSpec? = null
 ) {
     val hasVideoStreams: Boolean
         get() = videoOptions.isNotEmpty() || progressiveVideoOptions.isNotEmpty()
@@ -515,6 +522,7 @@ data class AppSettings(
     val preloadNextSeconds: Int = DEFAULT_PRELOAD_SECONDS,
     val crossfadeSeconds: Int = DEFAULT_CROSSFADE_SECONDS,
     val sponsorBlockEnabled: Boolean = false,
+    val sponsorBlockSkipMode: SponsorBlockSkipMode = SponsorBlockSkipMode.AUTO,
     val sponsorBlockCategories: Set<SponsorBlockCategory> = setOf(
         SponsorBlockCategory.SPONSOR,
         SponsorBlockCategory.MUSIC_OFFTOPIC
@@ -540,7 +548,8 @@ data class AppSettings(
     val discordConnected: Boolean = false,
     val discordUsername: String? = null,
     val discordDisplayName: String? = null,
-    val discordAvatarUrl: String? = null
+    val discordAvatarUrl: String? = null,
+    val tvRemoteControlEnabled: Boolean = true
 ) {
     val isGoogleSignedIn: Boolean
         get() = !googleCookieHeader.isNullOrBlank()

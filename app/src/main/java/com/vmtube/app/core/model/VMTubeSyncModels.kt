@@ -74,6 +74,7 @@ data class VMTubePortableSettingsPayload(
     val preloadNextSeconds: Int = AppSettings.DEFAULT_PRELOAD_SECONDS,
     val crossfadeSeconds: Int = AppSettings.DEFAULT_CROSSFADE_SECONDS,
     val sponsorBlockEnabled: Boolean = false,
+    val sponsorBlockSkipMode: String = SponsorBlockSkipMode.AUTO.name,
     val sponsorBlockCategories: List<String> = listOf(
         SponsorBlockCategory.SPONSOR.wireKey,
         SponsorBlockCategory.MUSIC_OFFTOPIC.wireKey
@@ -99,6 +100,7 @@ data class VMTubePortableSettingsPayload(
                 preloadNextSeconds = settings.preloadNextSeconds,
                 crossfadeSeconds = settings.crossfadeSeconds,
                 sponsorBlockEnabled = settings.sponsorBlockEnabled,
+                sponsorBlockSkipMode = settings.sponsorBlockSkipMode.name,
                 sponsorBlockCategories = settings.sponsorBlockCategories.map { it.wireKey }.sorted(),
                 sponsorBlockAccurateCut = settings.sponsorBlockAccurateCut,
                 recommendationMode = settings.recommendationMode.name,

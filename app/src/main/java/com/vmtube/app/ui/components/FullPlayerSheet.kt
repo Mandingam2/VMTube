@@ -179,6 +179,8 @@ fun FullPlayerSheet(
     onMoveQueueItem: (Int, Int) -> Unit,
     onRemoveQueueItem: (Int) -> Unit,
     onUndoSponsorSkip: () -> Unit,
+    onConfirmSponsorSkip: () -> Unit = {},
+    onDismissSponsorPrompt: () -> Unit = {},
     onDownloadClick: (MediaItem) -> Unit,
     onAddToPlaylistClick: (MediaItem) -> Unit,
     onPlaySuggestion: (MediaItem) -> Unit,
@@ -423,6 +425,8 @@ fun FullPlayerSheet(
                 onEnterPip()
             },
             onUndoSponsorSkip = onUndoSponsorSkip,
+            onConfirmSponsorSkip = onConfirmSponsorSkip,
+            onDismissSponsorPrompt = onDismissSponsorPrompt,
             onAcceptResumePrompt = onAcceptResumePrompt,
             onDismissResumePrompt = onDismissResumePrompt,
             modifier = Modifier.fillMaxSize()
@@ -781,6 +785,8 @@ fun FullPlayerSheet(
                             onRefreshSuggestions = onRefreshSuggestions,
                             onEnterPip = onEnterPip,
                             onUndoSponsorSkip = onUndoSponsorSkip,
+                            onConfirmSponsorSkip = onConfirmSponsorSkip,
+                            onDismissSponsorPrompt = onDismissSponsorPrompt,
                             onAcceptResumePrompt = onAcceptResumePrompt,
                             onDismissResumePrompt = onDismissResumePrompt,
                             onHorizontalSwipePreview = { dir, armed ->
@@ -985,6 +991,33 @@ fun FullPlayerSheet(
                                 modifier = Modifier.padding(10.dp),
                                 maxLines = 3
                             )
+                        }
+                    }
+
+                    state.activeSponsorPrompt?.let { prompt ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = sectionPadModifier
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                TextButton(onClick = onConfirmSponsorSkip) {
+                                    Text(
+                                        strings.sponsorBlockSkipNowBtn(strings.sponsorCategoryLabel(prompt.category)),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                                TextButton(onClick = onDismissSponsorPrompt) {
+                                    Text(strings.sponsorBlockDismissPromptBtn, maxLines = 1, softWrap = false)
+                                }
+                            }
                         }
                     }
 

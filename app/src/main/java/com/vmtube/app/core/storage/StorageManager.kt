@@ -3,7 +3,9 @@ package com.vmtube.app.core.storage
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager as AndroidStorageManager
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import com.vmtube.app.core.log.AppLogger
@@ -50,6 +52,12 @@ class StorageManager(
         return when (destination) {
             StorageDestination.PROTECTED_PRIVATE -> saveToProtectedStorage(stagedFile, fullName, isVideo)
             StorageDestination.PUBLIC_SAF -> {
+                if (treeUriString?.startsWith("file://", ignoreCase = true) == true) {
+                    val dirPath = Uri.parse(treeUriString).path
+                    if (!dirPath.isNullOrBlank()) {
+                        return saveToDirectDirectory(stagedFile, fullName, File(dirPath))
+                    }
+                }
                 val savedViaSaf = runCatching {
                     saveToSafTree(stagedFile, fullName, mimeType, Uri.parse(treeUriString))
                 }
@@ -115,6 +123,32 @@ class StorageManager(
         return File(dir, "${stem}_${System.currentTimeMillis()}$ext")
     }
 
+    private fun saveToDirectDirectory(
+        stagedFile: File,
+        desiredFileName: String,
+        targetDir: File
+    ): SavedFileResult {
+        if (!targetDir.exists()) {
+            targetDir.mkdirs()
+        }
+        val destFile = resolveUniqueLocalFile(targetDir, desiredFileName)
+        try {
+            FileInputStream(stagedFile).use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output, BUFFER_SIZE)
+                }
+            }
+            return SavedFileResult(
+                uriString = Uri.fromFile(destFile).toString(),
+                fileName = destFile.name,
+                sizeBytes = destFile.length().takeIf { it > 0L } ?: stagedFile.length()
+            )
+        } catch (t: Throwable) {
+            runCatching { destFile.delete() }
+            throw t
+        }
+    }
+
     private fun saveToPublicMediaStore(
         stagedFile: File,
         desiredFileName: String,
@@ -124,6 +158,12 @@ class StorageManager(
         artist: String?,
         album: String?
     ): SavedFileResult {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val fallbackDir = context.getExternalFilesDir(
+                if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_MUSIC
+            )?.let { File(it, "VMTube") } ?: File(context.filesDir, "downloads")
+            return saveToDirectDirectory(stagedFile, desiredFileName, fallbackDir)
+        }
         val primary = if (isVideo) {
             runCatching { saveToMediaStoreVideo(stagedFile, desiredFileName, mimeType, title, artist) }
         } else {
@@ -277,6 +317,12 @@ class StorageManager(
         desiredFileName: String,
         mimeType: String
     ): SavedFileResult {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val fallbackDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?.let { File(it, "VMTube") }
+                ?: File(context.filesDir, "downloads")
+            return saveToDirectDirectory(stagedFile, desiredFileName, fallbackDir)
+        }
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, desiredFileName)
@@ -363,12 +409,60 @@ class StorageManager(
     }
 
     fun getFolderDisplayName(treeUri: Uri): String {
+        if (treeUri.scheme == "file") {
+            val path = treeUri.path.orEmpty()
+            return File(path).name.ifBlank { "VMTube" }
+        }
         val doc = DocumentFile.fromTreeUri(context, treeUri)
         val docName = doc?.name?.trim()
         if (!docName.isNullOrEmpty()) return docName
         val lastSeg = treeUri.lastPathSegment.orEmpty()
         return lastSeg.substringAfterLast(':').substringAfterLast('/').ifBlank { "VMTube" }
     }
+
+    fun listAvailableDownloadVolumes(): List<DownloadStorageVolumeOption> {
+        val results = mutableListOf<DownloadStorageVolumeOption>()
+        val internalDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+        results += DownloadStorageVolumeOption(
+            id = "internal_default",
+            label = "Downloads/VMTube",
+            uriString = null,
+            freeSpaceBytes = runCatching { internalDir.usableSpace }.getOrDefault(0L),
+            isRemovable = false
+        )
+        val storageSvc = context.getSystemService(AndroidStorageManager::class.java)
+        val dirs = runCatching { context.getExternalFilesDirs(Environment.DIRECTORY_DOWNLOADS) }.getOrDefault(emptyArray())
+        val seenPaths = hashSetOf(runCatching { internalDir.canonicalPath }.getOrDefault(internalDir.absolutePath))
+        for (dir in dirs) {
+            if (dir == null) continue
+            val canonical = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+            if (!seenPaths.add(canonical)) continue
+            runCatching { if (!dir.exists()) dir.mkdirs() }
+            if (!dir.exists() && !dir.canWrite()) continue
+            val vol = runCatching { storageSvc?.getStorageVolume(dir) }.getOrNull()
+            val label = runCatching { vol?.getDescription(context)?.trim() }.getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+                ?: dir.name.ifBlank { canonical }
+            val removable = vol?.isRemovable ?: true
+            val vmtubeDir = File(dir, "VMTube").apply { runCatching { mkdirs() } }
+            results += DownloadStorageVolumeOption(
+                id = vol?.uuid ?: canonical,
+                label = label,
+                uriString = Uri.fromFile(vmtubeDir).toString(),
+                freeSpaceBytes = runCatching { vmtubeDir.usableSpace }.getOrDefault(dir.usableSpace),
+                isRemovable = removable
+            )
+        }
+        return results
+    }
+
+    data class DownloadStorageVolumeOption(
+        val id: String,
+        val label: String,
+        val uriString: String?,
+        val freeSpaceBytes: Long,
+        val isRemovable: Boolean
+    )
 
     data class SavedFileResult(
         val uriString: String,

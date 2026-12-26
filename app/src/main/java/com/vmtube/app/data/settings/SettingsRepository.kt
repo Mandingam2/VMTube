@@ -20,6 +20,7 @@ import com.vmtube.app.core.model.HistorySyncMode
 import com.vmtube.app.core.model.RecommendationMode
 import com.vmtube.app.core.model.SavedPlaybackSession
 import com.vmtube.app.core.model.SponsorBlockCategory
+import com.vmtube.app.core.model.SponsorBlockSkipMode
 import com.vmtube.app.core.model.ThemePreference
 import com.vmtube.app.core.model.VMTubeAccountSession
 import com.vmtube.app.core.model.VMTubePortableSettingsPayload
@@ -89,6 +90,7 @@ class SettingsRepository(private val context: Context) {
         val CROSSFADE_SECONDS = intPreferencesKey("crossfade_seconds")
 
         val SPONSORBLOCK_ENABLED = booleanPreferencesKey("sponsorblock_enabled")
+        val SPONSORBLOCK_SKIP_MODE = stringPreferencesKey("sponsorblock_skip_mode")
         val SPONSORBLOCK_CATEGORIES = stringPreferencesKey("sponsorblock_categories")
         val SPONSORBLOCK_ACCURATE_CUT = booleanPreferencesKey("sponsorblock_accurate_cut")
 
@@ -128,6 +130,7 @@ class SettingsRepository(private val context: Context) {
         val VMTUBE_SETTINGS_UPDATED_AT = longPreferencesKey("vmtube_settings_updated_at")
         val VMTUBE_RECENT_SEARCHES_UPDATED_AT = longPreferencesKey("vmtube_recent_searches_updated_at")
         val VMTUBE_HISTORY_CLEARED_AT = longPreferencesKey("vmtube_history_cleared_at")
+        val TV_REMOTE_CONTROL_ENABLED = booleanPreferencesKey("tv_remote_control_enabled")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -185,6 +188,9 @@ class SettingsRepository(private val context: Context) {
                 prefs[Keys.CROSSFADE_SECONDS] ?: AppSettings.DEFAULT_CROSSFADE_SECONDS
             ),
             sponsorBlockEnabled = prefs[Keys.SPONSORBLOCK_ENABLED] ?: false,
+            sponsorBlockSkipMode = prefs[Keys.SPONSORBLOCK_SKIP_MODE]?.let {
+                runCatching { SponsorBlockSkipMode.valueOf(it) }.getOrNull()
+            } ?: SponsorBlockSkipMode.AUTO,
             sponsorBlockCategories = categories,
             sponsorBlockAccurateCut = prefs[Keys.SPONSORBLOCK_ACCURATE_CUT] ?: false,
             googleCookieHeader = prefs[Keys.GOOGLE_COOKIE_HEADER]?.takeIf { it.isNotBlank() },
@@ -212,7 +218,8 @@ class SettingsRepository(private val context: Context) {
             discordConnected = !prefs[Keys.DISCORD_ACCESS_TOKEN].isNullOrBlank(),
             discordUsername = prefs[Keys.DISCORD_USERNAME]?.takeIf { it.isNotBlank() },
             discordDisplayName = prefs[Keys.DISCORD_DISPLAY_NAME]?.takeIf { it.isNotBlank() },
-            discordAvatarUrl = prefs[Keys.DISCORD_AVATAR_URL]?.takeIf { it.isNotBlank() }
+            discordAvatarUrl = prefs[Keys.DISCORD_AVATAR_URL]?.takeIf { it.isNotBlank() },
+            tvRemoteControlEnabled = prefs[Keys.TV_REMOTE_CONTROL_ENABLED] ?: true
         )
     }
 
@@ -368,6 +375,13 @@ class SettingsRepository(private val context: Context) {
     suspend fun setSponsorBlockEnabled(enabled: Boolean) {
         context.dataStore.edit {
             it[Keys.SPONSORBLOCK_ENABLED] = enabled
+            touchPortableSettings(it)
+        }
+    }
+
+    suspend fun setSponsorBlockSkipMode(mode: SponsorBlockSkipMode) {
+        context.dataStore.edit {
+            it[Keys.SPONSORBLOCK_SKIP_MODE] = mode.name
             touchPortableSettings(it)
         }
     }
@@ -748,6 +762,10 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun setTvRemoteControlEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.TV_REMOTE_CONTROL_ENABLED] = enabled }
+    }
+
     suspend fun getSyncTimestamps(): Triple<Long, Long, Long> {
         val prefs = context.dataStore.data.first()
         return Triple(
@@ -779,6 +797,9 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.CROSSFADE_SECONDS] =
                 PlaybackTransitionEngine.normalizeCrossfadeSeconds(payload.crossfadeSeconds)
             prefs[Keys.SPONSORBLOCK_ENABLED] = payload.sponsorBlockEnabled
+            runCatching { SponsorBlockSkipMode.valueOf(payload.sponsorBlockSkipMode) }.getOrNull()?.let {
+                prefs[Keys.SPONSORBLOCK_SKIP_MODE] = it.name
+            }
             val cats = payload.sponsorBlockCategories
                 .mapNotNull { SponsorBlockCategory.fromWireKey(it) }
                 .distinct()

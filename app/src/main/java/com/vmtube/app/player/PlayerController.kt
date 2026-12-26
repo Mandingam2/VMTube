@@ -59,6 +59,7 @@ import com.vmtube.app.core.model.ResolvedMediaInfo
 import com.vmtube.app.core.model.SavedPlaybackSession
 import com.vmtube.app.core.model.SponsorBlockCategory
 import com.vmtube.app.core.model.SponsorBlockSegment
+import com.vmtube.app.core.model.SponsorBlockSkipMode
 import com.vmtube.app.core.model.SubtitleCue
 import com.vmtube.app.core.model.SubtitleTrackOption
 import com.vmtube.app.core.model.SyncedLyrics
@@ -143,6 +144,7 @@ data class PlayerUiState(
     val selectedAudioLanguage: String? = null,
     val sponsorSegments: List<SponsorBlockSegment> = emptyList(),
     val lastSkippedSponsor: SkippedSponsorNotice? = null,
+    val activeSponsorPrompt: SponsorBlockSegment? = null,
     val resumePromptPositionMs: Long? = null,
     val displayThumbnailUrl: String = "",
     val isResolvingCounterpart: Boolean = false,
@@ -226,6 +228,8 @@ class PlayerController(
     private var preloadNextSeconds: Int = AppSettings.DEFAULT_PRELOAD_SECONDS
     @Volatile
     private var crossfadeSeconds: Int = AppSettings.DEFAULT_CROSSFADE_SECONDS
+    @Volatile
+    private var sponsorBlockSkipMode: SponsorBlockSkipMode = SponsorBlockSkipMode.AUTO
 
     private data class PreloadKey(
         val sourcePlayToken: Long,
@@ -543,14 +547,31 @@ class PlayerController(
 
         scope.launch {
             settingsRepository.settingsFlow
-                .map { Triple(it.autoplayEnabled, it.preloadNextSeconds, it.crossfadeSeconds) }
+                .map {
+                    listOf(
+                        it.autoplayEnabled,
+                        it.preloadNextSeconds,
+                        it.crossfadeSeconds,
+                        it.sponsorBlockSkipMode
+                    )
+                }
                 .distinctUntilChanged()
-                .collect { (autoplay, preloadSec, crossSec) ->
+                .collect { values ->
+                    val autoplay = values[0] as Boolean
+                    val preloadSec = values[1] as Int
+                    val crossSec = values[2] as Int
+                    val skipMode = values[3] as SponsorBlockSkipMode
                     val prevPreload = preloadNextSeconds
                     val prevCrossfade = crossfadeSeconds
                     preloadNextSeconds = PlaybackTransitionEngine.normalizePreloadSeconds(preloadSec)
                     crossfadeSeconds = PlaybackTransitionEngine.normalizeCrossfadeSeconds(crossSec)
-                    _uiState.update { it.copy(autoplayEnabled = autoplay) }
+                    sponsorBlockSkipMode = skipMode
+                    _uiState.update {
+                        it.copy(
+                            autoplayEnabled = autoplay,
+                            activeSponsorPrompt = if (skipMode == SponsorBlockSkipMode.AUTO) null else it.activeSponsorPrompt
+                        )
+                    }
                     if (castManager.isConnected && (prevPreload != preloadNextSeconds || prevCrossfade != crossfadeSeconds)) {
                         castManager.sendCommand(
                             CastCommand.UpdateTransitionConfig(preloadNextSeconds, crossfadeSeconds)
@@ -1144,6 +1165,7 @@ class PlayerController(
                 selectedAudioLanguage = null,
                 sponsorSegments = emptyList(),
                 lastSkippedSponsor = null,
+                activeSponsorPrompt = null,
                 resumePromptPositionMs = resumeDecision.resumePromptPositionMs,
                 displayThumbnailUrl = initialThumb,
                 isResolvingCounterpart = !normalizedItem.isPlaylist,
@@ -3565,7 +3587,12 @@ class PlayerController(
 
     private fun checkSponsorBlockAutoSkip(positionMs: Long) {
         val state = _uiState.value
-        if (!state.isPlaying || state.sponsorSegments.isEmpty()) return
+        if (!state.isPlaying || state.sponsorSegments.isEmpty()) {
+            if (state.activeSponsorPrompt != null) {
+                _uiState.update { it.copy(activeSponsorPrompt = null) }
+            }
+            return
+        }
         val posSec = positionMs / 1000.0
         val hit = state.sponsorSegments.firstOrNull { seg ->
             seg.enabled &&
@@ -3573,13 +3600,31 @@ class PlayerController(
                 seg.id !in suppressedSegmentIds &&
                 posSec >= seg.startSec &&
                 posSec < (seg.endSec - 0.35)
-        } ?: return
+        }
+        if (hit == null) {
+            if (state.activeSponsorPrompt != null) {
+                _uiState.update { it.copy(activeSponsorPrompt = null) }
+            }
+            return
+        }
+
+        if (sponsorBlockSkipMode == SponsorBlockSkipMode.MANUAL_PROMPT) {
+            if (state.activeSponsorPrompt?.id != hit.id) {
+                _uiState.update { it.copy(activeSponsorPrompt = hit) }
+            }
+            return
+        }
 
         skippedSegmentIds.add(hit.id)
         val targetMs = (hit.endSec * 1000.0).toLong()
-        exoPlayer.seekTo(targetMs)
+        if (castManager.isConnected) {
+            castManager.sendCommand(CastCommand.Seek(targetMs))
+        } else {
+            exoPlayer.seekTo(targetMs)
+        }
         _uiState.update {
             it.copy(
+                activeSponsorPrompt = null,
                 lastSkippedSponsor = SkippedSponsorNotice(
                     segmentId = hit.id,
                     category = hit.category,
@@ -3587,6 +3632,35 @@ class PlayerController(
                 )
             )
         }
+    }
+
+    fun confirmActiveSponsorSkip() {
+        val state = _uiState.value
+        val hit = state.activeSponsorPrompt ?: return
+        skippedSegmentIds.add(hit.id)
+        val targetMs = (hit.endSec * 1000.0).toLong()
+        val prevPos = if (castManager.isConnected) state.positionMs else exoPlayer.currentPosition.coerceAtLeast(0L)
+        if (castManager.isConnected) {
+            castManager.sendCommand(CastCommand.Seek(targetMs))
+        } else {
+            exoPlayer.seekTo(targetMs)
+        }
+        _uiState.update {
+            it.copy(
+                activeSponsorPrompt = null,
+                lastSkippedSponsor = SkippedSponsorNotice(
+                    segmentId = hit.id,
+                    category = hit.category,
+                    previousPositionMs = prevPos
+                )
+            )
+        }
+    }
+
+    fun dismissActiveSponsorPrompt() {
+        val hit = _uiState.value.activeSponsorPrompt ?: return
+        suppressedSegmentIds.add(hit.id)
+        _uiState.update { it.copy(activeSponsorPrompt = null) }
     }
 
     fun undoLastSponsorSkip() {

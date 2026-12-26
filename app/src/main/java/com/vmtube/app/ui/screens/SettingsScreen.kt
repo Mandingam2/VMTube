@@ -121,6 +121,7 @@ import com.vmtube.app.core.model.EngineState
 import com.vmtube.app.core.model.HistorySyncMode
 import com.vmtube.app.core.model.RecommendationMode
 import com.vmtube.app.core.model.SponsorBlockCategory
+import com.vmtube.app.core.model.SponsorBlockSkipMode
 import com.vmtube.app.core.model.ThemePreference
 import com.vmtube.app.core.model.VMTubeSyncUiState
 import com.vmtube.app.core.model.VideoContainer
@@ -442,6 +443,7 @@ fun SettingsScreen(
     onPreloadNextSecondsChange: (Int) -> Unit,
     onCrossfadeSecondsChange: (Int) -> Unit,
     onSponsorBlockEnabledChange: (Boolean) -> Unit,
+    onSponsorBlockSkipModeChange: (SponsorBlockSkipMode) -> Unit = {},
     onSponsorBlockAccurateCutChange: (Boolean) -> Unit,
     onToggleSponsorCategory: (SponsorBlockCategory) -> Unit,
     onMusixmatchApiKeyChange: (String?) -> Unit,
@@ -675,6 +677,7 @@ fun SettingsScreen(
                                     SponsorBlockSettingsCard(
                                         settings = settings,
                                         onSponsorBlockEnabledChange = onSponsorBlockEnabledChange,
+                                        onSponsorBlockSkipModeChange = onSponsorBlockSkipModeChange,
                                         onSponsorBlockAccurateCutChange = onSponsorBlockAccurateCutChange,
                                         onToggleSponsorCategory = onToggleSponsorCategory
                                     )
@@ -1217,6 +1220,7 @@ private fun PlayerPlaybackSettingsCard(
 private fun SponsorBlockSettingsCard(
     settings: AppSettings,
     onSponsorBlockEnabledChange: (Boolean) -> Unit,
+    onSponsorBlockSkipModeChange: (SponsorBlockSkipMode) -> Unit,
     onSponsorBlockAccurateCutChange: (Boolean) -> Unit,
     onToggleSponsorCategory: (SponsorBlockCategory) -> Unit
 ) {
@@ -1228,6 +1232,25 @@ private fun SponsorBlockSettingsCard(
             onCheckedChange = onSponsorBlockEnabledChange
         )
         if (settings.sponsorBlockEnabled) {
+            Text(
+                text = strings.sponsorBlockSkipModeLabel,
+                style = MaterialTheme.typography.bodySmall
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = settings.sponsorBlockSkipMode == SponsorBlockSkipMode.AUTO,
+                    onClick = { onSponsorBlockSkipModeChange(SponsorBlockSkipMode.AUTO) },
+                    label = { Text(strings.sponsorBlockSkipModeAuto) }
+                )
+                FilterChip(
+                    selected = settings.sponsorBlockSkipMode == SponsorBlockSkipMode.MANUAL_PROMPT,
+                    onClick = { onSponsorBlockSkipModeChange(SponsorBlockSkipMode.MANUAL_PROMPT) },
+                    label = { Text(strings.sponsorBlockSkipModePrompt) }
+                )
+            }
             SettingsSwitchRow(
                 label = strings.sponsorBlockAccurateCutLabel,
                 checked = settings.sponsorBlockAccurateCut,

@@ -12,7 +12,7 @@ android {
 
     defaultConfig {
         applicationId = "com.vmtube.app"
-        minSdk = 31
+        minSdk = 26
         targetSdk = 37
         versionCode = 18
         versionName = "1.2.6"
@@ -90,6 +90,7 @@ dependencies {
     implementation(libs.youtubedl.library)
     implementation(libs.youtubedl.ffmpeg)
     implementation(libs.kuromoji.ipadic)
+    implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))

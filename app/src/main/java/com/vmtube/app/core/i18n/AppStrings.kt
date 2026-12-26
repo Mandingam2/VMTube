@@ -315,6 +315,11 @@ interface AppStrings {
 
     val settingsSponsorBlockSection: String
     val sponsorBlockEnableLabel: String
+    val sponsorBlockSkipModeLabel: String
+    val sponsorBlockSkipModeAuto: String
+    val sponsorBlockSkipModePrompt: String
+    val sponsorBlockSkipNowBtn: (String) -> String
+    val sponsorBlockDismissPromptBtn: String
     val sponsorBlockAccurateCutLabel: String
     val sponsorBlockCategoriesLabel: String
 
@@ -540,6 +545,48 @@ interface AppStrings {
     val vmtubeTvApproveConfirmBtn: String
     val vmtubeTvApproveSuccessToast: (String) -> String
     val vmtubeTvApproveNeedSignInMsg: String
+
+    val storageInternalLabel: String
+    val storageRemovableLabel: String
+    val storageChooseVolumeLabel: String
+    val storageFreeSpaceFormat: (String) -> String
+    val tvRemoteConnectedBadge: (Int) -> String
+    val tvNowPlayingBtn: String
+    val tvPrivateModeShort: String
+    val tvQrScanHint: String
+    val tvCodeExpireIn: (String) -> String
+    val tvRegenerateCodeBtn: String
+    val tvEmailLoginSection: String
+    val tvWebViewTitleGoogle: String
+    val tvWebViewTitleDiscord: String
+    val tvWebViewCursorHint: String
+    val tvWebViewBackBtn: String
+    val tvWebViewDoneBtn: String
+    val tvRemoteControlSection: String
+    val tvRemoteControlEnableLabel: String
+    val tvRemoteControlDesc: (String) -> String
+    val tvSpeedBtn: (String) -> String
+    val tvSubtitlesToggleBtn: String
+    val tvSubtitlesOffLabel: String
+    val tvLyricsToggleBtn: String
+    val tvLyricsProviderBtn: String
+    val tvChangeVideoBtn: String
+    val tvChangeAudioBtn: String
+    val tvSwitchToVideoBtn: String
+    val tvSwitchToAudioBtn: String
+    val tvSettingsGearBtn: String
+    val tvQueueAndUpNextSection: String
+    val tvRecommendationsSection: String
+    val tvLongPressHint: String
+    val tvPlayerControlsHint: String
+    val tvBackBtn: String
+    val tvPlayNowBtn: String
+    val tvPlayBtn: String
+    val tvPauseBtn: String
+    val tvNextBtn: String
+    val tvPrevBtn: String
+    val tvShuffleBtn: String
+    val tvRepeatBtn: String
 
     fun sponsorCategoryLabel(category: SponsorBlockCategory): String
 }
@@ -876,6 +923,11 @@ object FrStrings : AppStrings {
 
     override val settingsSponsorBlockSection = "SponsorBlock"
     override val sponsorBlockEnableLabel = "Activer SponsorBlock (lecteur & téléchargements)"
+    override val sponsorBlockSkipModeLabel = "Mode de saut pendant la lecture"
+    override val sponsorBlockSkipModeAuto = "Automatique"
+    override val sponsorBlockSkipModePrompt = "Demander (bouton Passer)"
+    override val sponsorBlockSkipNowBtn: (String) -> String = { cat -> "Passer ($cat)" }
+    override val sponsorBlockDismissPromptBtn = "Ignorer"
     override val sponsorBlockAccurateCutLabel = "Coupe précise lors du téléchargement (ré-encodage)"
     override val sponsorBlockCategoriesLabel = "Catégories à ignorer / couper"
 
@@ -1109,6 +1161,48 @@ object FrStrings : AppStrings {
     override val vmtubeTvApproveConfirmBtn = "Autoriser cet appareil"
     override val vmtubeTvApproveSuccessToast: (String) -> String = { device -> "$device connecté au compte VMTube" }
     override val vmtubeTvApproveNeedSignInMsg = "Connectez-vous d'abord à votre compte VMTube dans Paramètres > Comptes pour autoriser une TV."
+
+    override val storageInternalLabel = "Stockage interne (Téléchargements)"
+    override val storageRemovableLabel = "Stockage externe / USB"
+    override val storageChooseVolumeLabel = "Volume de stockage des téléchargements"
+    override val storageFreeSpaceFormat: (String) -> String = { space -> "$space libre" }
+    override val tvRemoteConnectedBadge: (Int) -> String = { n -> "Contrôle mobile ($n)" }
+    override val tvNowPlayingBtn = "Lecture en cours"
+    override val tvPrivateModeShort = "Privé"
+    override val tvQrScanHint = "Scannez ce QR code ou entrez ce code sur votre téléphone dans VMTube > Paramètres > Comptes > Connecter une TV :"
+    override val tvCodeExpireIn: (String) -> String = { t -> "Expire dans $t" }
+    override val tvRegenerateCodeBtn = "Nouveau code"
+    override val tvEmailLoginSection = "Ou connexion classique (e-mail & mot de passe)"
+    override val tvWebViewTitleGoogle = "Connexion Google / YouTube (TV)"
+    override val tvWebViewTitleDiscord = "Connexion Discord (TV)"
+    override val tvWebViewCursorHint = "Flèches = curseur • OK = cliquer • Retour = page précédente"
+    override val tvWebViewBackBtn = "Fermer"
+    override val tvWebViewDoneBtn = "Terminé"
+    override val tvRemoteControlSection = "Contrôle à distance depuis VMTube mobile"
+    override val tvRemoteControlEnableLabel = "Autoriser le contrôle à distance (style Cast)"
+    override val tvRemoteControlDesc: (String) -> String = { addr -> "Découverte locale automatique + IP manuelle : $addr" }
+    override val tvSpeedBtn: (String) -> String = { s -> "Vitesse $s" }
+    override val tvSubtitlesToggleBtn = "Sous-titres"
+    override val tvSubtitlesOffLabel = "Désactivés"
+    override val tvLyricsToggleBtn = "Paroles"
+    override val tvLyricsProviderBtn = "Fournisseur paroles"
+    override val tvChangeVideoBtn = "Changer la vidéo"
+    override val tvChangeAudioBtn = "Changer l'audio"
+    override val tvSwitchToVideoBtn = "Passer en Vidéo"
+    override val tvSwitchToAudioBtn = "Passer en Audio"
+    override val tvSettingsGearBtn = "Paramètres"
+    override val tvQueueAndUpNextSection = "File d'attente & À suivre"
+    override val tvRecommendationsSection = "Recommandations"
+    override val tvLongPressHint = "Appui long sur OK ou touche Menu pour plus d'options"
+    override val tvPlayerControlsHint = "OK / Flèches pour les contrôles • Bas pour la file et suggestions"
+    override val tvBackBtn = "Retour"
+    override val tvPlayNowBtn = "Lire maintenant"
+    override val tvPlayBtn = "Lecture"
+    override val tvPauseBtn = "Pause"
+    override val tvNextBtn = "Suivant"
+    override val tvPrevBtn = "Précédent"
+    override val tvShuffleBtn = "Aléatoire"
+    override val tvRepeatBtn = "Répéter"
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
@@ -1452,6 +1546,11 @@ object EnStrings : AppStrings {
 
     override val settingsSponsorBlockSection = "SponsorBlock"
     override val sponsorBlockEnableLabel = "Enable SponsorBlock (player & downloads)"
+    override val sponsorBlockSkipModeLabel = "Playback skip behavior"
+    override val sponsorBlockSkipModeAuto = "Automatic"
+    override val sponsorBlockSkipModePrompt = "Prompt (Skip button)"
+    override val sponsorBlockSkipNowBtn: (String) -> String = { cat -> "Skip ($cat)" }
+    override val sponsorBlockDismissPromptBtn = "Dismiss"
     override val sponsorBlockAccurateCutLabel = "Accurate cut when downloading (re-encode)"
     override val sponsorBlockCategoriesLabel = "Categories to skip / cut"
 
@@ -1685,6 +1784,48 @@ object EnStrings : AppStrings {
     override val vmtubeTvApproveConfirmBtn = "Authorize device"
     override val vmtubeTvApproveSuccessToast: (String) -> String = { device -> "$device connected to VMTube account" }
     override val vmtubeTvApproveNeedSignInMsg = "Sign in to your VMTube account in Settings > Accounts first to authorize a TV."
+
+    override val storageInternalLabel = "Internal storage (Downloads)"
+    override val storageRemovableLabel = "External / USB storage"
+    override val storageChooseVolumeLabel = "Download storage volume"
+    override val storageFreeSpaceFormat: (String) -> String = { space -> "$space free" }
+    override val tvRemoteConnectedBadge: (Int) -> String = { n -> "Mobile remote ($n)" }
+    override val tvNowPlayingBtn = "Now playing"
+    override val tvPrivateModeShort = "Private"
+    override val tvQrScanHint = "Scan this QR code or enter this code on your phone in VMTube > Settings > Accounts > Connect a TV:"
+    override val tvCodeExpireIn: (String) -> String = { t -> "Expires in $t" }
+    override val tvRegenerateCodeBtn = "New code"
+    override val tvEmailLoginSection = "Or classic sign in (email & password)"
+    override val tvWebViewTitleGoogle = "Google / YouTube Sign-In (TV)"
+    override val tvWebViewTitleDiscord = "Discord Sign-In (TV)"
+    override val tvWebViewCursorHint = "D-pad = cursor • OK = click • Back = previous page"
+    override val tvWebViewBackBtn = "Close"
+    override val tvWebViewDoneBtn = "Done"
+    override val tvRemoteControlSection = "Remote control from VMTube mobile"
+    override val tvRemoteControlEnableLabel = "Allow Cast-style remote control"
+    override val tvRemoteControlDesc: (String) -> String = { addr -> "Auto LAN discovery + manual IP: $addr" }
+    override val tvSpeedBtn: (String) -> String = { s -> "Speed $s" }
+    override val tvSubtitlesToggleBtn = "Subtitles"
+    override val tvSubtitlesOffLabel = "Off"
+    override val tvLyricsToggleBtn = "Lyrics"
+    override val tvLyricsProviderBtn = "Lyrics provider"
+    override val tvChangeVideoBtn = "Change video"
+    override val tvChangeAudioBtn = "Change audio"
+    override val tvSwitchToVideoBtn = "Switch to Video"
+    override val tvSwitchToAudioBtn = "Switch to Audio"
+    override val tvSettingsGearBtn = "Settings"
+    override val tvQueueAndUpNextSection = "Queue & Up next"
+    override val tvRecommendationsSection = "Recommendations"
+    override val tvLongPressHint = "Long-press OK or Menu button for options"
+    override val tvPlayerControlsHint = "OK / D-pad for controls • Down for queue and suggestions"
+    override val tvBackBtn = "Back"
+    override val tvPlayNowBtn = "Play now"
+    override val tvPlayBtn = "Play"
+    override val tvPauseBtn = "Pause"
+    override val tvNextBtn = "Next"
+    override val tvPrevBtn = "Previous"
+    override val tvShuffleBtn = "Shuffle"
+    override val tvRepeatBtn = "Repeat"
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"

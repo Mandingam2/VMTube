@@ -21,6 +21,7 @@ import com.vmtube.app.core.model.VideoStreamOption
 import com.vmtube.app.core.util.CounterpartMatcher
 import com.vmtube.app.core.util.MusicSearchRanker
 import com.vmtube.app.core.util.ParsedInput
+import com.vmtube.app.core.util.StoryboardParser
 import com.vmtube.app.core.util.SubtitleParser
 import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.core.util.YouTubeCookieSanitizer
@@ -1823,6 +1824,10 @@ class InnertubeClient(
         }
 
         val subtitleTracks = parseCaptionTracks(root, preferredLang)
+        val rawStoryboardSpec = root["storyboards"]?.objOrNull()
+            ?.get("playerStoryboardSpecRenderer")?.objOrNull()
+            ?.get("spec")?.strOrNull()
+        val storyboardSpec = StoryboardParser.parseSpec(rawStoryboardSpec)
         val streamHeaders = mapOf("User-Agent" to streamUserAgent)
         val videoOnly = mutableListOf<VideoStreamOption>()
         val progressive = mutableListOf<VideoStreamOption>()
@@ -1971,7 +1976,8 @@ class InnertubeClient(
             mediaKind = mediaKind,
             hlsManifestUrl = hlsManifestUrl,
             hlsHeaders = if (hlsManifestUrl != null) streamHeaders else emptyMap(),
-            subtitleTracks = subtitleTracks
+            subtitleTracks = subtitleTracks,
+            storyboardSpec = storyboardSpec
         )
     }
 

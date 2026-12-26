@@ -38,6 +38,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -56,6 +58,20 @@ class VMTubeAccountManager(
     sealed class SignUpOutcome {
         data object SignedIn : SignUpOutcome()
         data object EmailConfirmationRequired : SignUpOutcome()
+    }
+
+    data class TvDeviceStartSession(
+        val code: String,
+        val approveUri: String,
+        val expiresInSeconds: Int
+    )
+
+    sealed class TvDevicePollResult {
+        data object Pending : TvDevicePollResult()
+        data object Approved : TvDevicePollResult()
+        data object Expired : TvDevicePollResult()
+        data object Invalid : TvDevicePollResult()
+        data class Error(val message: String) : TvDevicePollResult()
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -332,6 +348,86 @@ class VMTubeAccountManager(
             lastSuccessMessage = null,
             hasRemotePlaybackSessionAvailable = false
         )
+    }
+
+    suspend fun startTvDeviceAuth(deviceName: String = android.os.Build.MODEL ?: "VMTube TV"): Result<TvDeviceStartSession> =
+        withContext(Dispatchers.IO) {
+            if (!isConfigured) return@withContext Result.failure(IllegalStateException("Supabase not configured"))
+            try {
+                val safeName = deviceName.trim().ifBlank { "VMTube TV" }.take(64)
+                val body = """{"action":"start","device_name":${json.encodeToString(safeName)}}"""
+                val req = Request.Builder()
+                    .url("$supabaseUrl/functions/v1/tv-device-auth")
+                    .addHeader("apikey", publishableKey)
+                    .addHeader("Content-Type", "application/json")
+                    .post(body.toRequestBody(jsonMediaType))
+                    .build()
+                val (httpCode, raw) = executeRaw(req)
+                val dto = runCatching { json.decodeFromString<TvDeviceStartResponseDto>(raw) }.getOrNull()
+                val code = dto?.code?.trim()?.uppercase()
+                val uri = dto?.approveUri?.takeIf { it.isNotBlank() }
+                if (httpCode in 200..299 && !code.isNullOrBlank() && !uri.isNullOrBlank()) {
+                    Result.success(
+                        TvDeviceStartSession(
+                            code = code,
+                            approveUri = uri,
+                            expiresInSeconds = dto.expiresIn.coerceAtLeast(60)
+                        )
+                    )
+                } else {
+                    Result.failure(IllegalStateException(dto?.error ?: parseSupabaseError(raw, "tv_start_failed ($httpCode)")))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn("VMTubeSync", "TV device auth start failed", e)
+                Result.failure(e)
+            }
+        }
+
+    suspend fun pollTvDeviceAuthOnce(code: String): TvDevicePollResult = withContext(Dispatchers.IO) {
+        if (!isConfigured) return@withContext TvDevicePollResult.Error("Supabase not configured")
+        val clean = extractTvLoginCode(code) ?: return@withContext TvDevicePollResult.Invalid
+        try {
+            val req = Request.Builder()
+                .url("$supabaseUrl/functions/v1/tv-device-auth")
+                .addHeader("apikey", publishableKey)
+                .addHeader("Content-Type", "application/json")
+                .post("""{"action":"poll","code":${json.encodeToString(clean)}}""".toRequestBody(jsonMediaType))
+                .build()
+            val (httpCode, raw) = executeRaw(req)
+            val dto = runCatching { json.decodeFromString<TvDevicePollResponseDto>(raw) }.getOrNull()
+            when {
+                httpCode == 410 || dto?.status == "expired" -> TvDevicePollResult.Expired
+                httpCode == 404 || dto?.status == "invalid" -> TvDevicePollResult.Invalid
+                dto?.status == "approved" -> {
+                    val access = dto.accessToken.orEmpty()
+                    val refresh = dto.refreshToken.orEmpty()
+                    val uid = dto.user?.id.orEmpty()
+                    val email = dto.user?.email.orEmpty()
+                    if (access.isNotBlank() && refresh.isNotBlank() && uid.isNotBlank()) {
+                        val session = VMTubeAccountSession(
+                            userId = uid,
+                            email = email.ifBlank { "VMTube" },
+                            accessToken = access,
+                            refreshToken = refresh,
+                            expiresAtMs = computeExpiresAt(dto.expiresIn)
+                        )
+                        persistSessionAndSync(session)
+                        TvDevicePollResult.Approved
+                    } else {
+                        TvDevicePollResult.Error("Incomplete TV session response")
+                    }
+                }
+                httpCode in 200..299 && dto?.status == "pending" -> TvDevicePollResult.Pending
+                else -> TvDevicePollResult.Error(dto?.error ?: parseSupabaseError(raw, "Poll error ($httpCode)"))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn("VMTubeSync", "TV device auth poll transient failure", e)
+            TvDevicePollResult.Pending
+        }
     }
 
     suspend fun approveTvDeviceCode(rawInput: String): Result<String> = withContext(Dispatchers.IO) {
@@ -790,6 +886,24 @@ class VMTubeAccountManager(
             ?: dto?.error?.takeIf { it.isNotBlank() }
             ?: fallback
     }
+
+    @Serializable
+    private data class TvDeviceStartResponseDto(
+        val code: String? = null,
+        @SerialName("approve_uri") val approveUri: String? = null,
+        @SerialName("expires_in") val expiresIn: Int = 600,
+        val error: String? = null
+    )
+
+    @Serializable
+    private data class TvDevicePollResponseDto(
+        val status: String? = null,
+        @SerialName("access_token") val accessToken: String? = null,
+        @SerialName("refresh_token") val refreshToken: String? = null,
+        @SerialName("expires_in") val expiresIn: Long? = null,
+        val user: com.vmtube.app.core.model.SupabaseAuthUserDto? = null,
+        val error: String? = null
+    )
 
     private data class SyncDataBundle(
         val remoteHistory: List<SupabaseWatchHistoryRow>,

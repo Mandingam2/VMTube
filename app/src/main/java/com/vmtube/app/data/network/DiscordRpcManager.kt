@@ -212,6 +212,23 @@ class DiscordRpcManager(
         }
     }
 
+    suspend fun prepareOAuthAuthorizeUrl(): String {
+        val verifierBytes = ByteArray(48).also { random.nextBytes(it) }
+        val stateBytes = ByteArray(18).also { random.nextBytes(it) }
+        val codeVerifier = Base64.getUrlEncoder().withoutPadding().encodeToString(verifierBytes)
+        val oauthState = Base64.getUrlEncoder().withoutPadding().encodeToString(stateBytes)
+        val challenge = DiscordRpcPayloadBuilder.generatePkceCodeChallenge(codeVerifier)
+
+        settingsRepository.saveDiscordPendingOAuth(codeVerifier, oauthState)
+
+        return DiscordRpcPayloadBuilder.buildAuthorizeUrl(
+            clientId = DiscordRpcPayloadBuilder.DISCORD_APPLICATION_ID,
+            redirectUri = DiscordRpcPayloadBuilder.DISCORD_REDIRECT_URI,
+            state = oauthState,
+            codeChallenge = challenge
+        )
+    }
+
     fun startOAuthLogin(launcherContext: Context = context) {
         cancelAuthSpinnerJob?.cancel()
         cancelAuthSpinnerJob = null
