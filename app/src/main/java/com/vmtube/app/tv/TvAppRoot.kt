@@ -127,6 +127,7 @@ fun TvAppRoot(
 
     var webViewAuthKind by remember { mutableStateOf<TvWebViewAuthKind?>(null) }
     var webViewAuthUrl by remember { mutableStateOf("") }
+    var accountPairScope by remember { mutableStateOf<TvPairScope?>(null) }
 
     var storageVolumes by remember {
         mutableStateOf(vm.storageManager.listAvailableDownloadVolumes())
@@ -251,7 +252,8 @@ fun TvAppRoot(
             ) {
                 val railWidth by animateDpAsState(if (navRailFocused) 224.dp else 78.dp, label = "tv_rail_w")
 
-                Row(modifier = Modifier.fillMaxSize()) {
+                if (!isPlayerOpen && !playlistState.isOpen) {
+                    Row(modifier = Modifier.fillMaxSize()) {
                     // Left collapsible TV Navigation Rail
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -535,6 +537,7 @@ fun TvAppRoot(
                                         webViewAuthUrl = "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmusic.youtube.com"
                                         webViewAuthKind = TvWebViewAuthKind.GOOGLE
                                     },
+                                    onPairGoogleQr = { accountPairScope = TvPairScope.GOOGLE },
                                     onSignOutGoogle = { vm.signOutGoogle() },
                                     onSyncGoogleNow = { vm.refreshGoogleSync() },
                                     onHistorySyncModeChange = { m -> vm.chooseHistorySyncMode(m) },
@@ -546,6 +549,7 @@ fun TvAppRoot(
                                             webViewAuthKind = TvWebViewAuthKind.DISCORD
                                         }
                                     },
+                                    onPairDiscordQr = { accountPairScope = TvPairScope.DISCORD },
                                     onDisconnectDiscord = { vm.discordRpcManager.disconnect() },
                                     onDiscordRpcEnabledChange = { en -> scope.launch { vm.settingsRepo.setDiscordRpcEnabled(en) } },
                                     onDiscordRpcInPrivateModeChange = { en -> scope.launch { vm.settingsRepo.setDiscordRpcInPrivateMode(en) } },
@@ -559,6 +563,7 @@ fun TvAppRoot(
                             }
                         }
                     }
+                }
                 }
 
                 if (playlistState.isOpen && !isPlayerOpen) {
@@ -598,6 +603,17 @@ fun TvAppRoot(
                 }
 
                 if (isPlayerOpen && playerState.hasActiveSession) {
+                    val hasAnyPlayerOverlay = pendingActionItem != null ||
+                        showSettingsDrawer ||
+                        showCounterpartDrawer ||
+                        showLyricsDrawer ||
+                        pendingDownloadItem != null ||
+                        pendingPlaylistItem != null ||
+                        pendingDeleteDownload != null ||
+                        webViewAuthKind != null ||
+                        accountPairScope != null ||
+                        showLogs ||
+                        (updateState.showUpdateDialog && updateState.availableUpdate != null)
                     val cycleSpeedAction = {
                         val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
                         val curIdx = speeds.indexOfFirst { kotlin.math.abs(it - playerState.playbackSpeed) < 0.05f }
@@ -627,6 +643,7 @@ fun TvAppRoot(
                             meshPalette = meshPalette,
                             animatedBackgroundEnabled = settings.animatedPlayerBackground,
                             watchProgressMap = watchProgressMap,
+                            hasOpenOverlay = hasAnyPlayerOverlay,
                             onTogglePlayPause = { vm.playerController.togglePlayPause() },
                             onSeekTo = { vm.playerController.seekTo(it) },
                             onSkipNext = { vm.playerController.skipNext() },
@@ -664,6 +681,7 @@ fun TvAppRoot(
                             state = playerState,
                             activePlayer = activeExoPlayer,
                             watchProgressMap = watchProgressMap,
+                            hasOpenOverlay = hasAnyPlayerOverlay,
                             onTogglePlayPause = { vm.playerController.togglePlayPause() },
                             onSeekTo = { vm.playerController.seekTo(it) },
                             onSkipNext = { vm.playerController.skipNext() },
@@ -847,6 +865,19 @@ fun TvAppRoot(
                             webViewAuthKind = null
                         },
                         onClose = { webViewAuthKind = null }
+                    )
+                }
+
+                accountPairScope?.let { pairScope ->
+                    TvAccountPairingOverlay(
+                        pairScope = pairScope,
+                        onCredentialsReceived = { google, discord ->
+                            google?.let { vm.applyTransferredGoogleSession(it) }
+                            discord?.let { vm.applyTransferredDiscordSession(it) }
+                            accountPairScope = null
+                            showToast(strings.tvPairSuccessToast)
+                        },
+                        onClose = { accountPairScope = null }
                     )
                 }
 

@@ -1,14 +1,7 @@
 package com.vmtube.app.tv
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,10 +57,13 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.vmtube.app.core.i18n.LocalAppStrings
 import com.vmtube.app.core.model.ContentMode
@@ -82,53 +78,55 @@ import com.vmtube.app.core.util.DownloadDeletionPolicy
 import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.player.PlayerUiState
 import com.vmtube.app.ui.RemotePlaylistsPickerState
+import kotlinx.coroutines.delay
 
 @Composable
 fun TvRightDrawerContainer(
     visible: Boolean,
     title: String,
     subtitle: String? = null,
+    initialFocusRequester: FocusRequester? = null,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit
 ) {
-    BackHandler(enabled = visible, onBack = onDismiss)
+    if (!visible) return
 
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(),
-        exit = fadeOut()
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.62f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss
-                )
-        )
+    val closeButtonFocus = remember { FocusRequester() }
+    LaunchedEffect(visible) {
+        delay(70L)
+        val focused = initialFocusRequester?.let {
+            runCatching { it.requestFocus(); true }.getOrDefault(false)
+        } ?: false
+        if (!focused) {
+            runCatching { closeButtonFocus.requestFocus() }
+        }
     }
 
-    AnimatedVisibility(
-        visible = visible,
-        enter = slideInHorizontally { it },
-        exit = slideOutHorizontally { it }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .pointerInput(Unit) {
+                        detectTapGestures { onDismiss() }
+                    }
+            )
             Surface(
                 color = Color(0xFF15171F),
                 contentColor = Color.White,
                 shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
                 tonalElevation = 8.dp,
                 modifier = Modifier
+                    .align(Alignment.CenterEnd)
                     .width(420.dp)
                     .fillMaxHeight()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    )
             ) {
                 Column(
                     modifier = Modifier
@@ -165,7 +163,8 @@ fun TvRightDrawerContainer(
                             contentDescription = null,
                             onClick = onDismiss,
                             size = 40.dp,
-                            iconSize = 20.dp
+                            iconSize = 20.dp,
+                            modifier = Modifier.focusRequester(closeButtonFocus)
                         )
                     }
                     HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
@@ -233,18 +232,16 @@ fun TvMediaActionDrawer(
 ) {
     val strings = LocalAppStrings.current
     val current = item
+    val firstFocus = remember { FocusRequester() }
     TvRightDrawerContainer(
         visible = current != null,
         title = current?.title.orEmpty(),
         subtitle = current?.author,
+        initialFocusRequester = firstFocus,
         onDismiss = onDismiss
     ) {
         if (current != null) {
             val isPlaylist = UrlParser.isPlaylistMediaItem(current)
-            val firstFocus = remember { FocusRequester() }
-            LaunchedEffect(current.id) {
-                runCatching { firstFocus.requestFocus() }
-            }
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 item {
                     TvDrawerMenuRow(
@@ -542,22 +539,29 @@ fun TvPlayerSettingsDrawer(
 ) {
     val strings = LocalAppStrings.current
     val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+    val firstOptionFocus = remember { FocusRequester() }
+    val hasVideoQualities = playerState.playbackMode == PlaybackMode.VIDEO && playerState.availableVideoQualities.isNotEmpty()
+    val hasAudioTracks = playerState.availableAudioTracks.isNotEmpty()
+    val hasSubtitlesSection = playerState.playbackMode == PlaybackMode.VIDEO
+
     TvRightDrawerContainer(
         visible = visible,
         title = strings.tvSettingsGearBtn,
         subtitle = playerState.currentItem?.title,
+        initialFocusRequester = firstOptionFocus,
         onDismiss = onDismiss
     ) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (playerState.playbackMode == PlaybackMode.VIDEO && playerState.availableVideoQualities.isNotEmpty()) {
+            if (hasVideoQualities) {
                 item {
                     Text(strings.resolutionLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        playerState.availableVideoQualities.forEach { q ->
+                        playerState.availableVideoQualities.forEachIndexed { idx, q ->
                             TvFocusableButton(
                                 selected = playerState.selectedVideoHeight == q.height,
-                                onClick = { onSelectVideoQuality(q.height) }
+                                onClick = { onSelectVideoQuality(q.height) },
+                                modifier = if (idx == 0) Modifier.focusRequester(firstOptionFocus) else Modifier
                             ) {
                                 Text(q.label, style = MaterialTheme.typography.labelMedium)
                             }
@@ -565,15 +569,16 @@ fun TvPlayerSettingsDrawer(
                     }
                 }
             }
-            if (playerState.availableAudioTracks.isNotEmpty()) {
+            if (hasAudioTracks) {
                 item {
                     Text(strings.playerAudioTrackBtn, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        playerState.availableAudioTracks.forEach { tr ->
+                        playerState.availableAudioTracks.forEachIndexed { idx, tr ->
                             TvFocusableButton(
                                 selected = playerState.selectedAudioLanguage == tr.language,
-                                onClick = { onSelectAudioTrack(tr.language) }
+                                onClick = { onSelectAudioTrack(tr.language) },
+                                modifier = if (!hasVideoQualities && idx == 0) Modifier.focusRequester(firstOptionFocus) else Modifier
                             ) {
                                 Text(tr.label, style = MaterialTheme.typography.labelMedium)
                             }
@@ -581,14 +586,15 @@ fun TvPlayerSettingsDrawer(
                     }
                 }
             }
-            if (playerState.playbackMode == PlaybackMode.VIDEO) {
+            if (hasSubtitlesSection) {
                 item {
                     Text(strings.tvSubtitlesToggleBtn, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         TvFocusableButton(
                             selected = playerState.selectedSubtitleLang == null,
-                            onClick = { onSelectSubtitle(null) }
+                            onClick = { onSelectSubtitle(null) },
+                            modifier = if (!hasVideoQualities && !hasAudioTracks) Modifier.focusRequester(firstOptionFocus) else Modifier
                         ) {
                             Text(strings.tvSubtitlesOffLabel, style = MaterialTheme.typography.labelMedium)
                         }
@@ -607,9 +613,17 @@ fun TvPlayerSettingsDrawer(
                 Text(strings.playerSpeedBtn, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    speeds.forEach { spd ->
+                    speeds.forEachIndexed { idx, spd ->
                         val active = kotlin.math.abs(playerState.playbackSpeed - spd) < 0.05f
-                        TvFocusableButton(selected = active, onClick = { onSetSpeed(spd) }) {
+                        TvFocusableButton(
+                            selected = active,
+                            onClick = { onSetSpeed(spd) },
+                            modifier = if (!hasVideoQualities && !hasAudioTracks && !hasSubtitlesSection && idx == 0) {
+                                Modifier.focusRequester(firstOptionFocus)
+                            } else {
+                                Modifier
+                            }
+                        ) {
                             Text("${spd}x", style = MaterialTheme.typography.labelMedium)
                         }
                     }

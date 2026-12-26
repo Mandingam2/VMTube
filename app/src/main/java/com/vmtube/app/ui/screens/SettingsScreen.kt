@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sync
@@ -65,6 +66,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -127,6 +129,9 @@ import com.vmtube.app.core.model.VMTubeSyncUiState
 import com.vmtube.app.core.model.VideoContainer
 import com.vmtube.app.data.network.AppUpdateStatus
 import com.vmtube.app.data.network.AppUpdateUiState
+import com.vmtube.app.tv.TvAccountPairingServer
+import com.vmtube.app.tv.TvPairDeepLink
+import com.vmtube.app.tv.TvPairScope
 import com.vmtube.app.ui.components.TvCastInstallGuide
 import com.vmtube.app.ui.theme.LocalThemePalette
 import com.vmtube.app.ui.theme.SuccessGreen
@@ -401,6 +406,7 @@ fun SettingsScreen(
     onVMTubeSessionSyncEnabledChange: (Boolean) -> Unit = {},
     onVMTubeAdoptCloudSession: () -> Unit = {},
     onVMTubeOpenTvApproveDialog: () -> Unit = {},
+    onOpenTvAccountTransferDialog: () -> Unit = {},
     onSignInGoogle: () -> Unit,
     onSignOutGoogle: () -> Unit,
     onSyncGoogleNow: () -> Unit,
@@ -745,6 +751,20 @@ fun SettingsScreen(
                                         onDiscordRpcEnabledChange = onDiscordRpcEnabledChange,
                                         onDiscordRpcInPrivateModeChange = onDiscordRpcInPrivateModeChange
                                     )
+                                }
+                                item {
+                                    SettingsCard(title = strings.mobileTvTransferDialogTitle) {
+                                        Text(
+                                            text = strings.tvPairLocalOnlySecurityNote,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        OutlinedButton(onClick = onOpenTvAccountTransferDialog) {
+                                            Icon(Icons.Rounded.QrCode2, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(strings.mobileSendAccountsToTvBtn)
+                                        }
+                                    }
                                 }
                             }
                             SettingsCategory.CAST_TV -> {
@@ -1973,6 +1993,203 @@ internal fun TvDeviceApproveDialog(
                 Button(onClick = onGoToAccountsSettings) {
                     Text(strings.vmtubeAccountSignInBtn)
                 }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(strings.cancelBtn)
+            }
+        }
+    )
+}
+
+@Composable
+internal fun TvAccountTransferDialog(
+    initialDeepLink: TvPairDeepLink?,
+    discoveredTvHosts: List<Pair<String, String>>,
+    settings: AppSettings,
+    discordState: DiscordRpcUiState,
+    isSubmitting: Boolean,
+    errorMessage: String?,
+    onConfirm: (host: String, port: Int, tokenOrPin: String, includeGoogle: Boolean, includeDiscord: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val isGoogleReady = settings.isGoogleSignedIn
+    val isDiscordReady = discordState.isConnected || settings.discordConnected
+
+    var hostInput by rememberSaveable(initialDeepLink) {
+        mutableStateOf(initialDeepLink?.host ?: discoveredTvHosts.firstOrNull()?.second.orEmpty())
+    }
+    var pinInput by rememberSaveable(initialDeepLink) {
+        mutableStateOf(initialDeepLink?.token.orEmpty())
+    }
+    var includeGoogle by rememberSaveable(initialDeepLink, isGoogleReady) {
+        mutableStateOf(
+            isGoogleReady && (
+                initialDeepLink == null ||
+                    initialDeepLink.scope == TvPairScope.GOOGLE ||
+                    initialDeepLink.scope == TvPairScope.ALL
+                )
+        )
+    }
+    var includeDiscord by rememberSaveable(initialDeepLink, isDiscordReady) {
+        mutableStateOf(
+            isDiscordReady && (
+                initialDeepLink == null ||
+                    initialDeepLink.scope == TvPairScope.DISCORD ||
+                    initialDeepLink.scope == TvPairScope.ALL
+                )
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(strings.mobileTvTransferDialogTitle) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (initialDeepLink != null) {
+                    Text(
+                        text = "${strings.tvPairAddressLabel} : ${initialDeepLink.host}:${initialDeepLink.port}",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                } else {
+                    if (discoveredTvHosts.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            discoveredTvHosts.forEach { (name, host) ->
+                                FilterChip(
+                                    selected = hostInput.trim() == host,
+                                    onClick = { hostInput = host },
+                                    label = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = hostInput,
+                        onValueChange = { hostInput = it },
+                        label = { Text(strings.mobileTvTransferHostLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { raw ->
+                            pinInput = raw.filter { it.isDigit() }.take(6)
+                        },
+                        label = { Text(strings.mobileTvTransferPinLabel) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Text(strings.mobileTvTransferSelectLabel, style = MaterialTheme.typography.labelLarge)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = isGoogleReady) { includeGoogle = !includeGoogle },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = includeGoogle,
+                        onCheckedChange = { includeGoogle = it },
+                        enabled = isGoogleReady
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Google / YouTube", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = if (isGoogleReady) {
+                                settings.googleAccountName ?: "Google"
+                            } else {
+                                strings.mobileTvTransferNotSignedInHint
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = isDiscordReady) { includeDiscord = !includeDiscord },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = includeDiscord,
+                        onCheckedChange = { includeDiscord = it },
+                        enabled = isDiscordReady
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Discord", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = if (isDiscordReady) {
+                                discordState.displayName
+                                    ?: settings.discordDisplayName
+                                    ?: discordState.username
+                                    ?: settings.discordUsername
+                                    ?: "Discord"
+                            } else {
+                                strings.mobileTvTransferNotSignedInHint
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Text(
+                    text = strings.tvPairLocalOnlySecurityNote,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val targetHost: String
+                    val targetPort: Int
+                    if (initialDeepLink != null) {
+                        targetHost = initialDeepLink.host
+                        targetPort = initialDeepLink.port
+                    } else {
+                        val raw = hostInput.trim()
+                        val colonIdx = raw.lastIndexOf(':')
+                        val portPart = if (colonIdx > 0) raw.substring(colonIdx + 1).toIntOrNull() else null
+                        if (portPart != null && portPart in 1..65535) {
+                            targetHost = raw.substring(0, colonIdx).trim()
+                            targetPort = portPart
+                        } else {
+                            targetHost = raw
+                            targetPort = TvAccountPairingServer.TV_ACCOUNT_PAIRING_PORT
+                        }
+                    }
+                    val tokenOrPin = initialDeepLink?.token ?: pinInput.trim()
+                    onConfirm(targetHost, targetPort, tokenOrPin, includeGoogle, includeDiscord)
+                },
+                enabled = !isSubmitting &&
+                    (includeGoogle || includeDiscord) &&
+                    (initialDeepLink != null || (hostInput.isNotBlank() && pinInput.trim().length >= 6))
+            ) {
+                if (isSubmitting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(strings.mobileTvTransferConfirmBtn)
             }
         },
         dismissButton = {

@@ -102,6 +102,10 @@ import com.vmtube.app.core.util.UrlParser
 import com.vmtube.app.core.util.YouTubeCookieSanitizer
 import com.vmtube.app.data.network.InnertubeAuthException
 import com.vmtube.app.download.DownloadEnqueueResult
+import com.vmtube.app.tv.TvAccountPairingClient
+import com.vmtube.app.tv.TvDiscordSessionPayload
+import com.vmtube.app.tv.TvGoogleSessionPayload
+import com.vmtube.app.tv.TvPairDeepLink
 import com.vmtube.app.ui.components.AnimatedNavigationBar
 import com.vmtube.app.ui.components.DownloadSheet
 import com.vmtube.app.ui.components.FullPlayerSheet
@@ -120,6 +124,7 @@ import com.vmtube.app.ui.screens.LogsScreen
 import com.vmtube.app.ui.screens.PlaylistScreen
 import com.vmtube.app.ui.screens.SearchScreen
 import com.vmtube.app.ui.screens.SettingsScreen
+import com.vmtube.app.ui.screens.TvAccountTransferDialog
 import com.vmtube.app.ui.theme.ArtworkThemeExtractor
 import com.vmtube.app.ui.theme.ColorThemePalette
 import com.vmtube.app.ui.theme.VMTubeTheme
@@ -1757,6 +1762,33 @@ class VMTubeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun applyTransferredGoogleSession(payload: TvGoogleSessionPayload) {
+        viewModelScope.launch {
+            settingsRepo.saveGoogleSession(
+                cookieHeader = payload.cookieHeader,
+                accountName = payload.accountName.ifBlank { "Google" },
+                accountEmail = payload.accountEmail,
+                avatarUrl = payload.avatarUrl
+            )
+            app.homeFeedCache.clearAll()
+            loadHomeFeed(force = true, userInitiated = false)
+            refreshGoogleSync()
+        }
+    }
+
+    fun applyTransferredDiscordSession(payload: TvDiscordSessionPayload) {
+        viewModelScope.launch {
+            settingsRepo.saveDiscordSession(
+                accessToken = payload.accessToken,
+                refreshToken = payload.refreshToken,
+                expiresAtMs = payload.expiresAtMs,
+                username = payload.username,
+                displayName = payload.displayName,
+                avatarUrl = payload.avatarUrl
+            )
+        }
+    }
+
     fun signOutGoogle() {
         viewModelScope.launch {
             settingsRepo.clearGoogleSession()
@@ -2017,6 +2049,8 @@ fun VMTubeApp(
     onSharedTextConsumed: () -> Unit,
     incomingTvLoginCode: String? = null,
     onTvLoginCodeConsumed: () -> Unit = {},
+    incomingTvPairRequest: TvPairDeepLink? = null,
+    onTvPairRequestConsumed: () -> Unit = {},
     isInPipMode: Boolean = false,
     onEnterPip: () -> Unit = {},
     vm: VMTubeViewModel = viewModel()
@@ -2117,6 +2151,10 @@ fun VMTubeApp(
     var pendingTvApproveInitialCode by remember { mutableStateOf<String?>(null) }
     var isSubmittingTvApprove by remember { mutableStateOf(false) }
     var tvApproveError by remember { mutableStateOf<String?>(null) }
+    var showTvAccountTransferDialog by remember { mutableStateOf(false) }
+    var pendingTvPairDeepLink by remember { mutableStateOf<TvPairDeepLink?>(null) }
+    var isSubmittingTvTransfer by remember { mutableStateOf(false) }
+    var tvTransferError by remember { mutableStateOf<String?>(null) }
     var lastNotifiedDiscordAuth by remember { mutableStateOf(discordState.isAuthenticating) }
 
     LaunchedEffect(discordState.isAuthenticating, discordState.isConnected, discordState.lastError) {
@@ -2146,6 +2184,14 @@ fun VMTubeApp(
         onTvLoginCodeConsumed()
         tvApproveError = null
         pendingTvApproveInitialCode = code
+    }
+
+    LaunchedEffect(incomingTvPairRequest) {
+        val req = incomingTvPairRequest ?: return@LaunchedEffect
+        onTvPairRequestConsumed()
+        tvTransferError = null
+        pendingTvPairDeepLink = req
+        showTvAccountTransferDialog = true
     }
 
     // Handle external shared YouTube / YT Music link
@@ -2800,6 +2846,11 @@ fun VMTubeApp(
                                         tvApproveError = null
                                         pendingTvApproveInitialCode = ""
                                     },
+                                    onOpenTvAccountTransferDialog = {
+                                        pendingTvPairDeepLink = null
+                                        tvTransferError = null
+                                        showTvAccountTransferDialog = true
+                                    },
                                     onSignInGoogle = { showGoogleLogin = true },
                                     onSignOutGoogle = { vm.signOutGoogle() },
                                     onSyncGoogleNow = { vm.refreshGoogleSync() },
@@ -3393,6 +3444,82 @@ fun VMTubeApp(
                         onDismiss = {
                             if (!isSubmittingTvApprove) {
                                 pendingTvApproveInitialCode = null
+                            }
+                        }
+                    )
+                }
+
+                if (showTvAccountTransferDialog) {
+                    val discoveredTvHosts = remember(castState.discoveredDevices) {
+                        castState.discoveredDevices
+                            .sortedByDescending { it.name.startsWith("VMTube TV", ignoreCase = true) }
+                            .map { it.name to it.host }
+                            .distinctBy { it.second }
+                    }
+                    TvAccountTransferDialog(
+                        initialDeepLink = pendingTvPairDeepLink,
+                        discoveredTvHosts = discoveredTvHosts,
+                        settings = settings,
+                        discordState = discordState,
+                        isSubmitting = isSubmittingTvTransfer,
+                        errorMessage = tvTransferError,
+                        onConfirm = { host, port, tokenOrPin, includeGoogle, includeDiscord ->
+                            isSubmittingTvTransfer = true
+                            tvTransferError = null
+                            scope.launch {
+                                val googlePayload = if (includeGoogle) {
+                                    settings.googleCookieHeader?.takeIf { it.isNotBlank() }?.let { cookie ->
+                                        TvGoogleSessionPayload(
+                                            cookieHeader = cookie,
+                                            accountName = settings.googleAccountName ?: "Google",
+                                            accountEmail = settings.googleAccountEmail.orEmpty(),
+                                            avatarUrl = settings.googleAccountAvatarUrl.orEmpty()
+                                        )
+                                    }
+                                } else null
+
+                                val discordPayload = if (includeDiscord) {
+                                    vm.settingsRepo.getDiscordTokens()?.let { tokens ->
+                                        TvDiscordSessionPayload(
+                                            accessToken = tokens.accessToken,
+                                            refreshToken = tokens.refreshToken,
+                                            expiresAtMs = tokens.expiresAtMs,
+                                            username = discordState.username ?: settings.discordUsername.orEmpty(),
+                                            displayName = discordState.displayName
+                                                ?: settings.discordDisplayName
+                                                ?: "Discord",
+                                            avatarUrl = discordState.avatarUrl ?: settings.discordAvatarUrl
+                                        )
+                                    }
+                                } else null
+
+                                if (googlePayload == null && discordPayload == null) {
+                                    isSubmittingTvTransfer = false
+                                    tvTransferError = strings.mobileTvTransferNothingSelectedError
+                                    return@launch
+                                }
+
+                                val res = TvAccountPairingClient.sendCredentials(
+                                    host = host,
+                                    port = port,
+                                    tokenOrPin = tokenOrPin,
+                                    google = googlePayload,
+                                    discord = discordPayload
+                                )
+                                isSubmittingTvTransfer = false
+                                res.onSuccess {
+                                    showTvAccountTransferDialog = false
+                                    pendingTvPairDeepLink = null
+                                    showFeedback(strings.mobileTvTransferSuccessToast)
+                                }.onFailure { err ->
+                                    tvTransferError = err.message ?: "Error"
+                                }
+                            }
+                        },
+                        onDismiss = {
+                            if (!isSubmittingTvTransfer) {
+                                showTvAccountTransferDialog = false
+                                pendingTvPairDeepLink = null
                             }
                         }
                     )

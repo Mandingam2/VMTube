@@ -50,9 +50,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -60,6 +62,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -68,6 +72,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.vmtube.app.BuildConfig
 import com.vmtube.app.core.i18n.LocalAppStrings
 import com.vmtube.app.core.model.AppColorTheme
@@ -143,12 +149,14 @@ fun TvSettingsScreen(
     onVMTubeSyncNow: () -> Unit,
     onVMTubeSessionSyncChange: (Boolean) -> Unit,
     onSignInGoogleTv: () -> Unit,
+    onPairGoogleQr: () -> Unit = {},
     onSignOutGoogle: () -> Unit,
     onSyncGoogleNow: () -> Unit,
     onHistorySyncModeChange: (HistorySyncMode) -> Unit,
     onRecommendationModeChange: (RecommendationMode) -> Unit,
     onPrivateBrowsingChange: (Boolean) -> Unit,
     onConnectDiscordTv: () -> Unit,
+    onPairDiscordQr: () -> Unit = {},
     onDisconnectDiscord: () -> Unit,
     onDiscordRpcEnabledChange: (Boolean) -> Unit,
     onDiscordRpcInPrivateModeChange: (Boolean) -> Unit,
@@ -530,10 +538,20 @@ fun TvSettingsScreen(
                                 }
                             } else {
                                 Text(strings.googleLocalModeDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                TvFocusableButton(onClick = onSignInGoogleTv) {
-                                    Icon(Icons.AutoMirrored.Rounded.Login, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(strings.googleSignInBtn)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    TvFocusableButton(onClick = onPairGoogleQr) {
+                                        Icon(Icons.Rounded.QrCode2, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(strings.tvPairWithPhoneQrBtn)
+                                    }
+                                    TvFocusableButton(onClick = onSignInGoogleTv) {
+                                        Icon(Icons.AutoMirrored.Rounded.Login, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(strings.tvManualWebViewLoginBtn)
+                                    }
                                 }
                             }
                             Text(strings.historySyncModeLabel, style = MaterialTheme.typography.titleSmall)
@@ -579,10 +597,20 @@ fun TvSettingsScreen(
                                 }
                             } else {
                                 Text(strings.discordNotConnectedDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                TvFocusableButton(onClick = onConnectDiscordTv) {
-                                    Icon(Icons.AutoMirrored.Rounded.Login, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(strings.discordConnectBtn)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    TvFocusableButton(onClick = onPairDiscordQr) {
+                                        Icon(Icons.Rounded.QrCode2, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(strings.tvPairWithPhoneQrBtn)
+                                    }
+                                    TvFocusableButton(onClick = onConnectDiscordTv) {
+                                        Icon(Icons.AutoMirrored.Rounded.Login, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(strings.tvManualWebViewLoginBtn)
+                                    }
                                 }
                             }
                         }
@@ -878,5 +906,182 @@ private fun TvSettingsSwitchRow(
         Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.width(12.dp))
         Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+@Composable
+fun TvAccountPairingOverlay(
+    pairScope: TvPairScope,
+    onCredentialsReceived: (TvGoogleSessionPayload?, TvDiscordSessionPayload?) -> Unit,
+    onClose: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    var sessionNonce by remember { mutableIntStateOf(0) }
+    var activeSession by remember { mutableStateOf<TvAccountPairingSession?>(null) }
+    var serverError by remember { mutableStateOf<String?>(null) }
+    var remainingSeconds by remember { mutableLongStateOf(0L) }
+    val closeFocus = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        delay(70L)
+        runCatching { closeFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Surface(
+            color = Color.Black.copy(alpha = 0.82f),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.fillMaxWidth(0.76f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(28.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        Text(
+                            text = strings.tvPairOverlayTitle,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = strings.tvPairOverlayHint,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        val session = activeSession
+                        val qrBitmap = remember(session?.qrUrl) {
+                            session?.qrUrl?.let { QrCodeBitmapGenerator.generate(it, sizePx = 360) }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (qrBitmap != null) {
+                                Surface(color = Color.White, shape = RoundedCornerShape(16.dp)) {
+                                    Image(
+                                        bitmap = qrBitmap.asImageBitmap(),
+                                        contentDescription = "QR",
+                                        modifier = Modifier
+                                            .padding(12.dp)
+                                            .size(210.dp)
+                                    )
+                                }
+                            } else {
+                                Box(Modifier.size(210.dp), contentAlignment = Alignment.Center) {
+                                    if (serverError != null) Icon(Icons.Rounded.QrCode2, null, Modifier.size(64.dp))
+                                    else CircularProgressIndicator()
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (session != null) {
+                                    Text(
+                                        text = "${strings.tvPairPinLabel} :",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = session.pin,
+                                        style = MaterialTheme.typography.displaySmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "${strings.tvPairAddressLabel} : ${session.host}:${session.port}",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Text(
+                                        text = strings.tvCodeExpireIn(UrlParser.formatDuration(remainingSeconds)),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else if (!serverError.isNullOrBlank()) {
+                                    Text(
+                                        text = serverError!!,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                                Text(
+                                    text = strings.tvPairLocalOnlySecurityNote,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
+                        ) {
+                            TvFocusableButton(onClick = { sessionNonce++ }) {
+                                Icon(Icons.Rounded.Refresh, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(strings.tvRegenerateCodeBtn)
+                            }
+                            TvFocusableButton(
+                                onClick = onClose,
+                                modifier = Modifier.focusRequester(closeFocus)
+                            ) {
+                                Text(strings.tvWebViewBackBtn)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    DisposableEffect(pairScope, sessionNonce) {
+        serverError = null
+        val server = TvAccountPairingServer { google, discord ->
+            onCredentialsReceived(google, discord)
+        }
+        val started = server.start(pairScope)
+        started.onSuccess { s ->
+            activeSession = s
+            remainingSeconds = ((s.expiresAtMs - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+        }.onFailure { err ->
+            activeSession = null
+            serverError = err.message ?: strings.tvPairNoLanError
+        }
+        onDispose {
+            server.stop()
+        }
+    }
+
+    LaunchedEffect(activeSession?.expiresAtMs) {
+        val exp = activeSession?.expiresAtMs ?: return@LaunchedEffect
+        while (true) {
+            val rem = ((exp - System.currentTimeMillis()) / 1000L).coerceAtLeast(0L)
+            remainingSeconds = rem
+            if (rem <= 0L) break
+            delay(1_000L)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        delay(70L)
+        runCatching { closeFocus.requestFocus() }
     }
 }

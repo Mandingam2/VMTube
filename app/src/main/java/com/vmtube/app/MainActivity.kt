@@ -29,6 +29,7 @@ import com.vmtube.app.core.model.PlaybackMode
 import com.vmtube.app.download.DownloadService
 import com.vmtube.app.player.PlaybackBackgroundPolicy
 import com.vmtube.app.player.PlayerUiState
+import com.vmtube.app.tv.TvPairDeepLink
 import com.vmtube.app.ui.VMTubeApp
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -40,6 +41,7 @@ class MainActivity : ComponentActivity() {
 
     private var sharedTextState by mutableStateOf<String?>(null)
     private var tvLoginCodeState by mutableStateOf<String?>(null)
+    private var tvPairRequestState by mutableStateOf<TvPairDeepLink?>(null)
     private var isInPipModeState by mutableStateOf(false)
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -103,6 +105,8 @@ class MainActivity : ComponentActivity() {
                 onSharedTextConsumed = { sharedTextState = null },
                 incomingTvLoginCode = tvLoginCodeState,
                 onTvLoginCodeConsumed = { tvLoginCodeState = null },
+                incomingTvPairRequest = tvPairRequestState,
+                onTvPairRequestConsumed = { tvPairRequestState = null },
                 isInPipMode = isInPipModeState,
                 onEnterPip = { enterVideoPipMode() }
             )
@@ -272,6 +276,13 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
+        if (intent.action == Intent.ACTION_VIEW && isTvPairCallback(dataUri)) {
+            val pairReq = TvPairDeepLink.parseUrl(dataUri?.toString())
+            if (pairReq != null) {
+                tvPairRequestState = pairReq
+            }
+            return
+        }
         extractSharedText(intent)?.let {
             sharedTextState = it
         }
@@ -288,6 +299,12 @@ class MainActivity : ComponentActivity() {
         if (uri == null) return false
         return uri.scheme.equals("vmtube", ignoreCase = true) &&
             uri.host.equals("tv-login", ignoreCase = true)
+    }
+
+    private fun isTvPairCallback(uri: Uri?): Boolean {
+        if (uri == null) return false
+        return uri.scheme.equals("vmtube", ignoreCase = true) &&
+            uri.host.equals("tv-pair", ignoreCase = true)
     }
 
     private fun extractSharedText(intent: Intent?): String? {

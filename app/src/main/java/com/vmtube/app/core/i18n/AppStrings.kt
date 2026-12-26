@@ -587,6 +587,24 @@ interface AppStrings {
     val tvPrevBtn: String
     val tvShuffleBtn: String
     val tvRepeatBtn: String
+    val tvPairWithPhoneQrBtn: String
+    val tvManualWebViewLoginBtn: String
+    val tvPairOverlayTitle: String
+    val tvPairOverlayHint: String
+    val tvPairPinLabel: String
+    val tvPairAddressLabel: String
+    val tvPairLocalOnlySecurityNote: String
+    val tvPairSuccessToast: String
+    val tvPairNoLanError: String
+    val mobileSendAccountsToTvBtn: String
+    val mobileTvTransferDialogTitle: String
+    val mobileTvTransferHostLabel: String
+    val mobileTvTransferPinLabel: String
+    val mobileTvTransferSelectLabel: String
+    val mobileTvTransferNotSignedInHint: String
+    val mobileTvTransferConfirmBtn: String
+    val mobileTvTransferSuccessToast: String
+    val mobileTvTransferNothingSelectedError: String
 
     fun sponsorCategoryLabel(category: SponsorBlockCategory): String
 }
@@ -1203,6 +1221,24 @@ object FrStrings : AppStrings {
     override val tvPrevBtn = "Précédent"
     override val tvShuffleBtn = "Aléatoire"
     override val tvRepeatBtn = "Répéter"
+    override val tvPairWithPhoneQrBtn = "Connecter par QR (Téléphone)"
+    override val tvManualWebViewLoginBtn = "Connexion manuelle (WebView)"
+    override val tvPairOverlayTitle = "Connecter avec votre téléphone"
+    override val tvPairOverlayHint = "Scannez ce QR code avec votre téléphone (même Wi-Fi) pour transférer Google et/ou Discord depuis VMTube Mobile."
+    override val tvPairPinLabel = "Code PIN manuel"
+    override val tvPairAddressLabel = "Adresse TV"
+    override val tvPairLocalOnlySecurityNote = "Transfert direct sur votre Wi-Fi local uniquement (jamais stocké sur un serveur)."
+    override val tvPairSuccessToast = "Compte(s) connecté(s) depuis le téléphone"
+    override val tvPairNoLanError = "Aucune adresse Wi-Fi/Ethernet locale détectée sur la TV."
+    override val mobileSendAccountsToTvBtn = "Envoyer Google / Discord vers une TV"
+    override val mobileTvTransferDialogTitle = "Transférer vers VMTube TV"
+    override val mobileTvTransferHostLabel = "Adresse IP de la TV (ex. 192.168.1.42)"
+    override val mobileTvTransferPinLabel = "Code PIN affiché sur la TV"
+    override val mobileTvTransferSelectLabel = "Comptes à transférer :"
+    override val mobileTvTransferNotSignedInHint = "Non connecté sur ce téléphone"
+    override val mobileTvTransferConfirmBtn = "Envoyer vers la TV"
+    override val mobileTvTransferSuccessToast = "Compte(s) transféré(s) vers la TV"
+    override val mobileTvTransferNothingSelectedError = "Sélectionnez au moins un compte connecté."
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
@@ -1826,6 +1862,24 @@ object EnStrings : AppStrings {
     override val tvPrevBtn = "Previous"
     override val tvShuffleBtn = "Shuffle"
     override val tvRepeatBtn = "Repeat"
+    override val tvPairWithPhoneQrBtn = "Sign in with phone (QR)"
+    override val tvManualWebViewLoginBtn = "Manual sign-in (WebView)"
+    override val tvPairOverlayTitle = "Sign in with your phone"
+    override val tvPairOverlayHint = "Scan this QR code with your phone (same Wi-Fi) to transfer Google and/or Discord from VMTube Mobile."
+    override val tvPairPinLabel = "Manual PIN"
+    override val tvPairAddressLabel = "TV address"
+    override val tvPairLocalOnlySecurityNote = "Direct transfer over your local Wi-Fi only (never stored on any server)."
+    override val tvPairSuccessToast = "Account(s) connected from phone"
+    override val tvPairNoLanError = "No local Wi-Fi/Ethernet address detected on TV."
+    override val mobileSendAccountsToTvBtn = "Send Google / Discord to a TV"
+    override val mobileTvTransferDialogTitle = "Transfer to VMTube TV"
+    override val mobileTvTransferHostLabel = "TV IP address (e.g. 192.168.1.42)"
+    override val mobileTvTransferPinLabel = "PIN shown on TV"
+    override val mobileTvTransferSelectLabel = "Accounts to transfer:"
+    override val mobileTvTransferNotSignedInHint = "Not signed in on this phone"
+    override val mobileTvTransferConfirmBtn = "Send to TV"
+    override val mobileTvTransferSuccessToast = "Account(s) transferred to TV"
+    override val mobileTvTransferNothingSelectedError = "Select at least one connected account."
 
     override fun sponsorCategoryLabel(category: SponsorBlockCategory): String = when (category) {
         SponsorBlockCategory.SPONSOR -> "Sponsor"
