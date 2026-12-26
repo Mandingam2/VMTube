@@ -51,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -196,27 +197,29 @@ fun TvVideoPlayerScreen(
                 }
             }
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    keepScreenOn = true
-                    isFocusable = false
-                    isFocusableInTouchMode = false
-                    player = activePlayer
-                }
-            },
-            update = { pv ->
-                if (pv.player !== activePlayer) {
-                    pv.player = activePlayer
-                }
-            },
-            onRelease = { pv ->
-                pv.player = null
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        key(state.videoSessionKey) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        keepScreenOn = true
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        player = activePlayer
+                    }
+                },
+                update = { pv ->
+                    if (pv.player !== activePlayer) {
+                        pv.player = activePlayer
+                    }
+                },
+                onRelease = { pv ->
+                    pv.player = null
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         if (state.isBuffering || state.isLoadingStream) {
             CircularProgressIndicator(
@@ -353,14 +356,7 @@ fun TvVideoPlayerScreen(
                                 )
                             }
                         }
-                        TvFocusableIconButton(
-                            icon = Icons.Rounded.Settings,
-                            contentDescription = strings.tvSettingsGearBtn,
-                            onClick = {
-                                interactionNonce++
-                                onOpenSettingsDrawer()
-                            }
-                        )
+                        Spacer(Modifier.width(96.dp))
                     }
 
                     Spacer(modifier = Modifier.weight(1f))

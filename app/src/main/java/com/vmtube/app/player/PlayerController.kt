@@ -169,6 +169,7 @@ data class PlayerUiState(
     val availableSubtitles: List<SubtitleTrackOption> = emptyList(),
     val selectedSubtitleLang: String? = null,
     val currentSubtitleText: String? = null,
+    val videoSessionKey: Long = 0L,
     val errorMessage: String? = null
 ) {
     val hasActiveSession: Boolean get() = currentItem != null
@@ -262,6 +263,10 @@ class PlayerController(
     private var activeDeck: ExoPlayer = deckA
     private var standbyDeck: ExoPlayer = deckB
     private var outgoingFadingDeck: ExoPlayer? = null
+    private var activeDeckUsedVideo: Boolean = false
+    private var pendingVideoPrepareDeck: ExoPlayer? = null
+    private var pendingVideoPrepareRequestedAtMs: Long = 0L
+    private var pendingVideoPrepareJob: Job? = null
 
     private val _activePlayer = MutableStateFlow(deckA)
     val activePlayer: StateFlow<ExoPlayer> = _activePlayer.asStateFlow()
@@ -670,8 +675,57 @@ class PlayerController(
         }
     }
 
+    private fun cancelPendingVideoPrepare() {
+        pendingVideoPrepareJob?.cancel()
+        pendingVideoPrepareJob = null
+        pendingVideoPrepareDeck = null
+    }
+
+    private fun recreateActiveDeckForTv(reason: String) {
+        cancelPendingVideoPrepare()
+        val old = activeDeck
+        logger.info("PlayerController", "Recreating active TV deck ($reason)")
+        runCatching {
+            old.playWhenReady = false
+            old.clearVideoSurface()
+            old.stop()
+            old.release()
+        }
+        val fresh = createDeck()
+        attachDeckListener(fresh)
+        activeDeck = fresh
+        activeDeckUsedVideo = false
+        _activePlayer.value = fresh
+    }
+
+    private fun prepareActiveVideoWhenSurfaceReady(deck: ExoPlayer, expectedToken: Long) {
+        cancelPendingVideoPrepare()
+        pendingVideoPrepareDeck = deck
+        pendingVideoPrepareRequestedAtMs = SystemClock.elapsedRealtime()
+        pendingVideoPrepareJob = scope.launch {
+            delay(250L)
+            if (pendingVideoPrepareDeck === deck && expectedToken == playGeneration.get()) {
+                pendingVideoPrepareDeck = null
+                pendingVideoPrepareJob = null
+                logger.warn("PlayerController", "TV video prepare fallback after 250ms waiting for surface")
+                deck.prepare()
+            }
+        }
+    }
+
     private fun attachDeckListener(deck: ExoPlayer) {
         deck.addListener(object : Player.Listener {
+            override fun onSurfaceSizeChanged(width: Int, height: Int) {
+                if (deck === pendingVideoPrepareDeck && width > 0 && height > 0) {
+                    val elapsed = (SystemClock.elapsedRealtime() - pendingVideoPrepareRequestedAtMs).coerceAtLeast(0L)
+                    pendingVideoPrepareDeck = null
+                    pendingVideoPrepareJob?.cancel()
+                    pendingVideoPrepareJob = null
+                    logger.info("PlayerController", "TV video surface ready (${width}x${height}) in ${elapsed}ms -> prepare()")
+                    deck.prepare()
+                }
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (deck !== activeDeck || castManager.isConnected) return
                 if (isPlaying) {
@@ -3194,6 +3248,15 @@ class PlayerController(
         if (!castConnected) {
             withContext(Dispatchers.Main.immediate) {
                 if (expectedPlayToken != playGeneration.get()) return@withContext
+                if (isTelevisionDevice) {
+                    if (activeDeckUsedVideo) {
+                        recreateActiveDeckForTv("load_$mode")
+                    } else {
+                        cancelPendingVideoPrepare()
+                        activeDeck.stop()
+                        activeDeck.clearMediaItems()
+                    }
+                }
                 val deck = activeDeck
                 if (prepared.useFastHls) {
                     applyHlsTrackConstraints(
@@ -3215,10 +3278,21 @@ class PlayerController(
                 deck.volume = (1.0f * duckVolumeMultiplier).coerceIn(0f, 1f)
                 deck.setPlaybackSpeed(_uiState.value.playbackSpeed)
                 deck.repeatMode = exoDeckRepeatMode(_uiState.value.repeatMode)
-                deck.setMediaSource(prepared.mediaSource, safeStartPositionMs)
                 activeLoadedStreamId = prepared.targetId
-                deck.prepare()
-                deck.playWhenReady = allowPlay
+                if (isTelevisionDevice && mode == PlaybackMode.VIDEO) {
+                    activeDeckUsedVideo = true
+                    deck.playWhenReady = allowPlay
+                    deck.setMediaSource(prepared.mediaSource, safeStartPositionMs)
+                    _uiState.update { it.copy(videoSessionKey = it.videoSessionKey + 1L) }
+                    prepareActiveVideoWhenSurfaceReady(deck, expectedPlayToken)
+                } else {
+                    if (isTelevisionDevice) {
+                        activeDeckUsedVideo = false
+                    }
+                    deck.setMediaSource(prepared.mediaSource, safeStartPositionMs)
+                    deck.prepare()
+                    deck.playWhenReady = allowPlay
+                }
             }
         } else {
             activeLoadedStreamId = prepared.targetId
@@ -3324,6 +3398,16 @@ class PlayerController(
         autoPlay: Boolean,
         displayThumb: String = computeDisplayThumbnail(item, _uiState.value.playbackMode)
     ) {
+        val isVideo = _uiState.value.playbackMode == PlaybackMode.VIDEO
+        if (isTelevisionDevice) {
+            if (activeDeckUsedVideo) {
+                recreateActiveDeckForTv("local_${_uiState.value.playbackMode}")
+            } else {
+                cancelPendingVideoPrepare()
+                activeDeck.stop()
+                activeDeck.clearMediaItems()
+            }
+        }
         val deck = activeDeck
         applyHlsTrackConstraints(deck, PlaybackMode.VIDEO, null, "best", null)
         val cachedThumbBytes = if (displayThumb.isNotBlank()) {
@@ -3348,9 +3432,20 @@ class PlayerController(
         deck.volume = (1.0f * duckVolumeMultiplier).coerceIn(0f, 1f)
         deck.setPlaybackSpeed(_uiState.value.playbackSpeed)
         deck.repeatMode = exoDeckRepeatMode(_uiState.value.repeatMode)
-        deck.setMediaSource(source, startPositionMs)
-        deck.prepare()
-        deck.playWhenReady = allowPlay
+        if (isTelevisionDevice && isVideo) {
+            activeDeckUsedVideo = true
+            deck.playWhenReady = allowPlay
+            deck.setMediaSource(source, startPositionMs)
+            _uiState.update { it.copy(videoSessionKey = it.videoSessionKey + 1L) }
+            prepareActiveVideoWhenSurfaceReady(deck, playGeneration.get())
+        } else {
+            if (isTelevisionDevice) {
+                activeDeckUsedVideo = false
+            }
+            deck.setMediaSource(source, startPositionMs)
+            deck.prepare()
+            deck.playWhenReady = allowPlay
+        }
 
         scope.launch {
             val savedSubs = database.getSavedSubtitleTracks(item.id)
@@ -4169,6 +4264,7 @@ class PlayerController(
         rawNextItem: MediaItem,
         currentState: PlayerUiState
     ) {
+        if (isTelevisionDevice && key.playbackMode == PlaybackMode.VIDEO) return
         if (outgoingFadingDeck === standbyDeck) return
         clearPreload(stopStandbyDeck = true)
         preloadingKey = key
@@ -6361,10 +6457,12 @@ class PlayerController(
         suggestionsMoreJob?.cancel()
         triedSuggestionSeeds.clear()
         metadataPublishJob?.cancel()
-        deckA.stop()
-        deckA.clearMediaItems()
-        deckB.stop()
-        deckB.clearMediaItems()
+        cancelPendingVideoPrepare()
+        activeDeckUsedVideo = false
+        activeDeck.stop()
+        activeDeck.clearMediaItems()
+        standbyDeck.stop()
+        standbyDeck.clearMediaItems()
         unregisterNoisyReceiver()
         abandonAudioFocus()
         _currentMediaMetadata.value = MediaMetadata.EMPTY

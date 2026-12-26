@@ -359,14 +359,7 @@ fun TvAudioPlayerScreen(
                                 .padding(horizontal = 24.dp),
                             textAlign = TextAlign.Center
                         )
-                        TvFocusableIconButton(
-                            icon = Icons.Rounded.Settings,
-                            contentDescription = strings.tvSettingsGearBtn,
-                            onClick = {
-                                interactionNonce++
-                                onOpenSettingsDrawer()
-                            }
-                        )
+                        Spacer(Modifier.width(96.dp))
                     }
 
                     Spacer(modifier = Modifier.weight(1f))
