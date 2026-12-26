@@ -674,6 +674,7 @@ fun TvAppRoot(
                             },
                             onLongPressItem = { pendingActionItem = it },
                             onLoadMoreSuggestions = { vm.playerController.loadMoreSuggestions() },
+                            onRetryPlayback = { vm.playerController.retryCurrentPlayback() },
                             onClose = { isPlayerOpen = false }
                         )
                     } else {
@@ -720,6 +721,7 @@ fun TvAppRoot(
                             },
                             onLongPressItem = { pendingActionItem = it },
                             onLoadMoreSuggestions = { vm.playerController.loadMoreSuggestions() },
+                            onRetryPlayback = { vm.playerController.retryCurrentPlayback() },
                             onClose = { isPlayerOpen = false }
                         )
                     }

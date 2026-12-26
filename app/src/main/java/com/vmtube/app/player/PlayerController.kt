@@ -2,11 +2,13 @@
 
 package com.vmtube.app.player
 
+import android.app.UiModeManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioFocusRequest
@@ -18,13 +20,17 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -194,11 +200,61 @@ class PlayerController(
         .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
         .build()
 
-    private fun createDeck(): ExoPlayer = ExoPlayer.Builder(context)
-        .setAudioAttributes(mediaAudioAttributes, false)
-        .setHandleAudioBecomingNoisy(false)
-        .setWakeMode(C.WAKE_MODE_NETWORK)
-        .build()
+    private val isTelevisionDevice: Boolean = runCatching {
+        val uiMode = context.getSystemService(UiModeManager::class.java)
+        uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    }.getOrDefault(false)
+
+    private fun isSoftwareVideoCodecName(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.startsWith("omx.google.") ||
+            lower.startsWith("c2.android.") ||
+            ".sw." in lower
+    }
+
+    private val tvMediaCodecSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+        val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
+            mimeType,
+            requiresSecureDecoder,
+            requiresTunnelingDecoder
+        )
+        if (!MimeTypes.isVideo(mimeType)) {
+            decoders
+        } else {
+            val hardware = decoders.filter {
+                it.hardwareAccelerated && !it.softwareOnly && !isSoftwareVideoCodecName(it.name)
+            }
+            when {
+                hardware.isNotEmpty() -> hardware
+                // Block CPU software AV1 on Android TV so ExoPlayer falls back to hardware H.264/VP9/HEVC
+                mimeType.equals("video/av01", ignoreCase = true) -> emptyList()
+                else -> decoders
+            }
+        }
+    }
+
+    private fun createDeck(): ExoPlayer = if (isTelevisionDevice) {
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setMediaCodecSelector(tvMediaCodecSelector)
+            .setEnableDecoderFallback(true)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(20_000, 60_000, 1_500, 3_000)
+            .build()
+        ExoPlayer.Builder(context, renderersFactory)
+            .setLoadControl(loadControl)
+            .setAudioAttributes(mediaAudioAttributes, false)
+            .setHandleAudioBecomingNoisy(false)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+            .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS)
+            .build()
+    } else {
+        ExoPlayer.Builder(context)
+            .setAudioAttributes(mediaAudioAttributes, false)
+            .setHandleAudioBecomingNoisy(false)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+    }
 
     private val deckA: ExoPlayer = createDeck()
     private val deckB: ExoPlayer = createDeck()
@@ -1856,6 +1912,22 @@ class PlayerController(
     fun retryLyrics() {
         val item = _uiState.value.currentItem ?: return
         startLyricsFetch(item, forceRefresh = true)
+    }
+
+    fun retryCurrentPlayback() {
+        val cur = _uiState.value
+        val item = cur.currentItem ?: return
+        evictStreamCachesFor(item)
+        streamRetryCount = 0
+        playItem(
+            item = item,
+            preferredMode = cur.playbackMode,
+            queue = cur.queue.ifEmpty { listOf(item) },
+            startIndex = cur.queueIndex.coerceIn(0, (cur.queue.size - 1).coerceAtLeast(0)),
+            startPositionMs = cur.positionMs.coerceAtLeast(0L),
+            autoPlay = true,
+            useSavedProgress = false
+        )
     }
 
     fun loadLyricsCandidates(customQuery: String? = null) {

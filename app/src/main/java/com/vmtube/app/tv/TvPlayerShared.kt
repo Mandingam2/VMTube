@@ -223,24 +223,26 @@ fun TvInteractiveSeekbar(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (showThumbnailPreview && isFocused && durationMs > 0L) {
-            val frame = remember(storyboardSpec, displayPos, durationMs) {
-                StoryboardParser.resolveFrame(storyboardSpec, displayPos, durationMs)
-            }
+        if (showThumbnailPreview) {
             BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(118.dp)) {
-                val density = LocalDensity.current
-                val maxWPx = with(density) { maxWidth.toPx() }
-                val cardWPx = with(density) { 200.dp.toPx() }
-                val clampedX = ((maxWPx * fraction) - cardWPx / 2f)
-                    .coerceIn(0f, (maxWPx - cardWPx).coerceAtLeast(0f))
-                    .roundToInt()
+                if (isFocused && durationMs > 0L) {
+                    val frame = remember(storyboardSpec, displayPos, durationMs) {
+                        StoryboardParser.resolveFrame(storyboardSpec, displayPos, durationMs)
+                    }
+                    val density = LocalDensity.current
+                    val maxWPx = with(density) { maxWidth.toPx() }
+                    val cardWPx = with(density) { 200.dp.toPx() }
+                    val clampedX = ((maxWPx * fraction) - cardWPx / 2f)
+                        .coerceIn(0f, (maxWPx - cardWPx).coerceAtLeast(0f))
+                        .roundToInt()
 
-                StoryboardTilePreview(
-                    frame = frame,
-                    fallbackThumbnailUrl = fallbackThumbnailUrl,
-                    timestampMs = displayPos,
-                    modifier = Modifier.offset { IntOffset(clampedX, 0) }
-                )
+                    StoryboardTilePreview(
+                        frame = frame,
+                        fallbackThumbnailUrl = fallbackThumbnailUrl,
+                        timestampMs = displayPos,
+                        modifier = Modifier.offset { IntOffset(clampedX, 0) }
+                    )
+                }
             }
         }
 

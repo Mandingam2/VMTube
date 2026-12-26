@@ -29,8 +29,10 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Settings
@@ -110,40 +112,57 @@ fun TvVideoPlayerScreen(
     onPlaySuggestion: (MediaItem) -> Unit,
     onLongPressItem: (MediaItem) -> Unit,
     onLoadMoreSuggestions: () -> Unit,
+    onRetryPlayback: () -> Unit = {},
     onClose: () -> Unit
 ) {
     val item = state.currentItem ?: return
     val strings = LocalAppStrings.current
 
     var controlsVisible by remember { mutableStateOf(false) }
+    var discoveryExpanded by remember { mutableStateOf(false) }
     var interactionNonce by remember { mutableIntStateOf(0) }
 
     val idleFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
+    val discoveryCloseFocus = remember { FocusRequester() }
+    val hasDiscovery = state.queue.size > 1 || state.suggestions.isNotEmpty()
     val activeThumb = state.displayThumbnailUrl.ifBlank { item.thumbnailUrl }
 
-    LaunchedEffect(controlsVisible, interactionNonce, state.isPlaying, hasOpenOverlay) {
-        if (controlsVisible && state.isPlaying && !hasOpenOverlay) {
+    LaunchedEffect(controlsVisible, state.currentItem?.id) {
+        if (!controlsVisible) {
+            discoveryExpanded = false
+        }
+    }
+
+    LaunchedEffect(state.currentItem?.id) {
+        discoveryExpanded = false
+    }
+
+    LaunchedEffect(controlsVisible, interactionNonce, state.isPlaying, hasOpenOverlay, discoveryExpanded) {
+        if (controlsVisible && state.isPlaying && !hasOpenOverlay && !discoveryExpanded) {
             delay(5_500L)
             controlsVisible = false
         }
     }
 
-    LaunchedEffect(controlsVisible, hasOpenOverlay) {
+    LaunchedEffect(controlsVisible, hasOpenOverlay, discoveryExpanded) {
         if (hasOpenOverlay) return@LaunchedEffect
         if (controlsVisible) {
             delay(60L)
-            runCatching { playPauseFocusRequester.requestFocus() }
+            runCatching {
+                if (discoveryExpanded) discoveryCloseFocus.requestFocus()
+                else playPauseFocusRequester.requestFocus()
+            }
         } else {
             runCatching { idleFocusRequester.requestFocus() }
         }
     }
 
     BackHandler {
-        if (controlsVisible) {
-            controlsVisible = false
-        } else {
-            onClose()
+        when {
+            discoveryExpanded -> discoveryExpanded = false
+            controlsVisible -> controlsVisible = false
+            else -> onClose()
         }
     }
 
@@ -192,6 +211,9 @@ fun TvVideoPlayerScreen(
                 if (pv.player !== activePlayer) {
                     pv.player = activePlayer
                 }
+            },
+            onRelease = { pv ->
+                pv.player = null
             },
             modifier = Modifier.fillMaxSize()
         )
@@ -273,9 +295,9 @@ fun TvVideoPlayerScreen(
             )
         }
 
-        // Interactive YouTube TV-style HUD (controls anchored to bottom, queue & suggestions below the fold)
+        // Interactive YouTube TV-style HUD: strictly fixed/static until pressing DOWN below the bottom buttons
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = controlsVisible && !discoveryExpanded,
             enter = fadeIn(),
             exit = fadeOut()
         ) {
@@ -293,287 +315,372 @@ fun TvVideoPlayerScreen(
                         )
                     )
             ) {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 48.dp, vertical = 20.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        TvFocusableButton(onClick = onClose) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.tvBackBtn)
+                        }
                         Column(
                             modifier = Modifier
-                                .fillParentMaxHeight()
-                                .fillMaxWidth()
-                                .padding(horizontal = 48.dp, vertical = 22.dp)
+                                .weight(1f)
+                                .padding(horizontal = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                TvFocusableButton(onClick = onClose) {
-                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, null, Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(strings.tvBackBtn)
-                                }
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(horizontal = 24.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(
-                                        text = item.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (item.author.isNotBlank()) {
-                                        Text(
-                                            text = item.author,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = Color.White.copy(alpha = 0.78f),
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                                TvFocusableIconButton(
-                                    icon = Icons.Rounded.Settings,
-                                    contentDescription = strings.tvSettingsGearBtn,
-                                    onClick = {
-                                        interactionNonce++
-                                        onOpenSettingsDrawer()
-                                    }
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (item.author.isNotBlank()) {
+                                Text(
+                                    text = item.author,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    maxLines = 1
                                 )
-                            }
-
-                            Spacer(modifier = Modifier.weight(1f))
-
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                if (state.resumePromptPositionMs != null || state.activeSponsorPrompt != null || state.lastSkippedSponsor != null) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        state.resumePromptPositionMs?.let { rPos ->
-                                            TvFocusableButton(
-                                                onClick = {
-                                                    interactionNonce++
-                                                    onAcceptResumePrompt()
-                                                }
-                                            ) {
-                                                Text(strings.resumeAtLabel(UrlParser.formatDuration(rPos / 1000L)))
-                                            }
-                                            TvFocusableButton(
-                                                onClick = {
-                                                    interactionNonce++
-                                                    onDismissResumePrompt()
-                                                }
-                                            ) {
-                                                Text(strings.sponsorBlockDismissPromptBtn)
-                                            }
-                                        }
-                                        TvSponsorBlockPromptRow(
-                                            state = state,
-                                            onConfirmSkip = {
-                                                interactionNonce++
-                                                onConfirmSponsorSkip()
-                                            },
-                                            onDismissPrompt = {
-                                                interactionNonce++
-                                                onDismissSponsorPrompt()
-                                            },
-                                            onUndoSkip = {
-                                                interactionNonce++
-                                                onUndoSponsorSkip()
-                                            }
-                                        )
-                                    }
-                                }
-
-                                // Seekbar with Storyboard visual preview tile above the thumb
-                                TvInteractiveSeekbar(
-                                    positionMs = state.positionMs,
-                                    durationMs = state.durationMs,
-                                    storyboardSpec = state.resolvedInfo?.storyboardSpec,
-                                    fallbackThumbnailUrl = activeThumb,
-                                    showThumbnailPreview = true,
-                                    accentColor = YouTubeRed,
-                                    onInteraction = { interactionNonce++ },
-                                    onSeekCommitted = {
-                                        interactionNonce++
-                                        onSeekTo(it)
-                                    }
-                                )
-
-                                // Primary playback controls anchored cleanly near the bottom
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    TvFocusableIconButton(
-                                        icon = Icons.Rounded.Shuffle,
-                                        contentDescription = strings.tvShuffleBtn,
-                                        selected = state.shuffleEnabled,
-                                        onClick = {
-                                            interactionNonce++
-                                            onToggleShuffle()
-                                        }
-                                    )
-                                    TvFocusableIconButton(
-                                        icon = Icons.Rounded.SkipPrevious,
-                                        contentDescription = strings.tvPrevBtn,
-                                        onClick = {
-                                            interactionNonce++
-                                            onSkipPrevious()
-                                        }
-                                    )
-                                    TvFocusableIconButton(
-                                        icon = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = if (state.isPlaying) strings.tvPauseBtn else strings.tvPlayBtn,
-                                        prominent = true,
-                                        size = 64.dp,
-                                        iconSize = 34.dp,
-                                        onClick = {
-                                            interactionNonce++
-                                            onTogglePlayPause()
-                                        },
-                                        modifier = Modifier.focusRequester(playPauseFocusRequester)
-                                    )
-                                    TvFocusableIconButton(
-                                        icon = Icons.Rounded.SkipNext,
-                                        contentDescription = strings.tvNextBtn,
-                                        onClick = {
-                                            interactionNonce++
-                                            onSkipNext()
-                                        }
-                                    )
-                                    TvFocusableIconButton(
-                                        icon = if (state.repeatMode == Player.REPEAT_MODE_ONE) {
-                                            Icons.Rounded.RepeatOne
-                                        } else {
-                                            Icons.Rounded.Repeat
-                                        },
-                                        contentDescription = strings.tvRepeatBtn,
-                                        selected = state.repeatMode != Player.REPEAT_MODE_OFF,
-                                        onClick = {
-                                            interactionNonce++
-                                            onCycleRepeat()
-                                        }
-                                    )
-                                    TvFocusableIconButton(
-                                        icon = Icons.Rounded.Subtitles,
-                                        contentDescription = strings.tvSubtitlesToggleBtn,
-                                        selected = !state.selectedSubtitleLang.isNullOrBlank(),
-                                        onClick = {
-                                            interactionNonce++
-                                            onToggleSubtitlesQuick()
-                                        }
-                                    )
-                                    TvFocusableIconButton(
-                                        icon = Icons.Rounded.Audiotrack,
-                                        contentDescription = strings.tvSwitchToAudioBtn,
-                                        onClick = {
-                                            interactionNonce++
-                                            onSwitchToAudio()
-                                        }
-                                    )
-                                    TvFocusableIconButton(
-                                        icon = Icons.Rounded.Settings,
-                                        contentDescription = strings.tvSettingsGearBtn,
-                                        onClick = {
-                                            interactionNonce++
-                                            onOpenSettingsDrawer()
-                                        }
-                                    )
-                                }
-
-                                // Secondary quick actions (Change Video, Download, Add to Playlist, Speed, Like)
-                                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        TvFocusableButton(onClick = {
-                                            interactionNonce++
-                                            onOpenCounterpartDrawer()
-                                        }) {
-                                            Icon(Icons.Rounded.Videocam, null, Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(strings.tvChangeVideoBtn)
-                                        }
-                                        TvFocusableButton(onClick = {
-                                            interactionNonce++
-                                            onDownloadCurrent()
-                                        }) {
-                                            Icon(Icons.Rounded.Download, null, Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(strings.playerDownloadBtn)
-                                        }
-                                        TvFocusableButton(onClick = {
-                                            interactionNonce++
-                                            onAddCurrentToPlaylist()
-                                        }) {
-                                            Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(strings.addToPlaylistTitle)
-                                        }
-                                        TvFocusableButton(onClick = {
-                                            interactionNonce++
-                                            onCycleSpeed()
-                                        }) {
-                                            Icon(Icons.Rounded.Speed, null, Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(strings.tvSpeedBtn("${state.playbackSpeed}x"))
-                                        }
-                                        TvFocusableButton(
-                                            selected = state.likeRating == LikeRating.LIKE,
-                                            onClick = {
-                                                interactionNonce++
-                                                onLikeCurrent()
-                                            }
-                                        ) {
-                                            Icon(Icons.Rounded.ThumbUp, null, Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(strings.likeBtn)
-                                        }
-                                    }
-                                }
                             }
                         }
+                        TvFocusableIconButton(
+                            icon = Icons.Rounded.Settings,
+                            contentDescription = strings.tvSettingsGearBtn,
+                            onClick = {
+                                interactionNonce++
+                                onOpenSettingsDrawer()
+                            }
+                        )
                     }
 
-                    // Below the fold: revealed only when pressing D-pad DOWN
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color.Black.copy(alpha = 0.88f))
-                                .padding(horizontal = 48.dp, vertical = 24.dp)
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (state.resumePromptPositionMs != null || state.activeSponsorPrompt != null || state.lastSkippedSponsor != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                state.resumePromptPositionMs?.let { rPos ->
+                                    TvFocusableButton(
+                                        onClick = {
+                                            interactionNonce++
+                                            onAcceptResumePrompt()
+                                        }
+                                    ) {
+                                        Text(strings.resumeAtLabel(UrlParser.formatDuration(rPos / 1000L)))
+                                    }
+                                    TvFocusableButton(
+                                        onClick = {
+                                            interactionNonce++
+                                            onDismissResumePrompt()
+                                        }
+                                    ) {
+                                        Text(strings.sponsorBlockDismissPromptBtn)
+                                    }
+                                }
+                                TvSponsorBlockPromptRow(
+                                    state = state,
+                                    onConfirmSkip = {
+                                        interactionNonce++
+                                        onConfirmSponsorSkip()
+                                    },
+                                    onDismissPrompt = {
+                                        interactionNonce++
+                                        onDismissSponsorPrompt()
+                                    },
+                                    onUndoSkip = {
+                                        interactionNonce++
+                                        onUndoSponsorSkip()
+                                    }
+                                )
+                            }
+                        }
+
+                        // Seekbar with fixed-height Storyboard visual preview slot above the thumb
+                        TvInteractiveSeekbar(
+                            positionMs = state.positionMs,
+                            durationMs = state.durationMs,
+                            storyboardSpec = state.resolvedInfo?.storyboardSpec,
+                            fallbackThumbnailUrl = activeThumb,
+                            showThumbnailPreview = true,
+                            accentColor = YouTubeRed,
+                            onInteraction = { interactionNonce++ },
+                            onSeekCommitted = {
+                                interactionNonce++
+                                onSeekTo(it)
+                            }
+                        )
+
+                        // Primary playback controls anchored cleanly near the bottom
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            TvPlaybackDiscoveryRows(
-                                queue = state.queue,
-                                queueIndex = state.queueIndex,
-                                suggestions = state.suggestions,
-                                isSquareCards = false,
-                                watchProgressMap = watchProgressMap,
-                                onPlayQueueIndex = { idx ->
+                            TvFocusableIconButton(
+                                icon = Icons.Rounded.Shuffle,
+                                contentDescription = strings.tvShuffleBtn,
+                                selected = state.shuffleEnabled,
+                                onClick = {
                                     interactionNonce++
-                                    onPlayQueueIndex(idx)
-                                },
-                                onPlaySuggestion = { target ->
+                                    onToggleShuffle()
+                                }
+                            )
+                            TvFocusableIconButton(
+                                icon = Icons.Rounded.SkipPrevious,
+                                contentDescription = strings.tvPrevBtn,
+                                onClick = {
                                     interactionNonce++
-                                    onPlaySuggestion(target)
-                                },
-                                onLongPressItem = { target ->
+                                    onSkipPrevious()
+                                }
+                            )
+                            TvFocusableIconButton(
+                                icon = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (state.isPlaying) strings.tvPauseBtn else strings.tvPlayBtn,
+                                prominent = true,
+                                size = 64.dp,
+                                iconSize = 34.dp,
+                                onClick = {
                                     interactionNonce++
-                                    onLongPressItem(target)
+                                    onTogglePlayPause()
                                 },
-                                onLoadMoreSuggestions = onLoadMoreSuggestions
+                                modifier = Modifier.focusRequester(playPauseFocusRequester)
+                            )
+                            TvFocusableIconButton(
+                                icon = Icons.Rounded.SkipNext,
+                                contentDescription = strings.tvNextBtn,
+                                onClick = {
+                                    interactionNonce++
+                                    onSkipNext()
+                                }
+                            )
+                            TvFocusableIconButton(
+                                icon = if (state.repeatMode == Player.REPEAT_MODE_ONE) {
+                                    Icons.Rounded.RepeatOne
+                                } else {
+                                    Icons.Rounded.Repeat
+                                },
+                                contentDescription = strings.tvRepeatBtn,
+                                selected = state.repeatMode != Player.REPEAT_MODE_OFF,
+                                onClick = {
+                                    interactionNonce++
+                                    onCycleRepeat()
+                                }
+                            )
+                            TvFocusableIconButton(
+                                icon = Icons.Rounded.Subtitles,
+                                contentDescription = strings.tvSubtitlesToggleBtn,
+                                selected = !state.selectedSubtitleLang.isNullOrBlank(),
+                                onClick = {
+                                    interactionNonce++
+                                    onToggleSubtitlesQuick()
+                                }
+                            )
+                            TvFocusableIconButton(
+                                icon = Icons.Rounded.Audiotrack,
+                                contentDescription = strings.tvSwitchToAudioBtn,
+                                onClick = {
+                                    interactionNonce++
+                                    onSwitchToAudio()
+                                }
+                            )
+                            TvFocusableIconButton(
+                                icon = Icons.Rounded.Settings,
+                                contentDescription = strings.tvSettingsGearBtn,
+                                onClick = {
+                                    interactionNonce++
+                                    onOpenSettingsDrawer()
+                                }
                             )
                         }
+
+                        // Secondary quick actions: pressing DOWN opens the dedicated discovery panel
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.onPreviewKeyEvent { ev ->
+                                    val native = ev.nativeKeyEvent
+                                    if (native.keyCode == KeyEvent.KEYCODE_DPAD_DOWN &&
+                                        native.action == KeyEvent.ACTION_DOWN &&
+                                        hasDiscovery
+                                    ) {
+                                        discoveryExpanded = true
+                                        interactionNonce++
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                            ) {
+                                TvFocusableButton(onClick = {
+                                    interactionNonce++
+                                    onOpenCounterpartDrawer()
+                                }) {
+                                    Icon(Icons.Rounded.Videocam, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(strings.tvChangeVideoBtn)
+                                }
+                                TvFocusableButton(onClick = {
+                                    interactionNonce++
+                                    onDownloadCurrent()
+                                }) {
+                                    Icon(Icons.Rounded.Download, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(strings.playerDownloadBtn)
+                                }
+                                TvFocusableButton(onClick = {
+                                    interactionNonce++
+                                    onAddCurrentToPlaylist()
+                                }) {
+                                    Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(strings.addToPlaylistTitle)
+                                }
+                                TvFocusableButton(onClick = {
+                                    interactionNonce++
+                                    onCycleSpeed()
+                                }) {
+                                    Icon(Icons.Rounded.Speed, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(strings.tvSpeedBtn("${state.playbackSpeed}x"))
+                                }
+                                TvFocusableButton(
+                                    selected = state.likeRating == LikeRating.LIKE,
+                                    onClick = {
+                                        interactionNonce++
+                                        onLikeCurrent()
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.ThumbUp, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(strings.likeBtn)
+                                }
+                            }
+                        }
+
+                        if (hasDiscovery) {
+                            Text(
+                                text = "▼ ${strings.tvQueueAndUpNextSection} • ${strings.tvRecommendationsSection}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.58f),
+                                modifier = Modifier.align(Alignment.CenterHorizontally)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Dedicated full-screen discovery tray (only opened when pressing DOWN below the bottom buttons)
+        AnimatedVisibility(
+            visible = controlsVisible && discoveryExpanded,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.90f))
+                    .padding(horizontal = 48.dp, vertical = 24.dp)
+            ) {
+                TvFocusableButton(
+                    onClick = { discoveryExpanded = false },
+                    modifier = Modifier
+                        .focusRequester(discoveryCloseFocus)
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP &&
+                                ev.nativeKeyEvent.action == KeyEvent.ACTION_DOWN
+                            ) {
+                                discoveryExpanded = false
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                ) {
+                    Icon(Icons.Rounded.KeyboardArrowUp, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings.tvBackBtn)
+                }
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(top = 16.dp, bottom = 28.dp)
+                ) {
+                    item {
+                        TvPlaybackDiscoveryRows(
+                            queue = state.queue,
+                            queueIndex = state.queueIndex,
+                            suggestions = state.suggestions,
+                            isSquareCards = false,
+                            watchProgressMap = watchProgressMap,
+                            onPlayQueueIndex = { idx ->
+                                interactionNonce++
+                                onPlayQueueIndex(idx)
+                            },
+                            onPlaySuggestion = { target ->
+                                interactionNonce++
+                                onPlaySuggestion(target)
+                            },
+                            onLongPressItem = { target ->
+                                interactionNonce++
+                                onLongPressItem(target)
+                            },
+                            onLoadMoreSuggestions = onLoadMoreSuggestions
+                        )
+                    }
+                }
+            }
+        }
+
+        // Visible playback error card with Retry button
+        val errMsg = state.errorMessage
+        if (!errMsg.isNullOrBlank() && !state.isLoadingStream && !state.isBuffering && !discoveryExpanded) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.86f),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 48.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = errMsg,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    TvFocusableButton(
+                        onClick = {
+                            interactionNonce++
+                            onRetryPlayback()
+                        }
+                    ) {
+                        Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.retryBtn)
                     }
                 }
             }
